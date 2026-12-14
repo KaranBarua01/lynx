@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {handlePrototype,ctToday,readAuthorizedMeetingRegister} from './prototype.ts'
+import {handlePrototype,ctToday,readAuthorizedMeetingRegister,readOrganizationClientAnalysis,readOrganizationIntelligence} from './prototype.ts'
 import {readFileSync} from 'node:fs'
 test('prototype fails closed for unauthenticated users and all writes',async()=>{
  assert.equal((await handlePrototype(new Request('https://lynx.example/api/prototype/data'),{})).status,401)
@@ -115,4 +115,45 @@ test('prototype UI is isolated and all child routes are protected by OTP',()=>{
  assert.match(app,/<SlackOtpGate><OgRouteBoundary path=\{pathname\}><Suspense fallback=\{<OgRouteLoading\/>\}><PrototypePage\/>/)
  assert.ok(worker.includes("pathname.startsWith('/api/prototype/')"))
  assert.equal(ctToday(new Date('2026-12-01T02:00:00Z')),'2026-11-30')
+})
+
+test('Today client analysis uses exact active IDs, independent date cohorts and verified historical merges',async()=>{
+ const db=new DatabaseSync(':memory:')
+ try{
+  db.exec("CREATE TABLE client_registry(client_id INTEGER PRIMARY KEY,account_key TEXT,display_name TEXT,operational_active INTEGER,profile_source TEXT); CREATE TABLE client_verified_aliases(client_id INTEGER,source_alias TEXT); CREATE TABLE qbo_records(id INTEGER PRIMARY KEY,client_id INTEGER,record_type TEXT,qbo TEXT,account TEXT,company_name TEXT,achievement_date TEXT,booked_date TEXT,actual_date TEXT,meeting_time TEXT,time_zone TEXT,meeting_datetime_ct TEXT,verdict TEXT,canonical_status TEXT,is_approved INTEGER,is_rescheduled INTEGER,is_cancelled INTEGER,refresh_run_id TEXT,workflow_source_channel_id TEXT); CREATE TABLE qbo_activity(response_id INTEGER PRIMARY KEY,approval_status TEXT,pm_prospect_showed INTEGER,pm_client_showed INTEGER,pm_attempt_key TEXT); CREATE TABLE campaign_records(record_id TEXT PRIMARY KEY,campaign_id TEXT,client_id INTEGER,record_type TEXT,status TEXT,due_date TEXT,payload_json TEXT)")
+  db.exec("INSERT INTO client_registry VALUES(2041,'Radii Manufacturing','Radii Manufacturing',1,NULL),(2040,'MERGED:2040:2041','Radii (merged into Radii Manufacturing)',0,'owner_approved_duplicate_merge'),(2046,'Swiss Technologies','Swiss Technologies',1,NULL),(2057,'TEST Manufacturing','Test',1,NULL),(2054,'Former','Former',0,NULL),(2062,'Integrity MFG','Integrity MFG',1,NULL); INSERT INTO client_verified_aliases VALUES(2041,'Radii')")
+  db.exec("INSERT INTO qbo_records VALUES(1,2041,'Meeting','Meeting','Radii Manufacturing','Prospect','2026-12-01','2026-11-30','2026-12-01','9:00','CT','2026-12-01T09:00:00','Show','Show',1,0,0,'QFR',null),(2,2041,'NonMeeting','RFQ','Radii Manufacturing','Prospect','2026-12-01','2026-12-01',null,null,null,null,null,null,0,0,0,'QFR',null),(3,2041,'Meeting','Meeting','Radii Manufacturing','Prospect',null,'2026-12-01','2026-12-01','8:00','CT','2026-12-01T08:00:00','Pending','Pending',0,0,0,'QFR',null),(4,2041,'NonMeeting','NDA','Radii Manufacturing','Prospect','2026-11-30','2026-11-30',null,null,null,null,null,null,0,0,0,'QFR',null),(5,2057,'NonMeeting','NDA','TEST Manufacturing','Test','2026-12-01','2026-12-01',null,null,null,null,null,null,0,0,0,'QFR',null),(6,2054,'NonMeeting','NDA','Former','Prospect','2026-12-01','2026-12-01',null,null,null,null,null,null,0,0,0,'QFR',null),(7,2046,'Meeting','Meeting','Swiss Technologies','Prospect','2026-12-01','2026-12-01','2026-12-01','9:00','CT','2026-12-01T09:00:00','No Show','No Show',1,0,0,'QFR',null)")
+  db.exec("INSERT INTO qbo_activity VALUES(1,'APPROVED',1,1,'qfr|2026-12-01|9:00|CT'),(3,'PENDING',null,null,null),(7,'APPROVED',0,1,'qfr|2026-12-01|9:00|CT'); INSERT INTO campaign_records VALUES('live','live',2041,'CAMPAIGN','LIVE',null,'{}'),('blocked','live',2041,'TASK','BLOCKED','2026-11-30','{}'),('closed','closed',2041,'CAMPAIGN','CLOSED',null,'{}'),('oldtask','closed',2041,'TASK','BLOCKED','2026-11-01','{}'),('sim','sim',2041,'CAMPAIGN','LIVE',null,'{\"simulation\":1}'),('simtask','sim',2041,'TASK','BLOCKED','2026-11-30','{}')")
+  const d1={prepare(sql){assert.match(sql,/^SELECT /i);return {bind(...args){return {async all(){return {success:true,results:db.prepare(sql).all(...args)}}}}}}}
+  const books=[{canonical_workbook_id:1,client_id:2040,total_leads:20,workbook_name:'private-name'}, {canonical_workbook_id:2,client_id:2041,total_leads:30}, {canonical_workbook_id:3,client_id:2054,total_leads:9}, {canonical_workbook_id:4,client_id:null,total_leads:11}]
+  const get=(books)=>readOrganizationClientAnalysis(d1,'2026-12-01','2026-12-01','2026-11-30','2026-11-30','2026-12-01',books)
+  const result=await get(books)
+  assert.deepEqual(result.rows.map(r=>r.client_id).sort(),[2041,2046,2062])
+  const radii=result.rows.find(r=>r.client_id===2041)
+  assert.deepEqual(radii,{client_id:2041,client_name:'Radii Manufacturing',total:2,meetings:1,ndas:0,rfqs:1,previous:1,booked:1,approved:0,rejected:0,shows:1,no_shows:0,pending_outcomes:0,workbooks:2,prepared_rows:50,live_campaigns:1,blocked_tasks:1,overdue_tasks:1})
+  assert.equal(result.rows.find(r=>r.client_id===2046).no_shows,1)
+  assert.equal(result.rows.find(r=>r.client_id===2062).total,0)
+  assert.equal(result.unattributed_workbooks,2);assert.equal(result.merged_workbooks,1)
+  assert.equal(JSON.stringify(result).includes('private-name'),false)
+  const unavailable=await get(null);assert.equal(unavailable.research_available,false);assert.ok(unavailable.rows.every(r=>r.workbooks===null&&r.prepared_rows===null))
+  db.exec("ALTER TABLE qbo_records ADD COLUMN workflow_sdr_member_id TEXT; CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,slack_member_id TEXT,display_name TEXT,primary_role_code TEXT,operational_team TEXT,operational_active INTEGER); CREATE TABLE user_reporting_lines(user_id INTEGER,manager_user_id INTEGER,relation_scope TEXT,effective_to_utc TEXT,evidence_status TEXT); CREATE TABLE v_canonical_qbo_evidence(response_id INTEGER,historically_recorded_sdr_user_id INTEGER,current_email_candidate_user_id INTEGER)")
+  db.exec("INSERT INTO user_registry VALUES(1,'fixture-a','Fixture SDR','SDR','SDR',1),(2,'fixture-b','Fixture ATL','ATL','SDR',1),(3,'fixture-c','Zero SDR','SDR','SDR',1); INSERT INTO user_reporting_lines VALUES(1,2,'SDR_ATL',null,'VERIFIED'); INSERT INTO v_canonical_qbo_evidence VALUES(1,1,null),(2,1,null),(3,null,1),(4,1,null),(6,1,null),(7,1,null); UPDATE qbo_records SET workflow_sdr_member_id='fixture-c' WHERE id=7")
+  const output=(await readOrganizationIntelligence({},d1,'2026-12-01','2026-12-01','2026-12-01')).intelligence
+  assert.equal(output.people.length,2);assert.equal(output.people.find(p=>p.id==='s1').cluster,'Fixture ATL')
+  assert.equal(output.clients.length,3);assert.equal(output.clients.find(c=>c.id==='c2041').last,'2026-12-01')
+  assert.equal(output.clients.find(c=>c.id==='c2062').last,null)
+  const current=output.qbos.filter(q=>q.day==='2026-12-01')
+  assert.equal(current.reduce((n,q)=>n+q.count,0),4)
+  assert.equal(current.filter(q=>q.person==='s1').reduce((n,q)=>n+q.count,0),3)
+  assert.equal(current.filter(q=>q.client==='c2041').reduce((n,q)=>n+q.count,0),2)
+  assert.equal(output.coverage.unattributedSdr,1);assert.equal(output.coverage.unattributedClient,1)
+  assert.equal(output.bookings.find(b=>b.client==='c2041').type,'Pending / unverified')
+  assert.equal(output.meetings.find(m=>m.client==='c2046').type,'No show')
+  assert.ok(output.qbos.every(r=>Object.keys(r).sort().join(',')==='client,count,day,person,type'))
+  assert.equal(output.researchAvailable,false);assert.ok(output.clients.every(c=>c.prepared===null))
+  await assert.rejects(()=>readOrganizationIntelligence({},d1,'2026-10-01','2026-12-01','2026-12-01'),/Invalid intelligence period/)
+  db.exec("DELETE FROM client_verified_aliases")
+  const unverified=await get(books);assert.equal(unverified.rows.find(r=>r.client_id===2041).workbooks,1);assert.equal(unverified.merged_workbooks,0)
+  assert.equal(db.prepare('SELECT client_id FROM qbo_records WHERE id=1').get().client_id,2041)
+ }finally{db.close()}
 })

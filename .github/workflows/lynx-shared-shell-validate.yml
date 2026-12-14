@@ -61,6 +61,13 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin main
           git diff --name-only origin/main...HEAD | while IFS= read -r file; do
+            # Owner-requested Today Story client analysis: exact UI, aggregate read and tests only.
+            if [ "$GITHUB_HEAD_REF" = "karan/today-story-client-analysis-20261214" ]; then
+              case "$file" in
+                src/features/prototype/story-simple.tsx|src/features/prototype/today-story-intelligence.html|src/integrations/operations/prototype.ts|src/integrations/operations/prototype.test.mjs|src/integrations/operations/story-entry.test.mjs|operations/tests/prototype-roles-browser.mjs|.github/workflows/lynx-shared-shell-validate.yml) continue ;;
+                *) echo "::error file=$file::Outside requested Today Story client analysis boundary"; exit 1 ;;
+              esac
+            fi
             # Compact leave selector and date-aware SDR workload; UI only.
             if [ "$GITHUB_HEAD_REF" = "karan/compact-leave-workload-20261211" ]; then
               case "$file" in
