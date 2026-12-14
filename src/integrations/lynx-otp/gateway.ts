@@ -127,7 +127,7 @@ function secureOrigin(request:Request){
  return url.protocol==='https:'&&origin===url.origin&&
   fetchSite!=='cross-site'&&fetchSite!=='same-site'
 }
-async function body(request:Request,keys:string[]){
+async function body(request:Request,keys:string[],allowReauthentication=false){
  if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))
   throw Error('Bad media type')
  const length=Number(request.headers.get('Content-Length')||0)
@@ -137,8 +137,9 @@ async function body(request:Request,keys:string[]){
  const value:unknown=JSON.parse(raw)
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid JSON')
  const object=value as Record<string,unknown>
- if(Object.keys(object).length!==keys.length||keys.some(k=>!(k in object))||
-   Object.keys(object).some(k=>!keys.includes(k)))throw Error('Invalid shape')
+ const accepted=allowReauthentication&&object.reauthenticate===true?[...keys,'reauthenticate']:keys
+ if(Object.keys(object).length!==accepted.length||accepted.some(k=>!(k in object))||
+   Object.keys(object).some(k=>!accepted.includes(k)))throw Error('Invalid shape')
  return object
 }
 function configReady(env:OtpEnv){
@@ -1066,7 +1067,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
      writeFlagEnabled:canWrite,requiresFreshOtp:!fresh,
      reason:!ready?'CHUCK department adapter unavailable':
       !canWrite?'Department organizational writes are awaiting release approval':
-      !fresh?'Sign in again with Slack OTP to apply changes':
+      !fresh?'Verify your current session with Slack OTP to apply changes':
       'Scoped role, account and ownership changes are available'},
      200,{'Set-Cookie':cookie})
    }
@@ -1206,7 +1207,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
      canApply:canWrite&&fresh,requiresFreshOtp:!fresh,writeFlagEnabled:canWrite,
      systemFieldsLocked:true,reason:!ready?'CHUCK mapping bridge requires provisioned credentials and audit migration':
       !canWrite?'Reviewed mapping writes are disabled by deployment policy':
-      !fresh?'Sign in again with CHUCK OTP to make changes':
+      !fresh?'Verify your current session with CHUCK OTP to make changes':
       'Signed, audited changes are available'},200,{'Set-Cookie':cookie})
    }
    if(!ready)return reply({ok:false,error:'CHUCK mapping service not ready'},503)
@@ -1408,7 +1409,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
      requiresFreshOtp:!fresh,sourceGuardsReady:schemaReady,
      enabled,reason:!enabled?'QBO writes are not enabled in production':
       !schemaReady?'QBO source protection is not installed':
-      !fresh?'Sign in again with a fresh CHUCK OTP to make changes':
+      !fresh?'Verify your current session with CHUCK OTP to make changes':
       'Permissions are checked server-side'}}
    }
    else if(path.endsWith('/options')){
@@ -1506,11 +1507,16 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
  }catch{return reply({ok:false,error:'Login unavailable'},503)}
  if(path==='/api/lynx-auth/start'){
   let input:Record<string,unknown>
-  try{input=await body(request,['employeeId'])}
+  try{input=await body(request,['employeeId'],true)}
   catch{return reply({ok:false,error:'Invalid request'},400)}
   if(typeof input.employeeId!=='string'||input.employeeId.length<12||
      input.employeeId.length>100)return reply({ok:false,error:'Invalid request'},400)
   if(previewOwnerPublicId&&input.employeeId!==previewOwnerPublicId)return reply({ok:false,error:'Preview owner required'},403)
+  // Step-up is restricted to the currently authenticated identity and
+  // challenge MACs are purpose- and session-bound. Normal login is unchanged.
+  const reauth=input.reauthenticate===true
+  const previous=reauth?await session(request,env,now).catch(()=>null):null
+  if(reauth&&(!previous||previous.row.public_id!==input.employeeId))return reply({ok:false,error:'Current verified session required'},401)
   // Uniform response avoids signaling which named employees are eligible.
   const publicChallenge=rand(24)
   const started=()=>reply({ok:true,challengeId:publicChallenge,expiresInSeconds:300})
@@ -1530,7 +1536,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(Number(rate?.n||0)>=MAX_SEND_PER_HOUR||
       (rate?.latest&&now-Number(rate.latest)<RESEND_COOLDOWN_MS))return started()
    const otp=randomEightDigits()
-   const mac=await codeMac(env.LYNX_OTP_HASH_SECRET!,publicChallenge,person.public_id,otp)
+   const mac=await codeMac(env.LYNX_OTP_HASH_SECRET!,previous?publicChallenge+':session:'+previous.hash:publicChallenge,person.public_id,otp)
    await db.prepare('UPDATE lynx_otp_challenges SET consumed_ms=? '+
     'WHERE public_id=? AND consumed_ms IS NULL').bind(now,person.public_id).run()
    await db.prepare(
@@ -1546,11 +1552,14 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
  }
  if(path==='/api/lynx-auth/verify'){
   let input:Record<string,unknown>
-  try{input=await body(request,['challengeId','code'])}
+  try{input=await body(request,['challengeId','code'],true)}
   catch{return reply({ok:false,error:'Invalid request'},400)}
   if(typeof input.challengeId!=='string'||!/^[A-Za-z0-9_-]{32}$/.test(input.challengeId)||
    typeof input.code!=='string'||!/^[0-9]{8}$/.test(input.code))
    return reply({ok:false,error:'Invalid code'},401)
+  const reauth=input.reauthenticate===true
+  const previous=reauth?await session(request,env,now).catch(()=>null):null
+  if(reauth&&!previous)return reply({ok:false,error:'Current verified session required'},401)
   try{
    const challenge=await db.prepare(
     'SELECT c.challenge_id,c.public_id,c.code_mac,c.expires_ms,c.attempts_left,'+
@@ -1568,14 +1577,14 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(challenge?.role==='management'&&!await grantedManagementRead(db,challenge.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))
     return reply({ok:false,error:'Access revoked'},403)
    if(!challenge||challenge.active!==1||challenge.expires_ms<=now||
-     challenge.attempts_left<=0)return reply({ok:false,error:'Invalid code'},401)
+     challenge.attempts_left<=0||previous&&challenge.public_id!==previous.row.public_id)return reply({ok:false,error:'Invalid code'},401)
    const attempt=await db.prepare(
     'UPDATE lynx_otp_challenges SET attempts_left=attempts_left-1 '+
     'WHERE challenge_id=? AND consumed_ms IS NULL AND expires_ms>? AND attempts_left>0'
    ).bind(input.challengeId,now).run()
    if(attempt.meta.changes!==1)return reply({ok:false,error:'Invalid code'},401)
    const match=constantEqual(challenge.code_mac,
-    await codeMac(env.LYNX_OTP_HASH_SECRET!,challenge.challenge_id,challenge.public_id,input.code))
+    await codeMac(env.LYNX_OTP_HASH_SECRET!,previous?challenge.challenge_id+':session:'+previous.hash:challenge.challenge_id,challenge.public_id,input.code))
    if(!match)return reply({ok:false,error:'Invalid code'},401)
    const consumed=await db.prepare(
     'UPDATE lynx_otp_challenges SET consumed_ms=? '+
@@ -1583,8 +1592,16 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    ).bind(now,input.challengeId,now).run()
    if(consumed.meta.changes!==1)return reply({ok:false,error:'Invalid code'},401)
    const token=rand(32),hash=await sessionHash(token)
-   const until=now+OTP_IDLE_MS,absolute=now+OTP_ABSOLUTE_MS
-   await db.prepare(
+   const absolute=previous?previous.row.absolute_expires_ms:now+OTP_ABSOLUTE_MS,until=Math.min(now+OTP_IDLE_MS,absolute)
+   if(previous){
+    // Rotate the bearer after a genuinely new OTP. Do not extend the original
+    // absolute lifetime or revive an expired/revoked/deactivated session.
+    const updated=await db.prepare('UPDATE lynx_otp_sessions SET token_hash=?,created_ms=?,last_active_ms=?,idle_expires_ms=? '+
+     'WHERE token_hash=? AND public_id=? AND revoked_ms IS NULL AND idle_expires_ms>? AND absolute_expires_ms>? '+
+     'AND EXISTS (SELECT 1 FROM lynx_otp_identities i LEFT JOIN org_people p ON p.member_id=i.slack_member_id WHERE i.public_id=lynx_otp_sessions.public_id AND i.active=1 AND (p.member_id IS NULL OR p.active=1))')
+     .bind(hash,now,now,until,previous.hash,challenge.public_id,now,now).run()
+    if(updated.meta.changes!==1)return reply({ok:false,error:'Session expired or changed'},401)
+   }else await db.prepare(
     'INSERT INTO lynx_otp_sessions (token_hash,public_id,created_ms,last_active_ms,'+
     'idle_expires_ms,absolute_expires_ms,revoked_ms) VALUES (?,?,?,?,?,?,NULL)'
    ).bind(hash,challenge.public_id,now,now,until,absolute).run()
@@ -1592,7 +1609,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     await grantedAdmin(db,challenge.public_id),
     await grantedFullAdmin(db,challenge.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'),
      await grantedManagementRead(db,challenge.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))},200,
-    {'Set-Cookie':authCookie(token,OTP_IDLE_MS/1000)})
+    {'Set-Cookie':authCookie(token,(until-now)/1000)})
   }catch{return reply({ok:false,error:'Login unavailable'},503)}
  }
  return reply({ok:false},404)
