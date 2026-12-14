@@ -1,3 +1,6 @@
+import {storyAppearanceMessage} from '../../features/prototype/story-appearance.ts'
+import {appearancePalette,contrast,DEFAULT_APPEARANCE} from '../../features/lynx-og/theme.ts'
+import {workspaceVariables} from '../../features/lynx-og/workspace-palette.ts'
 import {Script,createContext,runInContext} from 'node:vm'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -289,4 +292,35 @@ test('approved Today Story HTML runs grouped count arithmetic with no synthetic 
  const client=runInContext("mode='client';calculate()",context)
  assert.equal(client.total,9);assert.equal(client.rows[0].prepared,null);assert.equal(client.rows[0].daysSince,0);assert.equal(client.rows[1].daysSince,null)
  assert.equal(client.rows[0].history.reduce((n,v)=>n+v,0),9)
+})
+
+test('Today Story uses the exact OG colors and contrast-safe heatmaps for all darkness levels',()=>{
+ for(let darkness=0;darkness<=100;darkness+=10)for(const accent of ['#4055bb','#774b8a','#146c70','#a24d3d','#426b3d','#ffffff','#000000','#ff0000','#00ff00','#ffff00'])for(const tint of [4,13,26]){
+  const prefs={...DEFAULT_APPEARANCE,darkness,accent,tint,grain:17,glow:false,glowOpacity:30,glowSize:320,motion:'quiet'}
+  const m=storyAppearanceMessage(prefs),p=appearancePalette(prefs),w=workspaceVariables(p)
+  assert.equal(m.dark,p.isDark);assert.equal(m.motion,'quiet');assert.equal(m.grain,.17);assert.equal(m.glow,false);assert.equal(m.glowOpacity,.3);assert.equal(m.glowSize,320)
+  for(const key of ['bg','paper','paper2','text','muted','faint','line','soft','onAccent'])assert.equal(m.colors[key],p[key])
+  assert.equal(m.colors.primary,p.accent);assert.equal(m.colors.accent,p.accentRead)
+  assert.equal(m.colors.accent2,w['--og-chart-secondary']);assert.equal(m.colors.gold,w['--og-warning-text']);assert.equal(m.colors.negative,w['--og-danger-text'])
+  assert.ok(contrast(m.colors.primary,m.colors.onAccent)>=4.5)
+  for(let i=1;i<=4;i++)assert.ok(contrast(m.colors['heat'+i],m.colors['heat'+i+'Ink'])>=4.5)
+ }
+})
+test('Story appearance message accepts only bounded parent palette values without changing report state',()=>{
+ const html=readFileSync(new URL('../../features/prototype/today-story-intelligence.html',import.meta.url),'utf8')
+ const source=readFileSync(new URL('../../features/prototype/story-simple.tsx',import.meta.url),'utf8')
+ assert.match(source,/useOgAppearance\(\)/);assert.match(source,/atmosphere\.css\?raw/);assert.match(source,/latestAppearance\.current/);assert.match(source,/srcDoc=\{html\}/)
+ assert.doesNotMatch(html,/themeBtn|feTurbulence|#111315/)
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1],vars={},root={dataset:{},style:{setProperty:(k,v)=>vars[k]=v}},aura={classList:{remove(){},toggle(){}}},parent={},handlers={}
+ const context=createContext({window:{addEventListener:(key,fn)=>handlers[key]=fn},parent,document:{documentElement:root,querySelector:()=>aura}})
+ runInContext(script.slice(0,script.indexOf('function signal(')),context)
+ const message=storyAppearanceMessage({...DEFAULT_APPEARANCE,darkness:70,accent:'#774b8a'})
+ handlers.message({source:{},data:message});assert.deepEqual(vars,{})
+ handlers.message({source:parent,data:{...message,colors:{...message.colors,bg:'url(evil)'}}});assert.deepEqual(vars,{})
+ handlers.message({source:parent,data:{...message,glowSize:9999}});assert.deepEqual(vars,{})
+ handlers.message({source:parent,data:message});assert.equal(vars['--bg'],message.colors.bg);assert.equal(root.dataset.theme,'dark');assert.equal(vars['--og-atmosphere-grain'],String(message.grain))
+ runInContext("mode='client';period='lastmonth';page=2;search='client filter'",context)
+ handlers.message({source:parent,data:storyAppearanceMessage({...DEFAULT_APPEARANCE,darkness:0,grain:0,motion:'quiet'})})
+ assert.equal(root.dataset.theme,'light');assert.equal(root.dataset.motion,'quiet');assert.equal(vars['--og-atmosphere-grain'],'0')
+ assert.equal(runInContext("JSON.stringify([mode,period,page,search])",context),'["client","lastmonth",2,"client filter"]')
 })
