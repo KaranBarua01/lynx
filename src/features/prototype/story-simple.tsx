@@ -72,7 +72,8 @@ export function OrganizationStory(){
    const params=new URLSearchParams({view:'organization-intelligence',from:selection.from,to:selection.to,period:selection.period,comparison:selection.comparison,scope:selection.scope});
    if(selection.comparison==='custom'){params.set('compareFrom',selection.priorFrom!);params.set('compareTo',selection.priorTo!)}
    void request('/api/prototype/data?'+params,{signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(25000)])}).then(b=>{
-    const data=b.intelligence;
+    if(!b.intelligence||typeof b.intelligence!=='object'||Array.isArray(b.intelligence))throw Error('Invalid intelligence payload')
+    const data=b.intelligence as Record<string,unknown>;
     if(!validStoryRange(b.from,b.to,today)||b.to!==selection.to||(selection.period!=='alltime'&&b.from!==selection.from)||b.today!==today||!data||data.period!==selection.period||data.scope!==selection.scope||data.comparison!==selection.comparison||data.priorFrom!==selection.priorFrom||data.priorTo!==selection.priorTo||data.comparisonFactor!==selection.comparisonFactor||typeof b.generated_at!=='string')throw Error('Incomplete intelligence response')
     send({ok:true,payload:data,range:{from:b.from,to:b.to},generatedAt:b.generated_at})
    }).catch(()=>send({ok:false}))
