@@ -1,3 +1,4 @@
+import {validDate} from './campaign-core.ts';
 /** Internal CHUCK transport contract. No browser role, token, or arbitrary routes. */
 export const SLACK_CAMPAIGN_PATH='/api/internal/chuck-campaigns/v1/';
 const campaign=/^[1-9]\d*-\d{2}-\d{2}-\d{4}(?:-\d{2})?$/;
@@ -31,12 +32,17 @@ export function parseSlackTaskSubmission(value:unknown):SlackTaskSubmission|null
  typeof p.slackUserId!=='string'||!user.test(p.slackUserId)||!Number.isSafeInteger(p.expectedTaskVersion)||Number(p.expectedTaskVersion)<0||
  !Number.isSafeInteger(p.expectedRootVersion)||Number(p.expectedRootVersion)<0||
  typeof p.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(p.requestId)||
- !['complete','block','resume','content'].includes(String(p.action)))return null;
+ (typeof p.action!=='string'||!['complete','block','resume','content'].includes(p.action)))return null;
+ const code=p.taskId.slice(p.campaignId.length+6);
+ const contentCode=['PLAN-01','PLAN-02','CONTENT-01','CONTENT-02'].includes(code);
+ if(p.action==='content'&&!contentCode||p.action==='complete'&&contentCode)return null;
  if(p.action==='content'){
   if(!p.content||typeof p.content!=='object'||Array.isArray(p.content)||p.reason!==undefined||p.actualLaunchDate!==undefined||p.decision!==undefined)return null;
- }else if(typeof p.reason!=='string'||p.reason.length>1000||!p.reason.trim()||p.content!==undefined||
+ }else if(typeof p.reason!=='string'||p.reason.length>1000||p.reason.trim().length<10||p.content!==undefined||
  (p.action!=='complete'&&(p.actualLaunchDate!==undefined||p.decision!==undefined)))return null;
- if(p.actualLaunchDate!==undefined&&typeof p.actualLaunchDate!=='string'||p.decision!==undefined&&typeof p.decision!=='string')return null;
+ if(p.actualLaunchDate!==undefined&&(p.action!=='complete'||code!=='LAUNCH-01'||typeof p.actualLaunchDate!=='string'||!validDate(p.actualLaunchDate)))return null;
+ if(p.action==='complete'&&code==='LAUNCH-01'&&p.actualLaunchDate===undefined)return null;
+ if(p.decision!==undefined&&(p.action!=='complete'||code!=='REVIEW-02'||typeof p.decision!=='string'||!['RETAIN','REFINE','REPLACE','STOP'].includes(p.decision)))return null;
  return p as SlackTaskSubmission;
 }
 export function slackCampaignUrl(clientId:number,campaignId:string){
