@@ -61,6 +61,13 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin main
           git diff --name-only origin/main...HEAD | while IFS= read -r file; do
+            # Owner-requested Story reporting periods, comparison, client status and regression coverage.
+            if [ "$GITHUB_HEAD_REF" = "karan/story-reporting-periods-20261214" ]; then
+              case "$file" in
+                src/lib/story-reporting-period.ts|src/features/prototype/story-simple.tsx|src/features/prototype/today-story-intelligence.html|src/integrations/operations/prototype.ts|src/integrations/operations/prototype.test.mjs|src/integrations/operations/story-entry.test.mjs|operations/tests/prototype-roles-browser.mjs|.github/workflows/lynx-shared-shell-validate.yml) continue ;;
+                *) echo "::error file=$file::Outside requested Story reporting periods boundary"; exit 1 ;;
+              esac
+            fi
             # Today Story appearance inherits OG; presentation and regression tests only.
             if [ "$GITHUB_HEAD_REF" = "karan/today-story-og-appearance-20261214" ]; then
               case "$file" in
