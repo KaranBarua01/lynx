@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {handlePrototype,ctToday,readAuthorizedMeetingRegister,readOrganizationClientAnalysis,readOrganizationIntelligence} from './prototype.ts'
+import {resolveStorySelection} from '../../lib/story-reporting-period.ts'
 import {readFileSync} from 'node:fs'
 test('prototype fails closed for unauthenticated users and all writes',async()=>{
  assert.equal((await handlePrototype(new Request('https://lynx.example/api/prototype/data'),{})).status,401)
@@ -124,7 +125,7 @@ test('Today client analysis uses exact active IDs, independent date cohorts and 
   db.exec("INSERT INTO client_registry VALUES(2041,'Radii Manufacturing','Radii Manufacturing',1,NULL),(2040,'MERGED:2040:2041','Radii (merged into Radii Manufacturing)',0,'owner_approved_duplicate_merge'),(2046,'Swiss Technologies','Swiss Technologies',1,NULL),(2057,'TEST Manufacturing','Test',1,NULL),(2054,'Former','Former',0,NULL),(2062,'Integrity MFG','Integrity MFG',1,NULL); INSERT INTO client_verified_aliases VALUES(2041,'Radii')")
   db.exec("INSERT INTO qbo_records VALUES(1,2041,'Meeting','Meeting','Radii Manufacturing','Prospect','2026-12-01','2026-11-30','2026-12-01','9:00','CT','2026-12-01T09:00:00','Show','Show',1,0,0,'QFR',null),(2,2041,'NonMeeting','RFQ','Radii Manufacturing','Prospect','2026-12-01','2026-12-01',null,null,null,null,null,null,0,0,0,'QFR',null),(3,2041,'Meeting','Meeting','Radii Manufacturing','Prospect',null,'2026-12-01','2026-12-01','8:00','CT','2026-12-01T08:00:00','Pending','Pending',0,0,0,'QFR',null),(4,2041,'NonMeeting','NDA','Radii Manufacturing','Prospect','2026-11-30','2026-11-30',null,null,null,null,null,null,0,0,0,'QFR',null),(5,2057,'NonMeeting','NDA','TEST Manufacturing','Test','2026-12-01','2026-12-01',null,null,null,null,null,null,0,0,0,'QFR',null),(6,2054,'NonMeeting','NDA','Former','Prospect','2026-12-01','2026-12-01',null,null,null,null,null,null,0,0,0,'QFR',null),(7,2046,'Meeting','Meeting','Swiss Technologies','Prospect','2026-12-01','2026-12-01','2026-12-01','9:00','CT','2026-12-01T09:00:00','No Show','No Show',1,0,0,'QFR',null)")
   db.exec("INSERT INTO qbo_activity VALUES(1,'APPROVED',1,1,'qfr|2026-12-01|9:00|CT'),(3,'PENDING',null,null,null),(7,'APPROVED',0,1,'qfr|2026-12-01|9:00|CT'); INSERT INTO campaign_records VALUES('live','live',2041,'CAMPAIGN','LIVE',null,'{}'),('blocked','live',2041,'TASK','BLOCKED','2026-11-30','{}'),('closed','closed',2041,'CAMPAIGN','CLOSED',null,'{}'),('oldtask','closed',2041,'TASK','BLOCKED','2026-11-01','{}'),('sim','sim',2041,'CAMPAIGN','LIVE',null,'{\"simulation\":1}'),('simtask','sim',2041,'TASK','BLOCKED','2026-11-30','{}')")
-  const d1={prepare(sql){assert.match(sql,/^SELECT /i);return {bind(...args){return {async all(){return {success:true,results:db.prepare(sql).all(...args)}}}}}}}
+  const d1={prepare(sql){assert.match(sql,/^(SELECT|WITH) /i);return {bind(...args){return {async all(){return {success:true,results:db.prepare(sql).all(...args)}}}}}}}
   const books=[{canonical_workbook_id:1,client_id:2040,total_leads:20,workbook_name:'private-name'}, {canonical_workbook_id:2,client_id:2041,total_leads:30}, {canonical_workbook_id:3,client_id:2054,total_leads:9}, {canonical_workbook_id:4,client_id:null,total_leads:11}]
   const get=(books)=>readOrganizationClientAnalysis(d1,'2026-12-01','2026-12-01','2026-11-30','2026-11-30','2026-12-01',books)
   const result=await get(books)
@@ -152,6 +153,38 @@ test('Today client analysis uses exact active IDs, independent date cohorts and 
   assert.ok(output.qbos.every(r=>Object.keys(r).sort().join(',')==='client,count,day,person,type'))
   assert.equal(output.researchAvailable,false);assert.ok(output.clients.every(c=>c.prepared===null))
   await assert.rejects(()=>readOrganizationIntelligence({},d1,'2026-10-01','2026-12-01','2026-12-01'),/Invalid intelligence period/)
+  // The explicit portfolio filter applies to both lenses, without losing the
+  // original four-button API contract for existing callers.
+  const select=(period,comparison,scope,dates={})=>{
+   const selection=resolveStorySelection('2026-12-01',{period,comparison,scope,...dates});assert.ok(selection);return selection
+  }
+  const extended=async selection=>(await readOrganizationIntelligence({},d1,selection.from,selection.to,'2026-12-01',selection))
+  const qcount=(r,from,to)=>r.qbos.filter(q=>q.day>=from&&q.day<=to).reduce((n,q)=>n+q.count,0)
+  const all=await extended(select('quarter','previous','all'))
+  assert.deepEqual(all.intelligence.clients.map(c=>c.id).sort(),['c2041','c2046','c2054','c2062'])
+  assert.equal(all.intelligence.clients.find(c=>c.id==='c2054').industry,'Inactive client')
+  assert.equal(qcount(all.intelligence,all.from,all.to),5)
+  const active=await extended(select('last3months','none','active'))
+  assert.equal(qcount(active.intelligence,active.from,active.to),4)
+  assert.equal(active.intelligence.priorFrom,null);assert.equal(active.intelligence.priorTo,null)
+  assert.equal(active.intelligence.coverage.unattributedClient,1)
+  const inactive=await extended(select('month','previous','inactive'))
+  assert.deepEqual(inactive.intelligence.clients.map(c=>c.id),['c2054'])
+  assert.equal(inactive.intelligence.qbos.reduce((n,q)=>n+q.count,0),1)
+  const history=await extended(select('alltime','none','all'))
+  assert.equal(history.from,'2026-11-30');assert.equal(history.to,'2026-12-01')
+  assert.equal(qcount(history.intelligence,history.from,history.to),5)
+  const custom=await extended(select('custom','custom','all',{from:'2026-11-30',to:'2026-12-01',compareFrom:'2026-12-01',compareTo:'2026-12-01'}))
+  assert.equal(qcount(custom.intelligence,custom.from,custom.to),5)
+  assert.equal(qcount(custom.intelligence,custom.intelligence.priorFrom,custom.intelligence.priorTo),4)
+  assert.equal(custom.intelligence.qbos.reduce((n,q)=>n+q.count,0),5,'Overlapping comparison must not duplicate daily evidence')
+  const avg=await extended(select('month','monthlyaverage','all'))
+  assert.equal(avg.intelligence.priorFrom,'2025-12-01');assert.equal(avg.intelligence.priorTo,'2026-11-30')
+  assert.equal(avg.intelligence.comparisonFactor,1/365)
+  assert.equal(qcount(avg.intelligence,avg.intelligence.priorFrom,avg.intelligence.priorTo),1)
+  db.exec("INSERT INTO v_canonical_qbo_evidence VALUES(1,3,null)")
+  await assert.rejects(()=>extended(select('month','previous','all')),/Conflicting intelligence evidence/)
+  db.exec("DELETE FROM v_canonical_qbo_evidence WHERE response_id=1 AND historically_recorded_sdr_user_id=3")
   db.exec("DELETE FROM client_verified_aliases")
   const unverified=await get(books);assert.equal(unverified.rows.find(r=>r.client_id===2041).workbooks,1);assert.equal(unverified.merged_workbooks,0)
   assert.equal(db.prepare('SELECT client_id FROM qbo_records WHERE id=1').get().client_id,2041)

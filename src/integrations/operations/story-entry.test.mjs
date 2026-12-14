@@ -1,3 +1,4 @@
+import {STORY_PERIODS,STORY_COMPARISONS,STORY_CLIENT_SCOPES,storyPeriodRange,storyMonthOffset,storyDayCount,resolveStorySelection,validStoryRange} from '../../lib/story-reporting-period.ts'
 import {storyAppearanceMessage} from '../../features/prototype/story-appearance.ts'
 import {appearancePalette,contrast,DEFAULT_APPEARANCE} from '../../features/lynx-og/theme.ts'
 import {workspaceVariables} from '../../features/lynx-og/workspace-palette.ts'
@@ -323,4 +324,56 @@ test('Story appearance message accepts only bounded parent palette values withou
  handlers.message({source:parent,data:storyAppearanceMessage({...DEFAULT_APPEARANCE,darkness:0,grain:0,motion:'quiet'})})
  assert.equal(root.dataset.theme,'light');assert.equal(root.dataset.motion,'quiet');assert.equal(vars['--og-atmosphere-grain'],'0')
  assert.equal(runInContext("JSON.stringify([mode,period,page,search])",context),'["client","lastmonth",2,"client filter"]')
+})
+
+test('Today Story dropdowns distinguish calendar quarters, rolling months, weeks and leap-day comparisons',()=>{
+ const today='2026-12-14'
+ const range=(period,day=today)=>storyPeriodRange(period,day)
+ assert.deepEqual(range('thisweek'),{from:today,to:today})
+ assert.deepEqual(range('lastweek'),{from:'2026-12-07',to:'2026-12-13'})
+ assert.deepEqual(range('week'),{from:'2026-12-08',to:today})
+ assert.deepEqual(range('last30'),{from:'2026-11-15',to:today})
+ assert.deepEqual(range('quarter'),{from:'2026-10-01',to:today})
+ assert.deepEqual(range('lastquarter'),{from:'2026-07-01',to:'2026-09-30'})
+ assert.deepEqual(range('last3months'),{from:'2026-09-14',to:today})
+ assert.deepEqual(range('last6months'),{from:'2026-06-14',to:today})
+ assert.deepEqual(range('lastyear'),{from:'2025-01-01',to:'2025-12-31'})
+ assert.deepEqual(range('last12months'),{from:'2025-12-14',to:today})
+ assert.deepEqual(range('lastquarter','2026-01-01'),{from:'2025-10-01',to:'2025-12-31'})
+ assert.equal(storyMonthOffset('2024-02-29',-12),'2023-02-28')
+ assert.equal(storyMonthOffset('2026-05-31',-3),'2026-02-28')
+ const sel=(period,comparison,extra={})=>resolveStorySelection(today,{period,comparison,scope:'all',...extra})
+ const q=sel('lastquarter','previous')
+ assert.equal(storyDayCount(q.priorFrom,q.priorTo),storyDayCount(q.from,q.to));assert.equal(q.priorTo,'2026-06-30')
+ const yoy=sel('year','yearago');assert.equal(yoy.priorFrom,'2025-01-01');assert.equal(yoy.priorTo,'2025-12-14')
+ const avg=sel('month','monthlyaverage');assert.equal(avg.priorFrom,'2025-12-01');assert.equal(avg.priorTo,'2026-11-30');assert.equal(avg.comparisonFactor,14/365)
+ assert.equal(sel('alltime','previous'),null);assert.equal(sel('alltime','none').priorFrom,null)
+ assert.equal(sel('custom','none',{from:'2026-02-30',to:today}),null)
+ assert.equal(sel('custom','none',{from:'2010-01-01',to:today}),null)
+ assert.equal(sel('custom','none',{from:'2026-12-13',to:'2026-12-15'}),null)
+ assert.equal(sel('custom','custom',{from:'2026-12-01',to:today,compareFrom:'2026-12-10',compareTo:'2026-12-11'}).priorFrom,'2026-12-10')
+ assert.equal(sel('month','previous',{scope:'merged'}),null)
+ for(const period of STORY_PERIODS.filter(p=>p!=='custom'&&p!=='alltime'))for(const comparison of STORY_COMPARISONS.filter(c=>c!=='custom'))for(const scope of STORY_CLIENT_SCOPES)assert.ok(sel(period,comparison,{scope}))
+ const html=readFileSync(new URL('../../features/prototype/today-story-intelligence.html',import.meta.url),'utf8')
+ for(const id of ['reportPeriod','reportComparison','reportScope'])assert.match(html,new RegExp('<select id="'+id+'"'))
+ for(const period of STORY_PERIODS)assert.ok(html.includes('option value="'+period+'"'))
+ assert.match(html,/id="customRanges" class="custom-ranges" hidden/)
+ assert.doesNotMatch(html,/data-period=/)
+})
+test('Story period buckets preserve totals, all-time and no-comparison states, and scale historical expectation',()=>{
+ const html=readFileSync(new URL('../../features/prototype/today-story-intelligence.html',import.meta.url),'utf8')
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1]
+ const fixture={people:[{id:'s1',name:'Example SDR',cluster:'Example ATL'}],clients:[{id:'c1',name:'Former client',last:'2026-12-14'}],qbos:[{day:'2026-12-14',person:'s1',client:'c1',type:'RFQ',count:3},{day:'2026-10-01',person:'s1',client:'c1',type:'Meeting',count:2},{day:'2025-12-01',person:'s1',client:'c1',type:'NDA',count:12}],bookings:[],meetings:[],range:{from:'2026-09-14',to:'2026-12-14'},comparison:'none',comparisonFactor:1,scope:'inactive',priorFrom:null,priorTo:null}
+ const context=createContext({window:{addEventListener(){}},fixture})
+ runInContext(script.slice(0,script.indexOf('function signal(')),context)
+ const m=runInContext("setupPeriods('2026-12-14');mode='client';dataset=fixture;calculate()",context)
+ assert.equal(m.total,5);assert.equal(m.previous,null);assert.equal(m.rows[0].delta,null);assert.equal(m.hasComparison,false);assert.equal(m.granularity,'Weekly')
+ assert.equal(m.rows[0].history.reduce((n,v)=>n+v,0),5)
+ assert.equal(m.buckets[0].from,'2026-09-14');assert.equal(m.buckets.at(-1).to,'2026-12-14')
+ const average=runInContext("dataset={...fixture,comparison:'monthlyaverage',comparisonFactor:0.25,priorFrom:'2025-09-01',priorTo:'2026-08-31'};calculate()",context)
+ assert.equal(average.previous,3);assert.equal(average.delta,2)
+ const annual=runInContext("dataset={...fixture,range:{from:'2025-01-01',to:'2026-12-14'}};calculate()",context)
+ assert.equal(annual.granularity,'Monthly');assert.equal(annual.total,17)
+ const all=runInContext("dataset={...fixture,range:{from:'2024-11-22',to:'2026-12-14'}};calculate()",context)
+ assert.equal(all.granularity,'Quarterly');assert.equal(all.rows[0].history.reduce((n,v)=>n+v,0),17)
 })
