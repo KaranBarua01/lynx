@@ -1,5 +1,6 @@
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 import {OgFocusLine,OgSectionTitle} from '@/features/lynx-og/core-work'
-import {useState} from 'react'
+import {useEffect,useState} from 'react'
 import {ShieldCheck} from 'lucide-react'
 import {eligibleForLoginRepair} from './login-repair-eligibility'
 
@@ -23,6 +24,8 @@ export function LoginRepairPanel({people,canApply,onCommitted}:{people:Person[];
  const [busy,setBusy]=useState(false)
  const [error,setError]=useState('')
  const [success,setSuccess]=useState('')
+ const sessionRevision=useSessionRevision()
+ useEffect(()=>{setPreview(null);setCode('')},[sessionRevision])
  const person=eligible.find(p=>p.member_id===memberId)
  const clear=()=>{setPreview(null);setCode('');setError('');setSuccess('')}
  async function start(){
@@ -50,7 +53,7 @@ export function LoginRepairPanel({people,canApply,onCommitted}:{people:Person[];
  return <section className="og-control-editor og-performance-card mt-6 rounded-2xl border border-slate-200 bg-white p-5" aria-label="Repair Login Access">
   <OgSectionTitle title="Repair Login Access" description="Restore a missing login identity for an existing active employee. Super Admin only." actions={<ShieldCheck className="size-5 text-indigo-600"/>}/>
   <p className="mb-4 text-xs leading-5 text-slate-600">Only employees with no login identity appear here. Disabled or existing identities cannot be overwritten. The employee's User ID, joining date, reporting assignments and history remain unchanged.</p>
-  {!canApply&&<p className="mb-3 text-xs font-semibold text-amber-800">Sign in again as Super Admin with a fresh Slack OTP to perform a repair.</p>}
+  {!canApply&&<div className="mb-3 space-y-2 text-xs font-semibold text-amber-800"><p>Verify your existing Super Admin session to perform a repair.</p><VerifySessionButton disabled={busy}>Verify session</VerifySessionButton></div>}
   {eligible.length===0?<p className="text-xs text-slate-600">No active employee with a missing login identity was found in this directory.</p>:<>
    <OgFocusLine>Existing employee</OgFocusLine>
    <label className="block text-xs font-semibold text-slate-700">Select employee
