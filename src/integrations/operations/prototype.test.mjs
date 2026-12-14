@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {handlePrototype,ctToday,readAuthorizedMeetingRegister,readOrganizationClientAnalysis} from './prototype.ts'
+import {handlePrototype,ctToday,readAuthorizedMeetingRegister,readOrganizationClientAnalysis,readOrganizationIntelligence} from './prototype.ts'
 import {readFileSync} from 'node:fs'
 test('prototype fails closed for unauthenticated users and all writes',async()=>{
  assert.equal((await handlePrototype(new Request('https://lynx.example/api/prototype/data'),{})).status,401)
@@ -136,6 +136,22 @@ test('Today client analysis uses exact active IDs, independent date cohorts and 
   assert.equal(result.unattributed_workbooks,2);assert.equal(result.merged_workbooks,1)
   assert.equal(JSON.stringify(result).includes('private-name'),false)
   const unavailable=await get(null);assert.equal(unavailable.research_available,false);assert.ok(unavailable.rows.every(r=>r.workbooks===null&&r.prepared_rows===null))
+  db.exec("ALTER TABLE qbo_records ADD COLUMN workflow_sdr_member_id TEXT; CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,slack_member_id TEXT,display_name TEXT,primary_role_code TEXT,operational_team TEXT,operational_active INTEGER); CREATE TABLE user_reporting_lines(user_id INTEGER,manager_user_id INTEGER,relation_scope TEXT,effective_to_utc TEXT,evidence_status TEXT); CREATE TABLE v_canonical_qbo_evidence(response_id INTEGER,historically_recorded_sdr_user_id INTEGER,current_email_candidate_user_id INTEGER)")
+  db.exec("INSERT INTO user_registry VALUES(1,'fixture-a','Fixture SDR','SDR','SDR',1),(2,'fixture-b','Fixture ATL','ATL','SDR',1),(3,'fixture-c','Zero SDR','SDR','SDR',1); INSERT INTO user_reporting_lines VALUES(1,2,'SDR_ATL',null,'VERIFIED'); INSERT INTO v_canonical_qbo_evidence VALUES(1,1,null),(2,1,null),(3,null,1),(4,1,null),(6,1,null),(7,1,null); UPDATE qbo_records SET workflow_sdr_member_id='fixture-c' WHERE id=7")
+  const output=(await readOrganizationIntelligence({},d1,'2026-12-01','2026-12-01','2026-12-01')).intelligence
+  assert.equal(output.people.length,2);assert.equal(output.people.find(p=>p.id==='s1').cluster,'Fixture ATL')
+  assert.equal(output.clients.length,3);assert.equal(output.clients.find(c=>c.id==='c2041').last,'2026-12-01')
+  assert.equal(output.clients.find(c=>c.id==='c2062').last,null)
+  const current=output.qbos.filter(q=>q.day==='2026-12-01')
+  assert.equal(current.reduce((n,q)=>n+q.count,0),4)
+  assert.equal(current.filter(q=>q.person==='s1').reduce((n,q)=>n+q.count,0),3)
+  assert.equal(current.filter(q=>q.client==='c2041').reduce((n,q)=>n+q.count,0),2)
+  assert.equal(output.coverage.unattributedSdr,1);assert.equal(output.coverage.unattributedClient,1)
+  assert.equal(output.bookings.find(b=>b.client==='c2041').type,'Pending / unverified')
+  assert.equal(output.meetings.find(m=>m.client==='c2046').type,'No show')
+  assert.ok(output.qbos.every(r=>Object.keys(r).sort().join(',')==='client,count,day,person,type'))
+  assert.equal(output.researchAvailable,false);assert.ok(output.clients.every(c=>c.prepared===null))
+  await assert.rejects(()=>readOrganizationIntelligence({},d1,'2026-10-01','2026-12-01','2026-12-01'),/Invalid intelligence period/)
   db.exec("DELETE FROM client_verified_aliases")
   const unverified=await get(books);assert.equal(unverified.rows.find(r=>r.client_id===2041).workbooks,1);assert.equal(unverified.merged_workbooks,0)
   assert.equal(db.prepare('SELECT client_id FROM qbo_records WHERE id=1').get().client_id,2041)
