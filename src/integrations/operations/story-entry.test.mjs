@@ -1,3 +1,4 @@
+import {Script,createContext,runInContext} from 'node:vm'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {workspaceRegisterLinks,isCoeWorkspaceRole,isCoeWorkspacePath,canUseCoeWorkspace,canUseStoryCampaigns,canUseClientManagement,isStoryPath,prototypePathForStory,toStoryHref,storySpaces,searchStory,storyChapter,isStoryRolePath,toRoleStoryHref,STORY_PRIMARY,STORY_CHAPTERS,storyPrimary,storyDockPrimary,pmWorkspaceRegister,pmWorkspaceHref} from '../../features/prototype/story-paths.ts'
@@ -271,3 +272,21 @@ test('COE research workspace is native for verified COE roles and explicitly dis
  const ui=readFileSync(new URL('../../features/prototype/story-coe-workspace.tsx',import.meta.url),'utf8');
  assert.match(ui,/CampaignEvidencePanel/);assert.match(ui,/CampaignAdminPanel/);assert.match(ui,/ResizableCanvas/);assert.match(ui,/Submit research for ATL review/);assert.match(ui,/getResearchRegister/);
 });
+
+test('approved Today Story HTML runs grouped count arithmetic with no synthetic fallback',()=>{
+ const html=readFileSync(new URL('../../features/prototype/today-story-intelligence.html',import.meta.url),'utf8')
+ assert.doesNotMatch(html,/Aarav M\.|Meridian Precision|let seed=|lynx_SAMPLE_/)
+ assert.match(html,/connect-src 'none'/)
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+ assert.ok(script);new Script(script)
+ const context=createContext({window:{addEventListener(){}},fixture:{people:[{id:'s1',name:'Example SDR',cluster:'Example ATL'},{id:'s2',name:'Zero SDR',cluster:'Example ATL'}],clients:[{id:'c1',name:'Example Client',last:'2026-12-14',workbooks:null,prepared:null,live:1,blocked:1,overdue:1},{id:'c2',name:'Zero Client',last:null,workbooks:0,prepared:0,live:0,blocked:0,overdue:0}],qbos:[{day:'2026-12-11',person:'s1',client:'c1',type:'Meeting',count:2},{day:'2026-12-14',person:'s1',client:'c1',type:'RFQ',count:3},{day:'2026-12-07',person:'s1',client:'c1',type:'NDA',count:1},{day:'2026-12-14',person:null,client:'c1',type:'NDA',count:4}],bookings:[{day:'2026-12-14',person:'s1',client:'c1',type:'Approved',count:2},{day:'2026-12-14',person:'s1',client:'c1',type:'Rejected',count:1}],meetings:[{day:'2026-12-14',person:'s1',client:'c1',type:'Show',count:1}]}})
+ const core=script.slice(0,script.indexOf('function signal('))
+ runInContext(core,context)
+ const sdr=runInContext("setupPeriods('2026-12-14');period='week';dataset=fixture;mode='sdr';calculate()",context)
+ assert.equal(sdr.total,5);assert.equal(sdr.previous,1);assert.equal(sdr.rows[0].streak,2)
+ assert.equal(sdr.rows[0].clientBreadth,1);assert.equal(sdr.rows[0].approval,66.7);assert.equal(sdr.rows[0].showRate,100)
+ assert.equal(sdr.rows[1].total,0)
+ const client=runInContext("mode='client';calculate()",context)
+ assert.equal(client.total,9);assert.equal(client.rows[0].prepared,null);assert.equal(client.rows[0].daysSince,0);assert.equal(client.rows[1].daysSince,null)
+ assert.equal(client.rows[0].history.reduce((n,v)=>n+v,0),9)
+})
