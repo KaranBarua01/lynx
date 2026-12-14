@@ -1,5 +1,6 @@
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 import {OgSectionTitle,OgFocusLine} from '@/features/lynx-og/core-work'
-import {useState} from 'react'
+import {useEffect,useState} from 'react'
 import {ShieldCheck} from 'lucide-react'
 import {isApprovedSuperAdminSlackIdentity} from '../../integrations/lynx-otp/superadmin-policy'
 type Scope='DEFAULT'|'NONE'|'ALL'|'CLUSTER'
@@ -21,6 +22,8 @@ export function InsightsAccessPanel({people,canApply,onCommitted}:{people:Person
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[success,setSuccess]=useState('')
  const eligible=people.filter(p=>p.active===1&&p.otpReady===true&&!isApprovedSuperAdminSlackIdentity(p.member_id)&&p.insightsScope&&p.insightsScope!=='UNAVAILABLE')
  const clusters=people.filter(p=>p.active===1&&p.role==='ATL'&&p.team==='SDR')
+ const sessionRevision=useSessionRevision()
+ useEffect(()=>{setPreview(null);setConfirmation('')},[sessionRevision])
  const person=eligible.find(p=>p.member_id===member)
  const clear=()=>{setPreview(null);setConfirmation('');setError('');setSuccess('')}
  const clusterName=(id:string|null|undefined)=>clusters.find(p=>p.member_id===id)?.name??id??'None'
@@ -51,7 +54,7 @@ export function InsightsAccessPanel({people,canApply,onCommitted}:{people:Person
  return <section className="og-control-editor og-performance-card mt-6 rounded-2xl border border-slate-200 bg-white p-5" aria-label="Workspace Access Management">
   <OgSectionTitle title="Workspace Access Management" description="Insights permissions by verified employee identity. Super Admin only." actions={<ShieldCheck className="size-5 text-indigo-600"/>}/>
   <p className="mb-4 text-xs leading-5 text-slate-600">One read scope governs Management Overview, Compare &amp; Forecast, Client Intelligence, People &amp; Clusters and their record details. It does not change employee roles or grant admin rights. The General Leaderboard stays available without private Insights access.</p>
-  {!canApply&&<p className="mb-3 text-xs font-semibold text-amber-800">Sign in again with a fresh Super Admin Slack OTP to change access.</p>}
+  {!canApply&&<div className="mb-3 space-y-2 text-xs font-semibold text-amber-800"><p>Verify your existing Super Admin session to change access.</p><VerifySessionButton disabled={busy}>Verify session</VerifySessionButton></div>}
   {eligible.length===0?<p className="text-xs text-slate-600">No eligible verified employees, or the Insights access migration is unavailable.</p>:<>
    <OgFocusLine>Employee and data scope</OgFocusLine>
    <div className="grid gap-3 sm:grid-cols-2">
