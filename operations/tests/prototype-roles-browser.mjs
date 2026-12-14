@@ -1,4 +1,5 @@
 import {chromium} from 'playwright'
+import {resolveStorySelection,storyPeriodRange} from '../../src/lib/story-reporting-period.ts'
 import assert from 'node:assert/strict'
 import {mkdirSync,readFileSync} from 'node:fs'
 const browser=await chromium.launch({headless:true})
@@ -227,9 +228,13 @@ await page.route(base+'/**',async route=>{
   return respond({...data,from,to,prior_from:'2026-11-01',prior_to:'2026-11-30',meeting_from:url.searchParams.get('meetingFrom'),meeting_to:url.searchParams.get('meetingTo'),clients,qbos:prod,prior_qbos:[],bookings:[{client_id:2001,booked:2,approved:1,rejected:0}],prior_bookings:[],outcomes:[{client_id:2001,outcome:'Show',n:1}],prior_outcomes:[],trend:prod,trend_from:today.slice(0,7)+'-01',targets:[{client_id:2001,target_qbos:8,actual:1,version:1},{client_id:2002,target_qbos:null,actual:0,version:0}],target_month:today.slice(0,7),evidence:clientId==='2001'?[q]:[],evidence_truncated:false,excluded_qbos:1,campaigns:newCampaign?[...data.campaigns,newCampaign]:data.campaigns,meetings:clientId==='2002'?[]:storyMeetingFixtures()})
  }
  if(url.pathname==='/api/prototype/data'){assert.equal(route.request().method(),'GET');if(url.searchParams.get('view')==='organization-intelligence'){
-    organizationReads++;const from=url.searchParams.get('from'),to=url.searchParams.get('to'),prior=priorPeriod(from,to)
-    const person={id:'s1',name:'Example SDR',cluster:'Example ATL'},c={id:'c2001',name:'Example Client',industry:'Canonical client',last:to,workbooks:3,prepared:450,live:1,blocked:1,overdue:2}
-    return respond({ok:true,from,to,today,generated_at:new Date().toISOString(),intelligence:{people:[person,{id:'s9',name:'Zero SDR',cluster:'Example ATL'}],clients:[c,{id:'c2002',name:'Zero Client',industry:'Canonical client',last:null,workbooks:0,prepared:0,live:0,blocked:0,overdue:0}],qbos:[{day:to,person:'s1',client:'c2001',type:'Meeting',count:10},{day:to,person:'s1',client:'c2001',type:'NDA',count:3},{day:to,person:'s1',client:'c2001',type:'RFQ',count:2},{day:prior.to,person:'s1',client:'c2001',type:'Meeting',count:12}],bookings:[{day:to,person:'s1',client:'c2001',type:'Approved',count:10},{day:to,person:'s1',client:'c2001',type:'Rejected',count:1}],meetings:[{day:to,person:'s1',client:'c2001',type:'Show',count:3},{day:to,person:'s1',client:'c2001',type:'No show',count:1}],researchAvailable:true,unattributedWorkbooks:0,mergedWorkbooks:1,coverage:{unattributedSdr:0,unattributedClient:0,priorUnattributedSdr:0,priorUnattributedClient:0},priorFrom:prior.from,priorTo:prior.to}})
+    organizationReads++;
+    const params=Object.fromEntries(url.searchParams),selection=resolveStorySelection(today,params);assert.ok(selection,'Valid reporting selection');assert.equal(params.from,selection.from);assert.equal(params.to,selection.to)
+    const from=selection.period==='alltime'?dayShift(today,-800):selection.from,to=selection.to,prior={from:selection.priorFrom,to:selection.priorTo}
+    const person={id:'s1',name:'Example SDR',cluster:'Example ATL'},c={id:'c2001',name:'Example Client',industry:'Active client',last:to,workbooks:3,prepared:450,live:1,blocked:1,overdue:2},z={id:'c2002',name:'Zero Client',industry:'Active client',last:null,workbooks:0,prepared:0,live:0,blocked:0,overdue:0},former={...z,id:'c2003',name:'Former Client',industry:'Inactive client',last:to}
+    const clients=selection.scope==='inactive'?[former]:selection.scope==='all'?[c,z,former]:[c,z]
+    const qbos=[...(selection.scope==='inactive'?[]:[{day:to,person:'s1',client:'c2001',type:'Meeting',count:10},{day:to,person:'s1',client:'c2001',type:'NDA',count:3},{day:to,person:'s1',client:'c2001',type:'RFQ',count:2},...(prior.to&&prior.to!==to?[{day:prior.to,person:'s1',client:'c2001',type:'Meeting',count:12}]:[])]),...(selection.scope==='active'?[]:[{day:to,person:'s1',client:'c2003',type:'NDA',count:4}])]
+    return respond({ok:true,from,to,today,generated_at:new Date().toISOString(),intelligence:{people:[person,{id:'s9',name:'Zero SDR',cluster:'Example ATL'}],clients,qbos,bookings:selection.scope==='inactive'?[]:[{day:to,person:'s1',client:'c2001',type:'Approved',count:10},{day:to,person:'s1',client:'c2001',type:'Rejected',count:1}],meetings:selection.scope==='inactive'?[]:[{day:to,person:'s1',client:'c2001',type:'Show',count:3},{day:to,person:'s1',client:'c2001',type:'No show',count:1}],researchAvailable:true,unattributedWorkbooks:0,mergedWorkbooks:1,coverage:{unattributedSdr:0,unattributedClient:0,priorUnattributedSdr:0,priorUnattributedClient:0},priorFrom:prior.from,priorTo:prior.to,comparison:selection.comparison,comparisonFactor:selection.comparisonFactor,scope:selection.scope,period:selection.period}})
    }if(url.searchParams.get('view')==='organization'){organizationReads++;return respond({ok:true,from:url.searchParams.get('from'),to:url.searchParams.get('to'),today,generated_at:new Date().toISOString(),leaderboard:{sdr:[{id:'SDR-1',rank:1,name:'Example SDR',cluster:'Example ATL',members:1,total:15,meetings:10,ndas:3,rfqs:2,pace:2,approval:90,streak:3}],atl:[{id:'ATL-2',rank:1,name:'Example ATL',cluster:'Example TL',members:1,total:15,meetings:10,ndas:3,rfqs:2,pace:2,approval:90,streak:null}],tl:[{id:'TL-3',rank:1,name:'Example TL',cluster:'Department',members:1,total:15,meetings:10,ndas:3,rfqs:2,pace:2,approval:90,streak:null}],contributors:1,active_sdrs:1,attributed:15,unassigned:0,unallocated_atl:0,unallocated_tl:0},client_analysis:{rows:[{client_id:2001,client_name:'Example Client',total:15,meetings:10,ndas:3,rfqs:2,previous:12,booked:11,approved:10,rejected:1,shows:3,no_shows:1,pending_outcomes:1,workbooks:3,prepared_rows:450,live_campaigns:1,blocked_tasks:1,overdue_tasks:2},{client_id:2002,client_name:'Zero Client',total:0,meetings:0,ndas:0,rfqs:0,previous:1,booked:0,approved:0,rejected:0,shows:0,no_shows:0,pending_outcomes:0,workbooks:0,prepared_rows:0,live_campaigns:0,blocked_tasks:0,overdue_tasks:0}],research_available:true,unattributed_workbooks:0,merged_workbooks:1},contributing_clients:1,qbos:{total:15,meetings:10,ndas:3,rfqs:2},prior_qbos:{total:12,meetings:8,ndas:2,rfqs:2},previous_from:'2026-11-30',previous_to:'2026-11-30',bookings:{booked:11,approved:10,rejected:1},meetings:{scheduled:6,approved:5,shows:3,no_shows:1,pending:1,upcoming:1},research:{workbooks:3,prepared_rows:450},current:{active_clients:57,active_campaigns:6,overdue_tasks:2}})}if(url.searchParams.get('view')==='roles'){roleReads++;if(['coe','coe_atl','coe_tl','apm'].includes(sessionRole))return respond({...data,from:url.searchParams.get('from'),to:url.searchParams.get('to'),viewer_user_id:people.find(p=>p.role.toLowerCase()===sessionRole).user_id})}return respond(payload(url))}
  if(url.pathname.startsWith('/api/'))return route.fulfill({status:404,contentType:'application/json',body:'{"ok":false,"error":"Unmocked test endpoint"}'})
  const response=await route.fetch({maxRetries:route.request().method()==='GET'?2:0,url:'http://127.0.0.1:4173'+url.pathname+url.search,headers:{...route.request().headers(),host:'127.0.0.1:4173'}});return route.fulfill({response})
@@ -403,11 +408,53 @@ try{
  await storyFrame.getByRole('heading',{name:'Client momentum map',exact:true}).waitFor()
  await storyFrame.getByRole('tab',{name:'SDR',exact:true}).click()
  assert.equal(roleReads,0)
- await Promise.all([page.waitForResponse(r=>r.url().includes('view=organization-intelligence')&&new URL(r.url()).searchParams.get('from')===today&&new URL(r.url()).searchParams.get('to')===today),storyFrame.getByRole('button',{name:'Today',exact:true}).click()])
+ await Promise.all([page.waitForResponse(r=>r.url().includes('view=organization-intelligence')&&new URL(r.url()).searchParams.get('from')===today&&new URL(r.url()).searchParams.get('to')===today),storyFrame.getByRole('combobox',{name:'Reporting period',exact:true}).selectOption('today')])
  await storyFrame.getByRole('heading',{name:'SDR performance register',exact:true}).waitFor()
  assert.ok(organizationReads>=2)
- await Promise.all([page.waitForResponse(r=>r.url().includes('view=organization-intelligence')&&new URL(r.url()).searchParams.get('from')===lastMonthStart&&new URL(r.url()).searchParams.get('to')===lastMonthEnd),storyFrame.getByRole('button',{name:'Last month',exact:true}).click()])
+ await Promise.all([page.waitForResponse(r=>r.url().includes('view=organization-intelligence')&&new URL(r.url()).searchParams.get('from')===lastMonthStart&&new URL(r.url()).searchParams.get('to')===lastMonthEnd),storyFrame.getByRole('combobox',{name:'Reporting period',exact:true}).selectOption('lastmonth')])
  await storyFrame.getByRole('heading',{name:'SDR performance register',exact:true}).waitFor()
+ const periodControl=storyFrame.getByRole('combobox',{name:'Reporting period',exact:true}),compareControl=storyFrame.getByRole('combobox',{name:'Compare against',exact:true}),scopeControl=storyFrame.getByRole('combobox',{name:'Client status',exact:true})
+ const reportResponse=(expected)=>page.waitForResponse(r=>{const u=new URL(r.url());return u.searchParams.get('view')==='organization-intelligence'&&Object.entries(expected).every(([k,v])=>u.searchParams.get(k)===v)})
+ const waitReport=async()=>{await storyFrame.getByRole('heading',{name:'SDR performance register',exact:true}).waitFor()}
+ assert.equal(await storyFrame.locator('#customRanges').isVisible(),false)
+ const threeMonths=storyPeriodRange('last3months',today)
+ await Promise.all([reportResponse({period:'last3months',from:threeMonths.from,to:threeMonths.to}),periodControl.selectOption('last3months')]);await waitReport()
+ assert.ok((await storyFrame.locator('.hero-side small').innerText()).includes('Weekly trend'))
+ await Promise.all([reportResponse({period:'quarter'}),periodControl.selectOption('quarter')]);await waitReport()
+ await Promise.all([reportResponse({comparison:'yearago'}),compareControl.selectOption('yearago')]);await waitReport()
+ assert.ok((await storyFrame.locator('.hero-side small').innerText()).includes('Same period last year'))
+ await Promise.all([reportResponse({comparison:'monthlyaverage'}),compareControl.selectOption('monthlyaverage')]);await waitReport()
+ assert.ok((await storyFrame.locator('.hero-side small').innerText()).includes('adjusted to selected duration'))
+ await Promise.all([reportResponse({scope:'inactive'}),scopeControl.selectOption('inactive')]);await waitReport()
+ await storyFrame.getByRole('tab',{name:'Client',exact:true}).click()
+ await storyFrame.getByRole('heading',{name:'Client analysis register',exact:true}).waitFor()
+ assert.ok((await orgClientRegister.innerText()).includes('Former Client'));assert.ok(!(await orgClientRegister.innerText()).includes('Example Client'))
+ await Promise.all([reportResponse({scope:'all'}),scopeControl.selectOption('all')]);await storyFrame.getByRole('heading',{name:'Client analysis register',exact:true}).waitFor()
+ assert.ok((await orgClientRegister.innerText()).includes('Former Client'));assert.ok((await orgClientRegister.innerText()).includes('Example Client'))
+ await storyFrame.getByRole('tab',{name:'SDR',exact:true}).click()
+ await Promise.all([reportResponse({period:'alltime',comparison:'none'}),periodControl.selectOption('alltime')]);await waitReport()
+ assert.ok(await compareControl.isDisabled());assert.ok((await storyFrame.locator('.hero-side small').innerText()).includes('Quarterly trend'))
+ assert.equal(await storyFrame.getByRole('columnheader',{name:/Change/}).count(),0)
+ const beforeCustom=organizationReads
+ await periodControl.selectOption('custom')
+ assert.equal(await storyFrame.locator('#customRanges').isVisible(),true)
+ await storyFrame.getByRole('textbox',{name:'Reporting start date',exact:true}).count()
+ await storyFrame.locator('#dateFrom').fill(dayShift(today,-40));await storyFrame.locator('#dateTo').fill(today)
+ await compareControl.selectOption('custom')
+ await storyFrame.locator('#compareFrom').fill(dayShift(today,-100));await storyFrame.locator('#compareTo').fill(dayShift(today,-60))
+ assert.equal(organizationReads,beforeCustom,'Custom date entry must not send partial requests')
+ await Promise.all([reportResponse({period:'custom',comparison:'custom',from:dayShift(today,-40),compareFrom:dayShift(today,-100)}),storyFrame.getByRole('button',{name:'Apply',exact:true}).click()]);await waitReport()
+ await compareControl.selectOption('none')
+ await storyFrame.locator('#dateFrom').fill(monthStart)
+ await Promise.all([reportResponse({period:'custom',comparison:'none'}),storyFrame.getByRole('button',{name:'Apply',exact:true}).click()]);await waitReport()
+ await Promise.all([reportResponse({period:'month',comparison:'none'}),periodControl.selectOption('month')]);await waitReport()
+ await Promise.all([reportResponse({scope:'active'}),scopeControl.selectOption('active')]);await waitReport()
+ await Promise.all([reportResponse({comparison:'previous'}),compareControl.selectOption('previous')]);await waitReport()
+ assert.equal(await storyFrame.locator('#customRanges').isVisible(),false)
+ await page.setViewportSize({width:390,height:844})
+ assert.ok(await storyFrame.locator('html').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'Compact Story toolbar remains contained on mobile')
+ await page.setViewportSize({width:1440,height:960})
+ console.log('PASS Today Story compact period, comparison, historical client scope, adaptive buckets, custom dates and all-time dropdowns')
  await page.screenshot({path:'operations/tests/prototype-previews/story-organization.png',fullPage:true})
  await storyNav.getByRole('link',{name:'My Workspace'}).click()
  await page.waitForURL('**/story/workspace')
