@@ -31,3 +31,13 @@ test('preview OTP cookie never falls back to the main session and has its own pa
  assert.equal(previewSetCookie('__Host-lynx-otp='+preview+'; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax'),'__Secure-lynx-og-preview='+preview+'; Path=/preview; Max-Age=43200; HttpOnly; Secure; SameSite=Strict')
  assert.equal(previewSetCookie('other=x; Path=/;'),null)
 })
+
+test('preview renewal cookies remain isolated from the production session',()=>{
+ const legacy='a'.repeat(43),renewed='b'.repeat(43),owner='c'.repeat(43)
+ const header=previewCookieHeader('__Host-lynx-otp='+owner+'; __Host-lynx-otp-session='+owner+'; __Secure-lynx-og-preview='+legacy+'; __Secure-lynx-og-preview-session='+renewed)
+ assert.equal(header,'__Host-lynx-otp='+legacy+'; __Host-lynx-otp-session='+renewed)
+ const scoped=previewSetCookie('__Host-lynx-otp-session='+renewed+'; Path=/; Max-Age=100; HttpOnly; Secure; SameSite=Lax')
+ assert.equal(scoped,'__Secure-lynx-og-preview-session='+renewed+'; Path=/preview; Max-Age=100; HttpOnly; Secure; SameSite=Strict')
+ assert.equal(previewCookieHeader('__Host-lynx-otp-session='+owner+'; __Secure-lynx-og-preview='+legacy),'__Host-lynx-otp='+legacy)
+ assert.equal(previewCookieHeader('__Secure-lynx-og-preview='+legacy+'; __Secure-lynx-og-preview-session=invalid'),'__Host-lynx-otp='+legacy+'; __Host-lynx-otp-session=invalid')
+})
