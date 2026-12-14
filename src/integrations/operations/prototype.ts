@@ -155,6 +155,43 @@ export async function handlePrototype(request:Request,env:Env){
 }
 
 const organizationEligible="((q.record_type='NonMeeting' AND q.qbo IN ('NDA','RFQ')) OR (q.record_type='Meeting' AND q.qbo='Meeting' AND q.is_approved=1))"
+/** Shared Today Story: active canonical client aggregates only. No prospect,
+ * campaign contents, employee identity or private notes in this response.
+ * Retired workbook identities remain immutable; only explicit approved merge
+ * markers resolve them into the current client reporting group. */
+export async function readOrganizationClientAnalysis(db:D1Database,from:string,to:string,priorFrom:string,priorTo:string,today:string,periodBooks:Row[]|null){
+ const strictRows=async(sql:string,...args:(string|number)[])=>{
+  const result=await db.prepare(sql).bind(...args).all<Row>();
+  if(result.success===false||!Array.isArray(result.results))throw Error('Client analysis source incomplete');
+  return result.results;
+ };
+ const workloadSql="SELECT r.client_id,coalesce(sum(r.record_type='CAMPAIGN' AND r.status='LIVE'),0) live_campaigns,coalesce(sum(r.record_type='TASK' AND r.status='BLOCKED'),0) blocked_tasks,coalesce(sum(r.record_type='TASK' AND r.status NOT IN ('COMPLETED','CANCELLED') AND r.due_date<?),0) overdue_tasks FROM campaign_records r JOIN client_registry c USING(client_id) JOIN campaign_records p ON p.record_id=r.campaign_id AND p.record_type='CAMPAIGN' AND p.client_id=r.client_id WHERE "+active+" AND p.status NOT IN ('ARCHIVED','CLOSED','CANCELLED') AND coalesce(json_extract(p.payload_json,'$.simulation'),0)=0 GROUP BY r.client_id";
+ const [clients,current,prior,bookings,outcomes,workload,redirects]=await Promise.all([
+  strictRows(clientsSql),strictRows(qboSql,from,to),strictRows(qboSql,priorFrom,priorTo),strictRows(bookingSql,from,to),strictRows(outcomeSql,from,to),strictRows(workloadSql,today),
+  periodBooks===null?Promise.resolve([] as Row[]):strictRows("SELECT old.client_id old_id,c.client_id target_id FROM client_registry old JOIN client_registry c ON old.account_key='MERGED:'||old.client_id||':'||c.client_id WHERE old.operational_active=0 AND old.profile_source='owner_approved_duplicate_merge' AND "+active+" AND EXISTS(SELECT 1 FROM client_verified_aliases a WHERE a.client_id=c.client_id AND old.display_name=a.source_alias||' (merged into '||c.display_name||')')")
+ ]);
+ const ids=new Set(clients.map(c=>Number(c.client_id))),redirect=new Map(redirects.map(r=>[Number(r.old_id),Number(r.target_id)]));
+ const count=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n:0;
+ const sum=(records:Row[],id:number,key:string)=>records.filter(r=>r.client_id===id).reduce((n,r)=>n+count(r[key]),0);
+ const booksBy=new Map<number,Row[]>(),seen=new Set<number>();
+ let unattributedWorkbooks=0,mergedWorkbooks=0;
+ for(const book of periodBooks??[]){
+  const bid=positiveId(book.canonical_workbook_id),rawId=positiveId(book.client_id),id=rawId===null?null:ids.has(rawId)?rawId:redirect.get(rawId)??null;
+  if(bid!==null&&seen.has(bid))throw Error('Duplicate canonical workbook in reporting source');
+  if(bid!==null)seen.add(bid);
+  if(id===null||!ids.has(id)||bid===null){unattributedWorkbooks++;continue}
+  if(rawId!==id)mergedWorkbooks++;
+  const list=booksBy.get(id)||[];list.push(book);booksBy.set(id,list);
+ }
+ const analysis=clients.map(c=>{
+  const id=Number(c.client_id),total=sum(current,id,'qbos'),previous=sum(prior,id,'qbos'),booked=sum(bookings,id,'booked'),approved=sum(bookings,id,'approved'),rejected=sum(bookings,id,'rejected');
+  const decided=outcomes.filter(r=>r.client_id===id),outcomeCount=(label:string)=>decided.filter(r=>r.outcome===label).reduce((n,r)=>n+count(r.n),0);
+  const shows=outcomeCount('Show'),noShows=outcomeCount('No Show'),books=booksBy.get(id)||[];
+  const prepared=books.map(b=>number(b.total_leads));
+  return {client_id:id,client_name:String(c.client_name),total,meetings:sum(current,id,'approved_meetings'),ndas:sum(current,id,'ndas'),rfqs:sum(current,id,'rfqs'),previous,booked,approved,rejected,shows,no_shows:noShows,pending_outcomes:outcomeCount('Pending / other'),workbooks:periodBooks===null?null:books.length,prepared_rows:periodBooks===null||prepared.some(n=>n===null||n<0)?null:prepared.reduce((n,v)=>n+(v??0),0),live_campaigns:sum(workload,id,'live_campaigns'),blocked_tasks:sum(workload,id,'blocked_tasks'),overdue_tasks:sum(workload,id,'overdue_tasks')};
+ });
+ return {rows:analysis,research_available:periodBooks!==null,unattributed_workbooks:periodBooks===null?null:unattributedWorkbooks,merged_workbooks:periodBooks===null?null:mergedWorkbooks};
+}
 /** Organization briefing with named aggregate production. No underlying QBO rows, prospect details or HR assessments are returned. */
 export async function readOrganizationStory(env:Env,db:D1Database,from:string,to:string,today:string){
  const eligible=organizationEligible
@@ -171,7 +208,8 @@ export async function readOrganizationStory(env:Env,db:D1Database,from:string,to
  const periodBooks=books?.filter(w=>{const day=String(w.processed_at??'').slice(0,10);return validDate(day)&&day>=from&&day<=to})??null
  const prepared=periodBooks?.map(w=>number(w.total_leads))??null
  const leaderboard=organizationLeaderboard(people,lines,evidence.slice(0,4000),{from,to},today,evidence.length>4000)
- return {leaderboard,contributing_clients:clientCount[0]?.n??0,qbos:q[0],prior_qbos:prev[0],previous_from:previousFrom,previous_to:previousTo,bookings:b[0],meetings:m[0],research:periodBooks===null?null:{workbooks:periodBooks.length,prepared_rows:prepared?.every(n=>n!==null)?prepared.reduce((sum,n)=>sum+(n??0),0):null},current:{active_clients:accounts[0]?.n??0,active_campaigns:campaigns[0]?.active_campaigns??0,overdue_tasks:campaigns[0]?.overdue_tasks??0}}
+ const client_analysis=await readOrganizationClientAnalysis(db,from,to,previousFrom,previousTo,today,periodBooks).catch(()=>null);
+ return {client_analysis,leaderboard,contributing_clients:clientCount[0]?.n??0,qbos:q[0],prior_qbos:prev[0],previous_from:previousFrom,previous_to:previousTo,bookings:b[0],meetings:m[0],research:periodBooks===null?null:{workbooks:periodBooks.length,prepared_rows:prepared?.every(n=>n!==null)?prepared.reduce((sum,n)=>sum+(n??0),0):null},current:{active_clients:accounts[0]?.n??0,active_campaigns:campaigns[0]?.active_campaigns??0,overdue_tasks:campaigns[0]?.overdue_tasks??0}}
 }
 
 /** PM portfolio reads: aggregate independently of register row limits; keep
