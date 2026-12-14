@@ -2,6 +2,8 @@
 export const PREVIEW_ROOT='/preview'
 export const PREVIEW_COOKIE='__Secure-lynx-og-preview'
 export const OWNER_COOKIE='__Host-lynx-otp'
+export const PREVIEW_STABLE_COOKIE='__Secure-lynx-og-preview-session'
+export const OWNER_STABLE_COOKIE='__Host-lynx-otp-session'
 export function isPreviewPath(path:string){
  return path===PREVIEW_ROOT||path.startsWith(PREVIEW_ROOT+'/')
 }
@@ -38,15 +40,23 @@ export function previewOperation(method:string,path:string):PreviewOperation{
 }
 export function previewCookieHeader(raw:string):string{
  const values=raw.split(';').map(x=>x.trim()).filter(Boolean)
- const preview=values.filter(x=>x.startsWith(PREVIEW_COOKIE+'='))
- const others=values.filter(x=>!x.startsWith(OWNER_COOKIE+'=')&&!x.startsWith(PREVIEW_COOKIE+'='))
- if(preview.length===1&&/^[A-Za-z0-9_-]{43}$/.test(preview[0].slice(PREVIEW_COOKIE.length+1)))
-  others.push(OWNER_COOKIE+'='+preview[0].slice(PREVIEW_COOKIE.length+1))
+ const pairs=[[PREVIEW_COOKIE,OWNER_COOKIE],[PREVIEW_STABLE_COOKIE,OWNER_STABLE_COOKIE]]
+ const names=new Set(pairs.flat())
+ const others=values.filter(x=>!names.has(x.split('=')[0]))
+ for(const [previewName,ownerName] of pairs){
+  const candidates=values.filter(x=>x.startsWith(previewName+'='))
+  // Preserve invalid/duplicate stable-cookie presence so it cannot silently
+  // fall back to a different legacy session inside the preview.
+  if(candidates.length===1&&/^[A-Za-z0-9_-]{43}$/.test(candidates[0].slice(previewName.length+1)))
+   others.push(ownerName+'='+candidates[0].slice(previewName.length+1))
+  else if(previewName===PREVIEW_STABLE_COOKIE&&candidates.length>0)others.push(ownerName+'=invalid')
+ }
  return others.join('; ')
 }
 export function previewSetCookie(value:string):string|null{
- if(!value.startsWith(OWNER_COOKIE+'=')||!value.includes('; Path=/;'))return null
- return value.replace(OWNER_COOKIE+'=',PREVIEW_COOKIE+'=').replace('; Path=/;','; Path=/preview;').replace('SameSite=Lax','SameSite=Strict')
+ const name=value.startsWith(OWNER_STABLE_COOKIE+'=')?OWNER_STABLE_COOKIE:value.startsWith(OWNER_COOKIE+'=')?OWNER_COOKIE:null
+ if(!name||!value.includes('; Path=/;'))return null
+ return value.replace(name+'=',(name===OWNER_STABLE_COOKIE?PREVIEW_STABLE_COOKIE:PREVIEW_COOKIE)+'=').replace('; Path=/;','; Path=/preview;').replace('SameSite=Lax','SameSite=Strict')
 }
 export function previewApiUrl(raw:string,origin:string):string|null{
  const url=new URL(raw,origin)
