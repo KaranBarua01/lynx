@@ -1,5 +1,6 @@
 import {OgFocusLine,OgToolbar} from '@/features/lynx-og/core-work'
 import {useCallback,useEffect,useMemo,useState,type FormEvent} from 'react'
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 import {Archive,ChevronLeft,ChevronRight,Database,Eye,FileSearch,LockKeyhole,Pencil,RefreshCw,RotateCcw,ShieldAlert,Trash2} from 'lucide-react'
 type Field={name:string;type:'text'|'integer'|'real';mode:'standard'|'advanced'|'system';nullable:boolean;description:string}
 type RecordRow={id:string;[name:string]:unknown}
@@ -21,7 +22,7 @@ async function call<T extends {ok:boolean}>(url:string,body?:Record<string,unkno
   ...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})})
  const payload=await response.json().catch(()=>({ok:false})) as T&{error?:string}
  if(!response.ok||payload.ok!==true)throw Error(
-  response.status===401?'Your CHUCK OTP session expired; sign in again.':
+  response.status===401?'Your CHUCK OTP session is unavailable. Verify your session; if it expired, sign in again.':
   response.status===403?(payload.error||'QBO permission is required.'):
   payload.error||'QBO record data unavailable')
  return payload
@@ -38,6 +39,7 @@ function toValue(field:Field,input:string):string|number|null{
  return Number.isFinite(number)?number:null
 }
 export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/qbo',automaticAudit=false}:{viewerMode?:boolean;apiBase?:string;automaticAudit?:boolean}){
+ const sessionRevision=useSessionRevision()
  const [action,setAction]=useState<Action>('view')
  const [choiceData,setChoiceData]=useState<OptionList|null>(null)
  const [choiceError,setChoiceError]=useState('')
@@ -66,7 +68,7 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
  const archiveBlockReason=!capabilities?'Archive permissions could not be verified. Reload the page and try again.':
   !capabilities.enabled?'Archive is disabled by deployment policy.':
   capabilities.sourceGuardsReady===false?'Required database source protections are not ready.':
-  capabilities.requiresFreshOtp?'A fresh CHUCK OTP login within the last 10 minutes is required. Sign in again to unlock archive.':
+  capabilities.requiresFreshOtp?'Verify your current CHUCK OTP session to unlock archive. The ten-minute security window remains enforced.':
   !capabilities.canArchive?'Your current account does not have QBO archive permission.':
   auditReason.trim().length<12?'Enter an audit reason of at least 12 characters.':
   !archive?'Preview archive impact to obtain a signed confirmation.':
@@ -92,7 +94,7 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
    .then(v=>{if(alive){setChoiceData(v);setChoiceError('')}})
    .catch(e=>{if(alive)setChoiceError(e instanceof Error?e.message:'Verified choices unavailable')})
   return()=>{alive=false}
- },[viewerMode,apiBase])
+ },[viewerMode,apiBase,sessionRevision])
  function chooseAction(next:Action){
   if(viewerMode&&next!=='view')return
   setAction(next);setDraft({});setPreview(null);setArchive(null)
@@ -101,12 +103,15 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
   if(next==='restore'&&capabilities?.canRestore)void loadArchived(0)
  }
  useEffect(()=>{
+  // Signed intents belong to a specific session. Keep the draft and selected
+  // record, but require a new preview after reauthentication.
+  setPreview(null);setArchive(null);setRestoreIntent(null);setConfirmation('');setAdvancedAcknowledged(false)
   let active=true
   void call<Capabilities>(apiBase+'/capabilities')
    .then(v=>{if(active)setCapabilities(v)})
    .catch(()=>{if(active)setCapabilities(null)})
   return()=>{active=false}
- },[apiBase])
+ },[apiBase,sessionRevision])
  function submitSearch(event:FormEvent){
   event.preventDefault()
   setOffset(0);setActualSearch(search.trim());setDetail(null)
@@ -177,15 +182,8 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
    await select(detail.record.id)
    setSuccess('Changes saved and audited. Source-sync protection keeps the correction.')
    void load(actualSearch,offset)
-  }catch(e){setError(e instanceof Error?e.message:'Unable to apply edit')}
+  }catch(e){setError(e instanceof Error?e.message:'Unable to apply edit');try{setCapabilities(await call<Capabilities>(apiBase+'/capabilities'))}catch{setCapabilities(null)}}
   finally{setBusy(false)}
- }
- async function renewArchiveSession(){
-  setBusy(true);setError('');setArchive(null);setConfirmation('')
-  try{
-   await call<{ok:true}>('/api/lynx-auth/logout',{})
-   window.location.reload()
-  }catch(e){setError(e instanceof Error?e.message:'Unable to sign out. Use the main LYNX sign-out control.');setBusy(false)}
  }
  async function applyArchive(){
   if(!detail||!archive||!capabilities?.canArchive||confirmationCode!=='ARCHIVE'||auditReason.trim().length<12)return
@@ -239,7 +237,7 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
    setConfirmation('');setReason('');setRestoreIntent(null)
    await loadArchived(archivedOffset)
    void load(actualSearch,offset)
-  }catch(e){setError(e instanceof Error?e.message:'Restore could not complete')}
+  }catch(e){setError(e instanceof Error?e.message:'Restore could not complete');try{setCapabilities(await call<Capabilities>(apiBase+'/capabilities'))}catch{setCapabilities(null)}}
   finally{setBusy(false)}
  }
  const partition=(kind:Field['mode'])=>detail?.fields.filter(f=>f.mode===kind)||[]
@@ -337,7 +335,7 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
    {capabilities?.canEdit||capabilities?.canArchive?
     'Audited write access available for currently granted actions; each change requires explicit confirmation.':
     capabilities?.reason||'QBO record editing and deletion are unavailable.'}
-   {capabilities?.requiresFreshOtp&&<span className="ml-2 font-semibold text-amber-800">Log out and sign in with a new CHUCK OTP before editing.</span>}
+   {!viewerMode&&capabilities?.enabled&&<div className="mt-2 flex flex-wrap items-center gap-2"><VerifySessionButton disabled={busy}>Verify session with CHUCK OTP</VerifySessionButton>{capabilities.requiresFreshOtp&&<span className="font-semibold text-amber-800">Verify here, then preview the same draft again. No logout required.</span>}</div>}
   </div>
   {success&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{success}</p>}
   {error&&<p role="alert" className="rounded-lg border border-rose-100 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
@@ -422,8 +420,7 @@ export function AdminQboRecords({viewerMode=false,apiBase='/api/lynx-auth/admin/
     </div>
     {archiveBlockReason&&<div role="status" className="mt-3 rounded-lg border border-amber-200 bg-white p-3 text-xs text-amber-900">
      <p>{archiveBlockReason}</p>
-     {apiBase==='/api/lynx-auth/admin/qbo'&&capabilities?.requiresFreshOtp&&<button type="button" disabled={busy} onClick={()=>void renewArchiveSession()}
-      className="mt-2 rounded-lg border border-indigo-200 px-3 py-2 font-semibold text-indigo-700 disabled:opacity-40">Sign in again with CHUCK OTP</button>}
+     {capabilities?.requiresFreshOtp&&capabilities.enabled&&<VerifySessionButton disabled={busy}>Verify session to archive</VerifySessionButton>}
     </div>}
     {archive&&<div className="mt-3 rounded-lg bg-white p-4 text-xs text-slate-700">
      <strong>Archive preview: no changes made</strong>
