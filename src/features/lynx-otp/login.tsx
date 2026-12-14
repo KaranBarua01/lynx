@@ -178,14 +178,14 @@ export function SlackOtpGate({children,allowedRoles,allowSuperAdmin=false,requir
   finally{setBusy(false)}
  }
  async function logout(){
-  generation.current++;verifying.current=false;setVerificationOpen(false)
+  generation.current++;verifying.current=true;setVerificationOpen(false)
   try{
    await fetch('/api/lynx-auth/logout',{
     method:'POST',headers:{'Content-Type':'application/json'},
     body:'{}',credentials:'same-origin'
    })
   }finally{
-   remember(null);setChallenge(null);setCode('')
+   generation.current++;remember(null);setChallenge(null);setCode('')
    navigate('/',{replace:true})
   }
  }
