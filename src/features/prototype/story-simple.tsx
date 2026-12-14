@@ -4,6 +4,7 @@ import todayStoryIntelligenceHtml from './today-story-intelligence.html?raw'
 import ogAtmosphereCss from '../lynx-og/atmosphere.css?raw'
 import {useOgAppearance} from '../lynx-og/appearance'
 import {storyAppearanceMessage} from './story-appearance.ts'
+import {STORY_PERIODS,storyPeriodRange,resolveStorySelection,validStoryRange} from '../../lib/story-reporting-period.ts'
 import {Link} from 'react-router-dom'
 import {ArrowRight,ArrowLeft,RefreshCw} from 'lucide-react'
 import {useOgShell} from '@/features/lynx-og/shell'
@@ -58,19 +59,22 @@ export function OrganizationStory(){
  useEffect(()=>{latestAppearance.current=appearance;frame.current?.contentWindow?.postMessage(appearance,'*')},[appearance])
  useEffect(()=>{
   let active=true,controller:AbortController|null=null,latest=0;
-  const init=()=>{const child=frame.current?.contentWindow;if(child){child.postMessage(latestAppearance.current,'*');child.postMessage({type:'lynx-story-intelligence-init',today:chicagoDay()},'*')}}
+  const init=()=>{const child=frame.current?.contentWindow;if(child){const today=chicagoDay();child.postMessage(latestAppearance.current,'*');child.postMessage({type:'lynx-story-intelligence-init',today,periods:Object.fromEntries(STORY_PERIODS.flatMap(p=>{const r=storyPeriodRange(p,today);return r?[[p,[r.from,r.to]]]:[]}))},'*')}}
   const receive=(event:MessageEvent)=>{
    const child=frame.current?.contentWindow,d=event.data;
-   if(!active||!child||event.source!==child||event.origin!=='null'||!d||typeof d!=='object'||d.type!=='lynx-story-intelligence-request'||!['today','week','month','lastmonth'].includes(d.period)||!Number.isSafeInteger(d.sequence)||d.sequence<=latest)return;
+   if(!active||!child||event.source!==child||event.origin!=='null'||!d||typeof d!=='object'||d.type!=='lynx-story-intelligence-request'||!STORY_PERIODS.includes(d.period)||!Number.isSafeInteger(d.sequence)||d.sequence<=latest)return;
    latest=d.sequence;controller?.abort();const ctrl=new AbortController();controller=ctrl;
-   const today=chicagoDay(),first=today.slice(0,7)+'-01',priorEnd=dayOffset(first,-1);
-   const ranges:Record<string,Range>={today:{from:today,to:today},week:{from:dayOffset(today,-6),to:today},month:{from:first,to:today},lastmonth:{from:priorEnd.slice(0,7)+'-01',to:priorEnd}};
-   const range=ranges[d.period],send=(message:Record<string,unknown>)=>{
+   const today=chicagoDay(),selection=resolveStorySelection(today,d);
+   const send=(message:Record<string,unknown>)=>{
     if(active&&!ctrl.signal.aborted&&frame.current?.contentWindow===child&&latest===d.sequence)child.postMessage({type:'lynx-story-intelligence-response',period:d.period,sequence:d.sequence,...message},'*')
    };
-   void request('/api/prototype/data?'+new URLSearchParams({view:'organization-intelligence',from:range.from,to:range.to}),{signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(25000)])}).then(b=>{
-    if(b.from!==range.from||b.to!==range.to||b.today!==today||!b.intelligence||typeof b.generated_at!=='string')throw Error('Incomplete intelligence response')
-    send({ok:true,payload:b.intelligence,generatedAt:b.generated_at})
+   if(!selection){send({ok:false});return}
+   const params=new URLSearchParams({view:'organization-intelligence',from:selection.from,to:selection.to,period:selection.period,comparison:selection.comparison,scope:selection.scope});
+   if(selection.comparison==='custom'){params.set('compareFrom',selection.priorFrom!);params.set('compareTo',selection.priorTo!)}
+   void request('/api/prototype/data?'+params,{signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(25000)])}).then(b=>{
+    const data=b.intelligence;
+    if(!validStoryRange(b.from,b.to,today)||b.to!==selection.to||(selection.period!=='alltime'&&b.from!==selection.from)||b.today!==today||!data||data.period!==selection.period||data.scope!==selection.scope||data.comparison!==selection.comparison||data.priorFrom!==selection.priorFrom||data.priorTo!==selection.priorTo||data.comparisonFactor!==selection.comparisonFactor||typeof b.generated_at!=='string')throw Error('Incomplete intelligence response')
+    send({ok:true,payload:data,range:{from:b.from,to:b.to},generatedAt:b.generated_at})
    }).catch(()=>send({ok:false}))
   };
   window.addEventListener('message',receive)
