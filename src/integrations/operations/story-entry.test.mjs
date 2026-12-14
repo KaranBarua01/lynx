@@ -48,7 +48,7 @@ test('Story gate is fail-closed; verified login defaults to personal workspace; 
  assert.match(app,/if\(route==='\/story'\|\|route\.startsWith\('\/story\/'\)\)[\s\S]*?if\(otpMode!=='enabled'\)[\s\S]*?<SlackOtpGate>/)
  assert.match(gate,/const workspaceHome=isOgPreview\?'\/MyWorkspace':'\/story\/workspace'/)
  assert.match(gate,/if\(self&&\['\/','\/login'\]\.includes\(location\.pathname[\s\S]*?return <Navigate to=\{workspaceHome\} replace\/>/)
- assert.match(gate,/const who=await check\(\)[\s\S]*?if\(!who\)\{setError\('The browser could not retain your secure session\.'\);return\}[\s\S]*?setSelf\(who\)/)
+ assert.match(gate,/const who=await check\(\)[\s\S]*?if\(!who\)\{setError\('The browser could not retain your secure session\.'\);return\}[\s\S]*?remember\(who\)/)
  assert.doesNotMatch(gate,/OgLoginSuccess|onStory|setWelcome/)
  const loginView=readFileSync(new URL('../../features/lynx-og/magnetic-login.tsx',import.meta.url),'utf8')
  assert.doesNotMatch(loginView,/story-entry-option|Choose how you want to work/)
