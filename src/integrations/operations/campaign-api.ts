@@ -1065,7 +1065,7 @@ export async function handleCampaignSlackBridge(request:Request,env:CampaignEnv)
      taskVersion:row.record_version,rootVersion:root.record_version,mode:await slackTaskMode(db,root,code),
      assigneeRole:u.primary_role_code,assigneeId:u.user_id,slackUserId:u.slack_member_id,
      title:row.title,client:root.client_name||String(root.client_id),campaign:root.title,
-     status:row.status,dueDate:row.due_date,validatedComplete:validatedCompletion(code,state),notify:code==='LIST-01'?targetingReady&&row.status!=='BLOCKED':row.status!=='COMPLETED',...(code==='LIST-01'&&!targetingReady&&row.status!=='COMPLETED'?{statusLabel:'Waiting for targeting'}:{}),
+     status:row.status,dueDate:row.due_date,validatedComplete:validatedCompletion(code,state),notify:row.status!=='COMPLETED'&&(code==='LIST-01'?targetingReady&&row.status!=='BLOCKED':code==='LIST-02'?state.workbooks.length>0:row.status!=='BLOCKED'),...(code==='LIST-01'&&!targetingReady&&row.status!=='COMPLETED'?{statusLabel:'Waiting for targeting'}:code==='LIST-02'&&!state.workbooks.length&&row.status!=='COMPLETED'?{statusLabel:'Waiting for workbook submission'}:{}),
      lynxUrl:slackCampaignUrl(root.client_id,root.campaign_id)});
    }
    // Fixed weekly uses the current verified assigned researcher; older
