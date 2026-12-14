@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SLACK_CAMPAIGN_PATH,slackCampaignAuthorized,slackPilotUser,isSlackCampaignCode,parseSlackTaskSubmission,slackCampaignUrl} from './campaign-slack-contract.ts';
+import {SLACK_CAMPAIGN_PATH,slackCampaignAuthorized,slackPilotUser,isSlackCampaignCode,slackCampaignOpen,parseSlackTaskSubmission,slackCampaignUrl} from './campaign-slack-contract.ts';
 import {handleCampaignSlackBridge} from './campaign-api.ts';
 const token='x'.repeat(48),slackUserId='U123456789',campaignId='42-01-12-2026';
 const env={LYNX_CAMPAIGN_SLACK_ENABLED:'true',LYNX_CAMPAIGN_SLACK_BRIDGE_TOKEN:token,LYNX_CAMPAIGN_SLACK_ALLOWED_USERS:slackUserId};
@@ -12,9 +12,9 @@ test('bridge requires exact token, flag and method',()=>{
  assert.equal(slackCampaignAuthorized(req('snapshot',{},'z'.repeat(48)),env),false);
  assert.equal(slackCampaignAuthorized(req('snapshot',{},token,'GET'),env),false);
 });
-test('pilot allowlist is exact and excludes COE list preparation',()=>{
+test('pilot allowlist is exact; COE preparation is projection-only',()=>{
  assert.equal(slackPilotUser(env,slackUserId),true);assert.equal(slackPilotUser(env,'U123456788'),false);
- assert.equal(isSlackCampaignCode('LIST-01'),false);assert.equal(isSlackCampaignCode('LIST-02'),true);
+ assert.equal(isSlackCampaignCode('LIST-01'),true);assert.equal(isSlackCampaignCode('LIST-02'),true);
 });
 test('canonical submission parser rejects untrusted role, foreign ID, stale shape and invalid content',()=>{
  assert.deepEqual(parseSlackTaskSubmission(payload),payload);
@@ -35,4 +35,42 @@ test('bridge fails closed before accessing business data',async()=>{
  assert.equal((await handleCampaignSlackBridge(req('snapshot',{},'wrong'),full)).status,404);
  assert.equal((await handleCampaignSlackBridge(req('unknown'),full)).status,404);
  assert.equal((await handleCampaignSlackBridge(req('snapshot',{}),full)).status,400);
+});
+
+import {slackDeliveryRows} from './campaign-slack-deliveries.ts';
+import {createWeeklyCycle,appendWeeklyWorkbook,verifyWeeklyWorkbook} from './campaign-schedule-v2.ts';
+const cycle=createWeeklyCycle({campaignId,clientId:42,cycleNumber:1,coeId:7,atlId:8,pmId:9,createdAtUtc:'2026-12-12T00:00:00Z',startDate:'2026-12-14',durationWeeks:3,strategyVersion:1,plannedLaunchDate:'2026-12-18'});
+test('all ordinary lifecycle states are projected, closed and archived are not',()=>{
+ for(const s of ['DRAFT','PLANNING','PROSPECTING','LIVE','IN_REVIEW'])assert.equal(slackCampaignOpen(s),true);
+ for(const s of ['CLOSED','ARCHIVED','UNKNOWN'])assert.equal(slackCampaignOpen(s),false);
+});
+test('COE dates are read from schedule and notification waits for release and targeting',()=>{
+ const rows=slackDeliveryRows(cycle,4,'2026-12-14',false);
+ assert.equal(rows[0].taskId,cycle.deliveries[0].id);assert.equal(rows[0].startDate,'2026-12-14');assert.equal(rows[0].dueDate,'2026-12-20');
+ assert.equal(rows[0].notify,false);assert.equal(rows[0].statusLabel,'Waiting for targeting');assert.equal(rows[0].mode,'LYNX_ONLY');
+ const ready=slackDeliveryRows(cycle,4,'2026-12-14',true);
+ assert.equal(ready[0].notify,true);assert.equal(ready[1].notify,false);assert.equal(ready[1].statusLabel,'Scheduled');
+});
+test('submitted, verified and rejected weekly evidence stay distinct',()=>{
+ const id=cycle.deliveries[0].id,mappingRecordId=campaignId+':METRIC:fixture';
+ const receipt={workbookId:1,mappingRecordId,sourceCreatedAtUtc:'2026-12-14T00:00:00Z',submittedAtUtc:'2026-12-14T01:00:00Z',preparedRows:20,actorId:7};
+ const submitted=appendWeeklyWorkbook(cycle,id,receipt);
+ let row=slackDeliveryRows(submitted,5,'2026-12-14',true)[0];assert.equal(row.validatedComplete,true);assert.equal(row.statusLabel,'Submitted - review pending');
+ const verified=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Verified'});
+ row=slackDeliveryRows(verified,6,'2026-12-14',true)[0];assert.equal(row.statusLabel,'Verified');
+ const rejected=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'REJECTED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Rejected'});
+ row=slackDeliveryRows(rejected,6,'2026-12-14',true)[0];assert.equal(row.validatedComplete,false);assert.equal(row.status,'BLOCKED');
+});
+test('catalog requires authenticated keyset cursor and returns bounded page',async()=>{
+ const ids=['1-01-12-2026','2-01-12-2026','3-01-12-2026','4-01-12-2026','5-01-12-2026','6-01-12-2026'];
+ const db={prepare(sql){assert.match(sql,/LIMIT 6/);return {bind(after){assert.equal(after,'');return {all:async()=>({success:true,results:ids.map(campaign_id=>({campaign_id}))})}}}}};
+ const full={...env,injcoedb:db,LYNX_CAMPAIGNS_ENABLED:'true'};
+ const r=await handleCampaignSlackBridge(req('catalog',{after:''}),full);assert.equal(r.status,200);const b=await r.json();assert.deepEqual(b.campaignIds,ids.slice(0,5));assert.equal(b.next,ids[4]);
+ assert.equal((await handleCampaignSlackBridge(req('catalog',{after:'invalid'}),full)).status,400);
+});
+test('resume requests cannot contain launch or decision data and research has no Slack submit contract',()=>{
+ assert.equal(parseSlackTaskSubmission({...payload,action:'resume'})?.action,'resume');
+ assert.equal(parseSlackTaskSubmission({...payload,action:'resume',actualLaunchDate:'2026-12-14'}),null);
+ assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':CYCLE:0001:SHEET:01'}),null);
+ assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':TASK:LIST-01'}),null);
 });
