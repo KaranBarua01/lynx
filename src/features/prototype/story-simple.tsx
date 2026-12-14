@@ -1,6 +1,9 @@
 import {formatMeetingClock,formatMeetingWallDateTime} from '../../lib/meeting-time-display.ts'
-import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react'
+import {useEffect,useMemo,useRef,useState,type FormEvent,type ReactNode} from 'react'
 import todayStoryIntelligenceHtml from './today-story-intelligence.html?raw'
+import ogAtmosphereCss from '../lynx-og/atmosphere.css?raw'
+import {useOgAppearance} from '../lynx-og/appearance'
+import {storyAppearanceMessage} from './story-appearance.ts'
 import {Link} from 'react-router-dom'
 import {ArrowRight,ArrowLeft,RefreshCw} from 'lucide-react'
 import {useOgShell} from '@/features/lynx-og/shell'
@@ -47,10 +50,15 @@ function Header({title,eyebrow,description,home=false}:{title:string;eyebrow:str
  * network client. Only validated aggregate reporting data crosses the bridge.
  */
 export function OrganizationStory(){
- const frame=useRef<HTMLIFrameElement>(null)
+ const frame=useRef<HTMLIFrameElement>(null),{prefs}=useOgAppearance()
+ const appearance=useMemo(()=>storyAppearanceMessage(prefs),[prefs])
+ const latestAppearance=useRef(appearance)
+ // Keep srcDoc stable: appearance changes must not restart the report or reset filters.
+ const html=useMemo(()=>todayStoryIntelligenceHtml.replace('<!-- LYNX_OG_ATMOSPHERE -->','<style>'+ogAtmosphereCss+'</style>'),[])
+ useEffect(()=>{latestAppearance.current=appearance;frame.current?.contentWindow?.postMessage(appearance,'*')},[appearance])
  useEffect(()=>{
   let active=true,controller:AbortController|null=null,latest=0;
-  const init=()=>frame.current?.contentWindow?.postMessage({type:'lynx-story-intelligence-init',today:chicagoDay()},'*')
+  const init=()=>{const child=frame.current?.contentWindow;if(child){child.postMessage(latestAppearance.current,'*');child.postMessage({type:'lynx-story-intelligence-init',today:chicagoDay()},'*')}}
   const receive=(event:MessageEvent)=>{
    const child=frame.current?.contentWindow,d=event.data;
    if(!active||!child||event.source!==child||event.origin!=='null'||!d||typeof d!=='object'||d.type!=='lynx-story-intelligence-request'||!['today','week','month','lastmonth'].includes(d.period)||!Number.isSafeInteger(d.sequence)||d.sequence<=latest)return;
@@ -71,7 +79,7 @@ export function OrganizationStory(){
   init()
   return()=>{active=false;controller?.abort();window.removeEventListener('message',receive);node?.removeEventListener('load',init)}
  },[])
- return <main data-story-section="organization" style={{width:'100%',minWidth:0,margin:0,padding:0}}><iframe ref={frame} title="Today’s Story — SDR and Client Intelligence" srcDoc={todayStoryIntelligenceHtml} sandbox="allow-scripts allow-downloads" referrerPolicy="no-referrer" style={{display:'block',width:'100%',height:'calc(100dvh - 110px)',minHeight:540,border:0,borderRadius:0,background:'#111315'}}/></main>
+ return <main data-story-section="organization" style={{width:'100%',minWidth:0,margin:0,padding:0}}><iframe ref={frame} title="Today’s Story — SDR and Client Intelligence" srcDoc={html} sandbox="allow-scripts allow-downloads" referrerPolicy="no-referrer" style={{display:'block',width:'100%',height:'calc(100dvh - 110px)',minHeight:540,border:0,borderRadius:0,background:'var(--og-bg)'}}/></main>
 }
 export function SdrPersonalStory({intelligence=false}:{intelligence?:boolean}={}){
  const identity=useOgShell()?.identity,today=chicagoDay(),[qPeriod,setQPeriod]=useState<Period>('month'),[mPeriod,setMPeriod]=useState<Period>('today'),[qRange,setQRange]=useState<Range>(()=>periodRange('month',today)),[mRange,setMRange]=useState<Range>({from:today,to:today}),[qView,setQView]=useState<'general'|'client'>('general'),[group,setGroup]=useState<'daily'|'weekly'|'monthly'>('daily'),[evidence,setEvidence]=useState<string|null>(null),[live,setLive]=useState<Live|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[notice,setNotice]=useState(''),[reload,setReload]=useState(0),[detail,setDetail]=useState<Detail|null>(null),[busy,setBusy]=useState(false),[mode,setMode]=useState<'followup'|'reschedule'>('followup'),[journey,setJourney]=useState<JourneyEvent[]>([]),[past,setPast]=useState<PastFollowup[]>([]),[followup,setFollowup]=useState<FollowupState|null>(null),[followupError,setFollowupError]=useState(''),[callForm,setCallForm]=useState(blankFollowup),[followupFilter,setFollowupFilter]=useState('all'),[form,setForm]=useState({newDate:'',newClock:'',newAmpm:'AM',newZone:'',prospectName:'',prospectEmail:''})
