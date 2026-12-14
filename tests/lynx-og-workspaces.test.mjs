@@ -200,6 +200,84 @@ test('team and control refinement preserves legacy sources and privileged operat
   }
   return frozen
  }
+ // Session continuity release: exact approved differences only. Keep every
+ // other pre-render business/permission/mutation line frozen.
+ const sessionChanges={
+  "src/features/admin-control/full-editor.tsx": [
+    [
+      " const [kind,setKind]=useState<Kind>('person.update')",
+      " const sessionRevision=useSessionRevision()\n const [kind,setKind]=useState<Kind>('person.update')"
+    ],
+    [
+      " useEffect(()=>{\n  let active=true\n  void api<Caps>('capabilities')",
+      " useEffect(()=>{\n  setPreview(null);setConfirmation('')\n  let active=true\n  void api<Caps>('capabilities')"
+    ],
+    [
+      " },[])\n function reset",
+      " },[sessionRevision])\n function reset"
+    ],
+    [
+      "}catch(e){setError(e instanceof Error?e.message:'Unable to save change')}",
+      "}catch(e){setError(e instanceof Error?e.message:'Unable to save change');try{setCaps(await api<Caps>('capabilities'))}catch{setCaps(null)}}"
+    ]
+  ],
+  "src/features/admin-control/qbo-records.tsx": [
+    [
+      " const [action,setAction]=useState<Action>('view')",
+      " const sessionRevision=useSessionRevision()\n const [action,setAction]=useState<Action>('view')"
+    ],
+    [
+      "A fresh CHUCK OTP login within the last 10 minutes is required. Sign in again to unlock archive.",
+      "Verify your current CHUCK OTP session to unlock archive. The ten-minute security window remains enforced."
+    ],
+    [
+      " },[viewerMode,apiBase])",
+      " },[viewerMode,apiBase,sessionRevision])"
+    ],
+    [
+      " useEffect(()=>{\n  let active=true\n  void call<Capabilities>(apiBase+'/capabilities')",
+      " useEffect(()=>{\n  // Signed intents belong to a specific session. Keep the draft and selected\n  // record, but require a new preview after reauthentication.\n  setPreview(null);setArchive(null);setRestoreIntent(null);setConfirmation('');setAdvancedAcknowledged(false)\n  let active=true\n  void call<Capabilities>(apiBase+'/capabilities')"
+    ],
+    [
+      " },[apiBase])\n function submitSearch",
+      " },[apiBase,sessionRevision])\n function submitSearch"
+    ],
+    [
+      " async function renewArchiveSession(){\n  setBusy(true);setError('');setArchive(null);setConfirmation('')\n  try{\n   await call<{ok:true}>('/api/lynx-auth/logout',{})\n   window.location.reload()\n  }catch(e){setError(e instanceof Error?e.message:'Unable to sign out. Use the main LYNX sign-out control.');setBusy(false)}\n }\n",
+      ""
+    ],
+    [
+      "}catch(e){setError(e instanceof Error?e.message:'Unable to apply edit')}",
+      "}catch(e){setError(e instanceof Error?e.message:'Unable to apply edit');try{setCapabilities(await call<Capabilities>(apiBase+'/capabilities'))}catch{setCapabilities(null)}}"
+    ],
+    [
+      "}catch(e){setError(e instanceof Error?e.message:'Restore could not complete')}",
+      "}catch(e){setError(e instanceof Error?e.message:'Restore could not complete');try{setCapabilities(await call<Capabilities>(apiBase+'/capabilities'))}catch{setCapabilities(null)}}"
+    ]
+  ],
+  "src/features/sdrtl-control/page-v2.tsx": [
+    [
+      "export function SdrTlControlCenterPage(){",
+      "export function SdrTlControlCenterPage(){\n const sessionRevision=useSessionRevision()"
+    ],
+    [
+      " },[])\n useEffect(()=>{if(permission==='allowed')void fetchDashboard()}",
+      " },[sessionRevision])\n useEffect(()=>{if(permission==='allowed')void fetchDashboard()}"
+    ],
+    [
+      " useEffect(()=>{if(permission==='allowed')void fetchDashboard()},[permission,fetchDashboard])",
+      " useEffect(()=>{if(permission==='allowed')void fetchDashboard()},[permission,fetchDashboard])\n useEffect(()=>{if(permission==='allowed'&&sessionRevision>0)void reloadOrg()},[permission,sessionRevision,reloadOrg])"
+    ],
+    [
+      "catch(e){setError(e instanceof Error?e.message:'Assignment change rejected')}",
+      "catch(e){setError(e instanceof Error?e.message:'Assignment change rejected');void reloadOrg()}"
+    ]
+  ]
+}
+ const withSessionChanges=(p,source)=>{
+  for(const [before,after] of sessionChanges[p]||[]){assert.equal(source.split(before).length,2,p+' session continuity anchor');source=source.replace(before,()=>after)}
+  return source
+ }
   for(const [p,begin,end] of [
   [paths[0],'async function authorizedGet',' return <main'],
   [paths[1],'export function AdminFullEditor',' return <section className="'],
@@ -218,7 +296,7 @@ test('team and control refinement preserves legacy sources and privileged operat
   const expected=p===paths[1]?frozen
    .replace('Super Admin (verified CHUCK owner only)','Super Admin (approved verified identities only)')
    .replace('Only the verified owner Super Admin','Only an approved verified Super Admin'):p===paths[3]?qboArchiveHotfix(frozen):frozen
-  assert.equal(extract(file(p)),expected,p)
+  assert.equal(extract(file(p)),withSessionChanges(p,expected),p)
  }
  const admin=file(paths[0]),editor=file(paths[1]),qbo=file(paths[3]),sdrtl=file(paths[4])
  assert.match(admin,/!snapshot.viewerMode&&<>/)
@@ -228,7 +306,8 @@ test('team and control refinement preserves legacy sources and privileged operat
  assert.match(qbo,/!viewerMode&&<section/)
  assert.match(qbo,/capabilities\?\.requiresFreshOtp/)
  assert.match(qbo,/disabled=\{disabled\|\|!capabilities\?\.canArchive\|\|!archive\|\|confirmationCode!=='ARCHIVE'\|\|auditReason.trim\(\).length<12\}/)
- assert.match(qbo,/apiBase==='\/api\/lynx-auth\/admin\/qbo'&&capabilities\?\.requiresFreshOtp/)
+ assert.match(qbo,/capabilities\?\.requiresFreshOtp&&capabilities.enabled&&<VerifySessionButton/)
+ assert.doesNotMatch(qbo,/renewArchiveSession|window\.location\.reload\(\)|\/api\/lynx-auth\/logout/)
  assert.match(qbo,/role="status"[^>]*>\s*<p>\{archiveBlockReason\}<\/p>/)
  assert.match(sdrtl,/<AdminQboRecords apiBase="\/api\/lynx-auth\/sdrtl\/qbo" automaticAudit/)
  assert.match(sdrtl,/<SdrtlOrganizationEditor onCommitted=/)
