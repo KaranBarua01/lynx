@@ -38,7 +38,7 @@ test('real identity selection and verified success; no demo credentials',()=>{
  const gateway=readFileSync(new URL('../src/integrations/og-preview/gateway.ts',import.meta.url),'utf8')
  assert.doesNotMatch(ui,/12345678|DECORATIVE|fictional names/)
  assert.match(ui,/p\.people\.map/);assert.match(ui,/previewAllowed!==false/)
- assert.match(gate,/const who=await check\(\)[\s\S]*?if\(!who\)\{setError\('The browser could not retain your secure session\.'\);return\}[\s\S]*?setSelf\(who\)/)
+ assert.match(gate,/const who=await check\(\)[\s\S]*?if\(!who\)\{setError\('The browser could not retain your secure session\.'\);return\}[\s\S]*?remember\(who\)/)
  assert.match(gate,/const workspaceHome=isOgPreview\?'\/MyWorkspace':'\/story\/workspace'/)
  assert.match(gate,/if\(self&&\['\/','\/login'\]\.includes\(location\.pathname[\s\S]*?return <Navigate to=\{workspaceHome\} replace\/>/)
  assert.doesNotMatch(ui,/story-entry-option|Choose how you want to work/)
