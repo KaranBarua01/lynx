@@ -13,6 +13,6 @@ export function organizationWriteMessage(caps:OrgWriteCapabilities|null,error=''
  if(error)return 'Ownership controls could not be loaded: '+error+'. Refresh the page after checking your session.'
  if(!caps||caps.canApply)return null
  if(caps.writeFlagEnabled&&caps.requiresFreshOtp)
-  return 'ATL and SDR ownership changes require a fresh Slack OTP sign-in (within 10 minutes). Log out, sign in again with Slack OTP, then reopen the SDR TL Control Center.'
+  return 'ATL and SDR ownership changes require a fresh Slack OTP sign-in (within 10 minutes). Use Verify session to enter a fresh code without leaving the SDR TL Control Center.'
  return caps.reason||'ATL and SDR ownership changes are unavailable for this session.'
 }
