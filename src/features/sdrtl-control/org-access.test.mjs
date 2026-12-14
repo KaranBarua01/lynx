@@ -5,7 +5,8 @@ import {organizationWriteMessage} from './org-access.ts'
 test('fresh OTP expiry is explained without bypassing authorization',()=>{
  const caps={canApply:false,writeFlagEnabled:true,requiresFreshOtp:true,reason:'Sign in again with Slack OTP to apply changes'}
  assert.match(organizationWriteMessage(caps)||'',/10 minutes/)
- assert.match(organizationWriteMessage(caps)||'',/Log out, sign in again/)
+ assert.match(organizationWriteMessage(caps)||'',/Verify session/)
+ assert.doesNotMatch(organizationWriteMessage(caps)||'',/Log out/)
 })
 test('authorized users see no stale-auth warning',()=>{
  assert.equal(organizationWriteMessage({canApply:true,writeFlagEnabled:true,requiresFreshOtp:false,reason:'Allowed'}),null)
