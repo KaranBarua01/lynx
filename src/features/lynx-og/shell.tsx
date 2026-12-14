@@ -6,7 +6,7 @@ import {referenceVariables} from './reference-palette'
 import {LynxLogo} from '@/components/lynx-logo'
 import {isOgPreview,ogStoragePrefix} from './preview-client'
 import {StoryNavigator} from '@/features/prototype/story-navigation'
-import {VerifySessionButton} from '@/features/lynx-otp/session-continuity'
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 import './workspace-layout.css'
 import {isStoryPath,storyChapter,storyDockPrimary} from '@/features/prototype/story-paths'
 import {CATEGORIES,employeeDestinations,legacyDestinations,uniqueDestinations,isDestination,workspaceKind,currentDestination,visibleSavedPaths,searchDestinations,type Destination,type Identity,type Category} from './navigation'
@@ -127,6 +127,7 @@ function OgShell({children,destinations,storageScope,identity,onLogout,onSwitch}
  </OgSurface></Shell.Provider>
 }
 export function OgAuthenticatedShell({person,children,onLogout}:{person:Identity;children:ReactNode;onLogout:()=>void}){
+ const sessionRevision=useSessionRevision()
  const [access,setAccess]=useState<{id:string;allowed:boolean}|null>(null)
  const [insights,setInsights]=useState<{id:string;allowed:boolean}|null>(null)
  const {pathname}=useLocation()
@@ -135,14 +136,14 @@ export function OgAuthenticatedShell({person,children,onLogout}:{person:Identity
   void fetch('/api/lynx-auth/sdrtl/access',{credentials:'same-origin',cache:'no-store'})
    .then(r=>{if(alive)setAccess({id:person.id,allowed:r.ok})}).catch(()=>{if(alive)setAccess({id:person.id,allowed:false})})
   return ()=>{alive=false}
- },[person.id])
+ },[person.id,person.role,sessionRevision])
  useEffect(()=>{
   let alive=true
   setInsights(null)
   void fetch('/api/chuck-insights/session',{credentials:'same-origin',cache:'no-store'})
    .then(r=>{if(alive)setInsights({id:person.id,allowed:r.ok})}).catch(()=>{if(alive)setInsights({id:person.id,allowed:false})})
   return ()=>{alive=false}
- },[person.id,pathname])
+ },[person.id,person.role,pathname,sessionRevision])
  const allowed=access!==null&&access.id===person.id&&access.allowed
  const insightsAllowed=insights?.id===person.id&&insights.allowed
  const destinations=useMemo(()=>employeeDestinations(person,allowed,insightsAllowed),[person,allowed,insightsAllowed])
