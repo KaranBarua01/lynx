@@ -922,12 +922,21 @@ test('same-page step-up rotates the current session only after a fresh OTP and r
  assert.equal(renewed.status,200)
  assert.equal(m.sessions.size,1,'Do not accumulate old privileged sessions')
  assert.equal(m.sessions.has(oldHash),false)
- const current=[...m.sessions.values()][0],newCookie=renewed.headers.get('Set-Cookie')
+ const current=[...m.sessions.values()][0],cookies=renewed.headers.getSetCookie(),newCookie=cookies.map(c=>c.split(';')[0]).join('; ')
+ assert.equal(cookies.length,2);assert.ok(cookies.some(c=>c.startsWith('__Host-lynx-otp-session=')))
  assert.notEqual(newCookie,cookie);assert.equal(current.created_ms,now+2000);assert.equal(current.absolute_expires_ms,old.absolute_expires_ms)
  assert.equal((await handleLynxOtp(get('/api/lynx-auth/session',cookie),m.env,{now:now+3000})).status,401)
  const currentSession=await handleLynxOtp(get('/api/lynx-auth/session',newCookie),m.env,{now:now+3000})
  assert.equal(currentSession.status,200);assert.equal((await currentSession.json()).user.id,who)
+ assert.equal(currentSession.headers.has('Set-Cookie'),false,'Routine requests must not overwrite a renewed token')
+ const stable=cookies.find(c=>c.startsWith('__Host-lynx-otp-session=')).split(';')[0]
+ const staleLegacy=cookie.split(';')[0]
+ assert.equal((await handleLynxOtp(get('/api/lynx-auth/session',stable+'; '+staleLegacy),m.env,{now:now+3000})).status,200,'A delayed legacy cookie cannot replace the renewed session')
+ assert.equal((await handleLynxOtp(get('/api/lynx-auth/session','__Host-lynx-otp-session=invalid; '+newCookie.split('; ').find(c=>c.startsWith('__Host-lynx-otp='))),m.env,{now:now+3000})).status,401,'Invalid stable cookie must not downgrade to legacy')
  assert.equal((await handleLynxOtp(request('/api/lynx-auth/verify',{challengeId,code,reauthenticate:true},newCookie),m.env,{now:now+4000})).status,401)
+ const logout=await handleLynxOtp(request('/api/lynx-auth/logout',{},newCookie),m.env,{now:now+5000})
+ assert.equal(logout.status,200);assert.equal(logout.headers.getSetCookie().filter(c=>c.includes('Max-Age=0')).length,2)
+ assert.equal((await handleLynxOtp(get('/api/lynx-auth/session',newCookie),m.env,{now:now+6000})).status,401)
 })
 test('step-up rejects other identities, invalid origins, revoked, inactive and expired sessions',async()=>{
  const m=mock(),{data,delivered}=await start(m),login=await verify(m,data.challengeId,delivered[0].code),cookie=login.headers.get('Set-Cookie')
