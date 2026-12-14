@@ -82,6 +82,13 @@ function mock(){
       idle_expires_ms,absolute_expires_ms,revoked_ms:null})
      return {meta:{changes:1}}
     }
+    if(statement.startsWith('UPDATE lynx_otp_sessions SET token_hash=')){
+     const [hash,created,last,idle,old,publicId,now]=values
+     const s=sessions.get(old),i=identities.get(publicId)
+     if(!s||s.public_id!==publicId||s.revoked_ms!==null||s.idle_expires_ms<=now||s.absolute_expires_ms<=now||!i?.active||!eligible(i))return {meta:{changes:0}}
+     sessions.delete(old);sessions.set(hash,{...s,token_hash:hash,created_ms:created,last_active_ms:last,idle_expires_ms:idle})
+     return {meta:{changes:1}}
+    }
     if(statement.startsWith('UPDATE lynx_otp_sessions SET last_active_ms=')){
      const s=sessions.get(values[2]);if(!s||s.revoked_ms!==null||
       s.idle_expires_ms<=values[3]||s.absolute_expires_ms<=values[4])return {meta:{changes:0}}
@@ -894,3 +901,58 @@ test('campaign auth resolves one live session and keeps admin grant independent 
  [...m.sessions.values()][0].revoked_ms=clock+1000;
  assert.equal(await currentLynxCampaignSession(req,m.env,clock+2000),null);
 });
+
+test('same-page step-up rotates the current session only after a fresh OTP and retains the original absolute expiry',async()=>{
+ const m=mock(),{data,delivered}=await start(m),logged=await verify(m,data.challengeId,delivered[0].code)
+ assert.equal(logged.status,200)
+ const cookie=logged.headers.get('Set-Cookie'),old=[...m.sessions.values()][0],oldHash=old.token_hash
+ const now=clock+11*60*1000,received=[]
+ const begin=await handleLynxOtp(request('/api/lynx-auth/start',{employeeId:who,reauthenticate:true},cookie),m.env,{now,send:async(member,code)=>{received.push({member,code});return true}})
+ assert.equal(begin.status,200);assert.equal(received.length,1);assert.equal(received[0].member,slack)
+ const challengeId=(await begin.json()).challengeId
+ assert.equal(m.sessions.get(oldHash).created_ms,clock,'Requesting a code cannot elevate freshness')
+ const code=received[0].code
+ const ordinary=await verify(m,challengeId,code,now+1000)
+ assert.equal(ordinary.status,401,'A session-bound OTP is not a normal login OTP')
+ const missing=await handleLynxOtp(request('/api/lynx-auth/verify',{challengeId,code,reauthenticate:true}),m.env,{now:now+1000})
+ assert.equal(missing.status,401)
+ const bad=await handleLynxOtp(request('/api/lynx-auth/verify',{challengeId,code:code==='11111111'?'22222222':'11111111',reauthenticate:true},cookie),m.env,{now:now+1000})
+ assert.equal(bad.status,401);assert.equal(m.sessions.get(oldHash).created_ms,clock)
+ const renewed=await handleLynxOtp(request('/api/lynx-auth/verify',{challengeId,code,reauthenticate:true},cookie),m.env,{now:now+2000})
+ assert.equal(renewed.status,200)
+ assert.equal(m.sessions.size,1,'Do not accumulate old privileged sessions')
+ assert.equal(m.sessions.has(oldHash),false)
+ const current=[...m.sessions.values()][0],newCookie=renewed.headers.get('Set-Cookie')
+ assert.notEqual(newCookie,cookie);assert.equal(current.created_ms,now+2000);assert.equal(current.absolute_expires_ms,old.absolute_expires_ms)
+ assert.equal((await handleLynxOtp(get('/api/lynx-auth/session',cookie),m.env,{now:now+3000})).status,401)
+ const currentSession=await handleLynxOtp(get('/api/lynx-auth/session',newCookie),m.env,{now:now+3000})
+ assert.equal(currentSession.status,200);assert.equal((await currentSession.json()).user.id,who)
+ assert.equal((await handleLynxOtp(request('/api/lynx-auth/verify',{challengeId,code,reauthenticate:true},newCookie),m.env,{now:now+4000})).status,401)
+})
+test('step-up rejects other identities, invalid origins, revoked, inactive and expired sessions',async()=>{
+ const m=mock(),{data,delivered}=await start(m),login=await verify(m,data.challengeId,delivered[0].code),cookie=login.headers.get('Set-Cookie')
+ const now=clock+11*60*1000
+ const begin=(employeeId=who,c=cookie,extra={})=>handleLynxOtp(request('/api/lynx-auth/start',{employeeId,reauthenticate:true},c,'POST',extra),m.env,{now})
+ assert.equal((await begin('e0000000000000B')).status,401)
+ assert.equal((await begin(who,cookie,{Origin:'https://other.test'})).status,403)
+ assert.equal((await begin(who,'')).status,401)
+ let code=''
+ const valid=await handleLynxOtp(request('/api/lynx-auth/start',{employeeId:who,reauthenticate:true},cookie),m.env,{now,send:async(_,otp)=>{code=otp;return true}})
+ assert.equal(valid.status,200)
+ const challengeId=(await valid.json()).challengeId
+ const attempt=()=>handleLynxOtp(request('/api/lynx-auth/verify',{challengeId,code,reauthenticate:true},cookie),m.env,{now:now+1000})
+ const row=[...m.sessions.values()][0]
+ row.revoked_ms=now;assert.equal((await attempt()).status,401);row.revoked_ms=null
+ m.inactiveOrg.add(slack);assert.equal((await attempt()).status,401);m.inactiveOrg.delete(slack)
+ const expiry=row.idle_expires_ms;row.idle_expires_ms=now;assert.equal((await attempt()).status,401);row.idle_expires_ms=expiry
+ assert.equal(row.created_ms,clock)
+ assert.equal(m.sessions.size,1)
+})
+test('a normal sign-in challenge cannot be repurposed into a fresh privileged session',async()=>{
+ const m=mock(),{data,delivered}=await start(m),login=await verify(m,data.challengeId,delivered[0].code)
+ const cookie=login.headers.get('Set-Cookie'),now=clock+11*60*1000
+ const normal=await start(m,now)
+ assert.equal(normal.delivered.length,1)
+ assert.equal((await handleLynxOtp(request('/api/lynx-auth/verify',{challengeId:normal.data.challengeId,code:normal.delivered[0].code,reauthenticate:true},cookie),m.env,{now:now+1000})).status,401)
+ assert.equal([...m.sessions.values()][0].created_ms,clock)
+})
