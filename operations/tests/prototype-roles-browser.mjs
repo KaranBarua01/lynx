@@ -329,6 +329,9 @@ try{
  const beforeThemeReads=organizationReads
  await storyStudio.getByRole('button',{name:'Choose Plum',exact:true}).click()
  await waitTheme()
+ await storyStudio.locator('#customColor').fill('#146c70')
+ await waitTheme()
+ assert.equal(await storyStudio.locator('#customColor').inputValue(),'#146c70')
  await storyStudio.getByRole('slider',{name:'Darkness intensity'}).fill('70')
  await waitTheme()
  assert.equal(await storyFrame.locator('html').getAttribute('data-theme'),'dark')
@@ -336,7 +339,7 @@ try{
  await storyStudio.getByRole('slider',{name:'Fine velvet grain'}).fill('17')
  await storyStudio.getByRole('button',{name:'Quiet',exact:true}).click()
  await storyStudio.getByRole('checkbox').uncheck()
- for(let i=0;i<50&&await storyFrame.locator('html').getAttribute('data-motion')!=='quiet';i++)await new Promise(r=>setTimeout(r,50))
+ for(let i=0;i<50;i++){if(await storyFrame.locator('html').getAttribute('data-motion')==='quiet'&&await themeVar('--og-atmosphere-grain')==='0.17'&&await storyFrame.locator('#storyAura').getAttribute('class')==='og-atmosphere-aura hidden')break;await new Promise(r=>setTimeout(r,50))}
  assert.equal(await storyFrame.locator('html').getAttribute('data-motion'),'quiet')
  assert.equal(await themeVar('--og-atmosphere-grain'),'0.17')
  assert.equal(await storyFrame.locator('#storyAura').getAttribute('class'),'og-atmosphere-aura hidden')
