@@ -10,8 +10,10 @@ function privateResponse(response:Response,cookieMode=false){
  for(const [name,value] of Object.entries(headers))h.set(name,value)
  h.set('Vary','Cookie')
  if(cookieMode){
-  const cookie=h.get('Set-Cookie');h.delete('Set-Cookie')
-  if(cookie){const scoped=previewSetCookie(cookie);if(scoped)h.set('Set-Cookie',scoped)}
+  const source=response.headers as Headers&{getSetCookie?:()=>string[];getAll?:(name:string)=>string[]}
+  const cookies=source.getSetCookie?source.getSetCookie():source.getAll?source.getAll('Set-Cookie'):(source.get('Set-Cookie')?[source.get('Set-Cookie')!]:[])
+  h.delete('Set-Cookie')
+  for(const cookie of cookies){const scoped=previewSetCookie(cookie);if(scoped)h.append('Set-Cookie',scoped)}
  }
  return new Response(response.body,{status:response.status,statusText:response.statusText,headers:h})
 }
