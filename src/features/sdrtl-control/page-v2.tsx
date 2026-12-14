@@ -8,6 +8,7 @@ import {SdrtlOrganizationEditor} from './org-editor'
 import {SdrOnboardingPanel} from './sdr-onboarding'
 import {InlineCell,ColumnsMenu,riskOptions,priorityOptions,outreachOptions} from './inline-cell'
 import {organizationWriteMessage,type OrgWriteCapabilities} from './org-access'
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 
 type Staff={
  user_id:number;slack_member_id:string;employee_name:string|null;
@@ -104,6 +105,7 @@ function Metric({label,value,subtitle,onClick}:{label:string;value:number|string
 }
 
 export function SdrTlControlCenterPage(){
+ const sessionRevision=useSessionRevision()
  const [permission,setPermission]=useState<'checking'|'allowed'|'denied'>('checking')
  const [canEdit,setCanEdit]=useState(false)
  const [orgCanEdit,setOrgCanEdit]=useState(false)
@@ -148,8 +150,9 @@ export function SdrTlControlCenterPage(){
    if(mounted){setPermission(v.allowed?'allowed':'denied');setCanEdit(v.canPlan===true)}
   }).catch(()=>{if(mounted)setPermission('denied')})
   return ()=>{mounted=false}
- },[])
+ },[sessionRevision])
  useEffect(()=>{if(permission==='allowed')void fetchDashboard()},[permission,fetchDashboard])
+ useEffect(()=>{if(permission==='allowed'&&sessionRevision>0)void reloadOrg()},[permission,sessionRevision,reloadOrg])
  useEffect(()=>{
   if(permission!=='allowed')return
   void reloadOrg()
@@ -232,7 +235,7 @@ export function SdrTlControlCenterPage(){
   patch:Record<string,string|null>,expected:string|null)=>{
   setError('')
   try{await applyOrgChange(kind,key,patch,expected)}
-  catch(e){setError(e instanceof Error?e.message:'Assignment change rejected')}
+  catch(e){setError(e instanceof Error?e.message:'Assignment change rejected');void reloadOrg()}
  }
  const currentTl=org?.people.find(p=>p.role==='TL')
  const atls=(org?.people||[]).filter(p=>p.role==='ATL')
@@ -443,7 +446,7 @@ export function SdrTlControlCenterPage(){
      <item.Icon className="size-4"/>{item.title}</button>)}
    </nav>
    {error&&<p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</p>}
-   {organizationWriteMessage(orgCaps,orgLoadError)&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"><p>{organizationWriteMessage(orgCaps,orgLoadError)}</p><div className="flex gap-2"><Link to="/Login" className="rounded-lg border border-amber-500 px-3 py-1.5 font-semibold hover:bg-amber-100">Sign in with Slack OTP</Link><button type="button" className="rounded-lg border border-amber-500 px-3 py-1.5 font-semibold hover:bg-amber-100" onClick={()=>void reloadOrg()}>Recheck access</button></div></div>}
+   {organizationWriteMessage(orgCaps,orgLoadError)&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"><p>{organizationWriteMessage(orgCaps,orgLoadError)}</p><div className="flex gap-2">{orgCaps?.requiresFreshOtp&&orgCaps.writeFlagEnabled&&<VerifySessionButton>Verify session with Slack OTP</VerifySessionButton>}<button type="button" className="rounded-lg border border-amber-500 px-3 py-1.5 font-semibold hover:bg-amber-100" onClick={()=>void reloadOrg()}>Recheck access</button></div></div>}
    {busy&&!summary&&<p role="status" className="p-4 text-sm">Loading department records…</p>}
    {summary&&<>
     {summary.warnings.map(w=><p key={w} className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">{w}</p>)}
