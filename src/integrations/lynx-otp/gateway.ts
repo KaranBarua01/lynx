@@ -79,6 +79,9 @@ const effectiveRoleSql="CASE WHEN p.active=1 AND p.role IN "+
  "THEN lower(p.role) ELSE i.role END"
 const internalOrgLoginRoles=new Set(['coe','coe_atl','coe_tl','apm','pm'])
 const COOKIE='__Host-lynx-otp'
+// A distinct stable cookie prevents late legacy refresh responses from
+// overwriting a renewed bearer. D1 remains authoritative for expiry.
+const STABLE_COOKIE='__Host-lynx-otp-session'
 export const OTP_TTL_MS=5*60*1000
 export const OTP_IDLE_MS=48*60*60*1000
 export const OTP_ABSOLUTE_MS=14*24*60*60*1000
@@ -148,22 +151,30 @@ function configReady(env:OtpEnv){
   typeof env.LYNX_OTP_HASH_SECRET==='string'&&env.LYNX_OTP_HASH_SECRET.length>=32&&
   typeof env.LYNX_OTP_DISPATCH_TOKEN==='string'&&env.LYNX_OTP_DISPATCH_TOKEN.length>=32)
 }
-function authCookie(token:string,maxAgeSec:number){
- return COOKIE+'='+token+'; Path=/; Max-Age='+Math.max(0,Math.floor(maxAgeSec))+
+function authCookie(token:string,maxAgeSec:number,name=COOKIE){
+ return name+'='+token+'; Path=/; Max-Age='+Math.max(0,Math.floor(maxAgeSec))+
   '; HttpOnly; Secure; SameSite=Lax'
 }
-const clearCookie=()=>COOKIE+'=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax'
-function rawToken(request:Request):string|null{
- const values=(request.headers.get('Cookie')||'').split(';')
-  .map(s=>s.trim()).filter(s=>s.startsWith(COOKIE+'='))
- if(values.length!==1)return null
- const token=values[0].slice(COOKIE.length+1)
- return /^[A-Za-z0-9_-]{43}$/.test(token)?token:null
+const clearCookie=(name=COOKIE)=>authCookie('',0,name)
+function cookieValues(request:Request,name:string){
+ return (request.headers.get('Cookie')||'').split(';').map(s=>s.trim()).filter(s=>s.startsWith(name+'=')).map(s=>s.slice(name.length+1))
 }
-async function session(request:Request,env:OtpEnv,now:number):
- Promise<{row:SessionRow;token:string;hash:string}|null>{
- const token=rawToken(request)
- if(!token||!env.injcoedb)return null
+function sessionCookies(request:Request){
+ const stable=cookieValues(request,STABLE_COOKIE),legacy=cookieValues(request,COOKIE)
+ const selected=stable.length?stable:legacy
+ if(selected.length!==1||!/^[A-Za-z0-9_-]{43}$/.test(selected[0]))return null
+ return {token:selected[0],stable:stable.length>0}
+}
+function cookieReply(payload:unknown,status:number,cookies:string[]){
+ const h=new Headers(noCache)
+ for(const cookie of cookies)h.append('Set-Cookie',cookie)
+ return Response.json(payload,{status,headers:h})
+}
+type FoundSession={row:SessionRow;token:string;hash:string;stable:boolean}
+async function session(request:Request,env:OtpEnv,now:number):Promise<FoundSession|null>{
+ const selected=sessionCookies(request)
+ if(!selected||!env.injcoedb)return null
+ const {token,stable}=selected
  const hash=await sessionHash(token)
  const row=await env.injcoedb.prepare(
   'SELECT s.*,i.slack_member_id,i.display_name,'+effectiveRoleSql+' AS role,i.active '+
@@ -176,16 +187,17 @@ async function session(request:Request,env:OtpEnv,now:number):
  if(!row||!Number.isSafeInteger(row.idle_expires_ms)||
    !Number.isSafeInteger(row.absolute_expires_ms)||row.idle_expires_ms<=now||
    row.absolute_expires_ms<=now)return null
- return {row,token,hash}
+ return {row,token,hash,stable}
 }
-async function refresh(found:{row:SessionRow;token:string;hash:string},env:OtpEnv,now:number){
+async function refresh(found:FoundSession,env:OtpEnv,now:number):Promise<Record<string,string>|null>{
  const until=Math.min(now+OTP_IDLE_MS,found.row.absolute_expires_ms)
  const update=await env.injcoedb!.prepare(
   'UPDATE lynx_otp_sessions SET last_active_ms=?,idle_expires_ms=? '+
   'WHERE token_hash=? AND revoked_ms IS NULL AND idle_expires_ms>? AND absolute_expires_ms>?'
  ).bind(now,until,found.hash,now,now).run()
  if(update.meta.changes!==1)return null
- return authCookie(found.token,(until-now)/1000)
+ // Stable cookie expiry is absolute; D1 enforces the same sliding idle limit.
+ return found.stable?{}:{'Set-Cookie':authCookie(found.token,(until-now)/1000)}
 }
 async function grantedFullAdmin(db:D1Database,publicId:string,canonical=false,ownerOnly=false):Promise<boolean>{
  try{
@@ -475,7 +487,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    return cookie?reply({ok:true,user:exposed(found.row,
     await grantedAdmin(db,found.row.public_id),
     await grantedFullAdmin(db,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'),
-     await grantedManagementRead(db,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))},200,{'Set-Cookie':cookie}):
+     await grantedManagementRead(db,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))},200,cookie):
     reply({ok:false},401)
   }catch{return reply({ok:false,error:'Login unavailable'},503)}
  }
@@ -518,7 +530,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    else if(path.endsWith('/sdr-cluster-meetings'))result=await readStorySdrClusterMeetings(db,env,actor,q.get('from')||'',q.get('to')||'')
    else result=await readStorySdrRegister(db,env,actor,q.get('from')||'',q.get('to')||'',q.get('meetingTo')||'',q.get('meetingFrom')||q.get('from')||'',q.get('analytics')==='1')
    if(result.status!==200)return reply(result.body,result.status)
-   const cookie=await refresh(found,env,now);return cookie?reply(result.body,200,{'Set-Cookie':cookie}):reply({ok:false,error:'Session expired'},401)
+   const cookie=await refresh(found,env,now);return cookie?reply(result.body,200,cookie):reply({ok:false,error:'Session expired'},401)
   }catch{return reply({ok:false,error:'Story SDR register temporarily unavailable'},503)}
  }
  // Dedicated PM/APM operational workspace, strictly protected by an active
@@ -647,7 +659,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch(error){
    console.error('LYNX PM workspace error',{reason:String((error as Error)?.message||error).slice(0,200)})
    return reply({ok:false,error:'Meeting workspace temporarily unavailable'},503)
@@ -667,7 +679,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    const result=await readChampionshipContext(env,{
     publicId:found.row.public_id,slackMemberId:found.row.slack_member_id
    })
-   return reply(result.body,result.status,{'Set-Cookie':cookie})
+   return reply(result.body,result.status,cookie)
   }catch{return reply({ok:false,error:'Championship identity unavailable'},503)}
  }
  // Step 06: authenticated read-only Championship, strictly separate from
@@ -706,7 +718,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Championship dashboard unavailable'},503)}
  }
  // Step 07: personal performance, governed manager-only SAGI aggregates.
@@ -743,7 +755,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Performance intelligence unavailable'},503)}
  }
  // Step 08: private Client 360. Authenticated OTP identity comes from session
@@ -777,7 +789,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Client 360 unavailable'},503)}
  }
  // Step 09: COO read and managed intervention lifecycle.
@@ -805,7 +817,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Operations Control unavailable'},503)}
  }
  if(path==='/api/lynx-auth/championship/operations/action'){
@@ -840,7 +852,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Operations Control action unavailable'},503)}
  }
  // Step10: authenticated Race Control reads, opt-ins and audited governed writes.
@@ -865,7 +877,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Race Control unavailable'},503)}
  }
  if(path==='/api/lynx-auth/championship/race-control/action'){
@@ -899,7 +911,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Race Control action unavailable'},503)}
  }
 
@@ -958,7 +970,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     if(result.status!==200)return reply(result.body,result.status)
     const cookie=await refresh(found,env,now)
     if(!cookie)return reply({ok:false,error:'Session expired'},401)
-    return reply(result.body,200,{'Set-Cookie':cookie})
+    return reply(result.body,200,cookie)
    }
    let result:{status:number;body:Record<string,unknown>}
    if(path.endsWith('/access'))result={status:200,body:{
@@ -984,7 +996,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'SDR department service unavailable'},503)}
  }
 
@@ -1013,7 +1025,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'SDR TL QBO action unavailable'},503)}
  }
 
@@ -1050,7 +1062,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     const cookie=await refresh(found,env,now)
     if(!cookie)return reply({ok:false,error:'Session expired'},401)
     return reply({ok:true,people:employees.results||[],accounts:accounts.results||[]},
-     200,{'Set-Cookie':cookie})
+     200,cookie)
    }
    const status=await adminBridge(env,'sdrtl-status',
     found.row.public_id,found.row.slack_member_id)
@@ -1069,7 +1081,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
       !canWrite?'Department organizational writes are awaiting release approval':
       !fresh?'Verify your current session with Slack OTP to apply changes':
       'Scoped role, account and ownership changes are available'},
-     200,{'Set-Cookie':cookie})
+     200,cookie)
    }
    if(!ready)return reply({ok:false,error:'CHUCK department validator unavailable'},503)
    const ip=(request.headers.get('CF-Connecting-IP')||'unknown').slice(0,90)
@@ -1105,7 +1117,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     const cookie=await refresh(found,env,now)
     if(!cookie)return reply({ok:false,error:'Session expired'},401)
     return reply({...proposed.body,ticket,expiresInSeconds:180,enrollmentCodeSent,
-     canApply:(input.kind==='person.create'?canOnboard:canWrite)&&fresh},200,{'Set-Cookie':cookie})
+     canApply:(input.kind==='person.create'?canOnboard:canWrite)&&fresh},200,cookie)
    }
    if(!fresh)return reply({ok:false,error:'Fresh Slack OTP required before apply'},403)
    if(Object.keys(obj).some(k=>!['ticket','confirmation','enrollmentCode'].includes(k))||obj.confirmation!=='APPLY'||typeof obj.ticket!=='string')
@@ -1123,7 +1135,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(changed.status!==200)return reply(changed.body,changed.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(changed.body,200,{'Set-Cookie':cookie})
+   return reply(changed.body,200,cookie)
   }catch{return reply({ok:false,error:'Department organization service unavailable'},503)}
  }
 
@@ -1150,7 +1162,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    for(const x of people)if(x.active&&x.role in roles)
     roles[x.role as keyof typeof roles]++
    return reply({ok:true,permission:'lynx.admin',readOnly:true,
-    activeEmployees:people.filter(x=>x.active).length,roles,people},200,{'Set-Cookie':cookie})
+    activeEmployees:people.filter(x=>x.active).length,roles,people},200,cookie)
   }catch{return reply({ok:false,error:'Administration unavailable'},503)}
  }
  if(path==='/api/lynx-auth/admin/control/snapshot'||
@@ -1170,7 +1182,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
       canonical:env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'
     })
     :await getAdminControlAudit(db)
-   return reply({...result,viewerMode:viewer},200,{'Set-Cookie':cookie})
+   return reply({...result,viewerMode:viewer},200,cookie)
   }catch{
    return reply({ok:false,error:'Admin data temporarily unavailable'},503)
   }
@@ -1208,7 +1220,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
      systemFieldsLocked:true,reason:!ready?'CHUCK mapping bridge requires provisioned credentials and audit migration':
       !canWrite?'Reviewed mapping writes are disabled by deployment policy':
       !fresh?'Verify your current session with CHUCK OTP to make changes':
-      'Signed, audited changes are available'},200,{'Set-Cookie':cookie})
+      'Signed, audited changes are available'},200,cookie)
    }
    if(!ready)return reply({ok:false,error:'CHUCK mapping service not ready'},503)
    if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))
@@ -1249,7 +1261,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     const cookie=await refresh(found,env,now)
     if(!cookie)return reply({ok:false,error:'Session expired'},401)
     return reply({...result.body,ticket,expiresInSeconds:180,enrollmentCodeSent,repairCodeSent,
-     canApply:canWrite&&fresh,requiresConfirmation:true},200,{'Set-Cookie':cookie})
+     canApply:canWrite&&fresh,requiresConfirmation:true},200,cookie)
    }
    if(!canManageGrants)return reply({ok:false,error:'Only an approved verified LYNX Super Admin may apply administrative changes'},403)
    if(!canWrite)return reply({ok:false,error:'Full-admin changes are disabled'},503)
@@ -1273,10 +1285,10 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(verified.input.kind==='person.update'&&
       verified.input.key===found.row.slack_member_id&&
       verified.input.patch.active===0)
-    return reply(applied.body,200,{'Set-Cookie':clearCookie()})
+    return cookieReply(applied.body,200,[clearCookie(),clearCookie(STABLE_COOKIE)])
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(applied.body,200,{'Set-Cookie':cookie})
+   return reply(applied.body,200,cookie)
   }catch{return reply({ok:false,error:'Administrator operation unavailable'},503)}
  }
  const qboWriteRoutes=new Set([
@@ -1373,7 +1385,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'QBO operation unavailable'},503)}
  }
  const qboPaths=new Set(['/api/lynx-auth/admin/qbo/search',
@@ -1444,7 +1456,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'QBO Records temporarily unavailable'},503)}
  }
  if(path==='/api/lynx-auth/admin/control/preview'){
@@ -1471,22 +1483,21 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(result.status!==200)return reply(result.body,result.status)
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
-   return reply(result.body,200,{'Set-Cookie':cookie})
+   return reply(result.body,200,cookie)
   }catch{return reply({ok:false,error:'Preview unavailable'},503)}
  }
  if(request.method!=='POST')return reply({ok:false},405)
  if(!secureOrigin(request))return reply({ok:false,error:'Forbidden'},403)
  if(path==='/api/lynx-auth/logout'){
   try{
-   const token=rawToken(request)
-   if(token)await db.prepare('UPDATE lynx_otp_sessions SET revoked_ms=? WHERE token_hash=?')
+   const tokens=new Set([...cookieValues(request,COOKIE),...cookieValues(request,STABLE_COOKIE)].filter(t=>/^[A-Za-z0-9_-]{43}$/.test(t)))
+   for(const token of tokens)await db.prepare('UPDATE lynx_otp_sessions SET revoked_ms=? WHERE token_hash=?')
     .bind(now,await sessionHash(token)).run()
-   return reply({ok:true},200,{'Set-Cookie':clearCookie()})
+   return cookieReply({ok:true},200,[clearCookie(),clearCookie(STABLE_COOKIE)])
   }catch{
    // A failed database revoke is NOT a verified logout. Clear this browser
    // regardless, but surface the failed server-side revocation.
-   return reply({ok:false,error:'Logout unavailable'},503,
-    {'Set-Cookie':clearCookie()})
+   return cookieReply({ok:false,error:'Logout unavailable'},503,[clearCookie(),clearCookie(STABLE_COOKIE)])
   }
  }
  if(path==='/api/lynx-auth/activity'){
@@ -1494,7 +1505,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    const found=await session(request,env,now)
    if(!found)return reply({ok:false},401)
    const cookie=await refresh(found,env,now)
-   return cookie?reply({ok:true},200,{'Set-Cookie':cookie}):
+   return cookie?reply({ok:true},200,cookie):
     reply({ok:false},401)
   }catch{return reply({ok:false,error:'Login unavailable'},503)}
  }
@@ -1605,11 +1616,13 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     'INSERT INTO lynx_otp_sessions (token_hash,public_id,created_ms,last_active_ms,'+
     'idle_expires_ms,absolute_expires_ms,revoked_ms) VALUES (?,?,?,?,?,?,NULL)'
    ).bind(hash,challenge.public_id,now,now,until,absolute).run()
-   return reply({ok:true,user:exposed(challenge,
-    await grantedAdmin(db,challenge.public_id),
+   const user=exposed(challenge,await grantedAdmin(db,challenge.public_id),
     await grantedFullAdmin(db,challenge.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'),
-     await grantedManagementRead(db,challenge.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))},200,
-    {'Set-Cookie':authCookie(token,(until-now)/1000)})
+    await grantedManagementRead(db,challenge.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))
+   const stable=!!previous||cookieValues(request,STABLE_COOKIE).length>0
+   // Keep the legacy name usable for existing readers and rollback. Stable
+   // identity always takes priority if a delayed legacy response arrives.
+   return stable?cookieReply({ok:true,user},200,[authCookie(token,(absolute-now)/1000,STABLE_COOKIE),authCookie(token,(until-now)/1000)]):reply({ok:true,user},200,{'Set-Cookie':authCookie(token,(until-now)/1000)})
   }catch{return reply({ok:false,error:'Login unavailable'},503)}
  }
  return reply({ok:false},404)
