@@ -1,5 +1,6 @@
 import {OgSectionTitle,OgFocusLine} from '@/features/lynx-og/core-work'
 import {useEffect,useState} from 'react'
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 import {CheckCircle2,UserRoundPlus,ShieldCheck} from 'lucide-react'
 
 type Atl={memberId:string;name:string}
@@ -20,6 +21,7 @@ const validate=(x:Values)=>x.name.trim().length>=2&&
 export function SdrOnboardingPanel({mode,atls,onCommitted}:{
  mode:Mode;atls:Atl[];onCommitted:()=>Promise<void>
 }){
+ const sessionRevision=useSessionRevision()
  const base=mode==='admin'?'/api/lynx-auth/admin/full/':'/api/lynx-auth/sdrtl/org/'
  const [draft,setDraft]=useState<Values>(empty)
  const [preview,setPreview]=useState<Preview|null>(null)
@@ -29,6 +31,7 @@ export function SdrOnboardingPanel({mode,atls,onCommitted}:{
  const [error,setError]=useState('')
  const [success,setSuccess]=useState('')
  useEffect(()=>{
+  setPreview(null);setEnrollmentCode('')
   let alive=true
   void fetch(base+'capabilities',{credentials:'same-origin',cache:'no-store'})
    .then(async r=>{
@@ -36,7 +39,7 @@ export function SdrOnboardingPanel({mode,atls,onCommitted}:{
     if(alive&&r.ok)setCap(data)
    }).catch(()=>{if(alive)setCap(null)})
   return ()=>{alive=false}
- },[base])
+ },[base,sessionRevision])
  const canSave=mode==='admin'?cap?.canApply===true:cap?.canOnboard===true
  const update=(key:keyof Values,value:string)=>{
   setDraft(s=>({...s,[key]:value}));setPreview(null);setEnrollmentCode('');setError('');setSuccess('')
@@ -60,7 +63,7 @@ export function SdrOnboardingPanel({mode,atls,onCommitted}:{
    if(!response.ok||!data.ok)throw Error(data.error||'Validated SDR operation unavailable')
    if(endpoint==='preview'){
     if(!data.ticket)throw Error('Signed preview was not returned')
-    if(data.enrollmentCodeSent!==true)throw Error('Enrollment code was not sent. Sign in again or contact the administrator.')
+    if(data.enrollmentCodeSent!==true)throw Error('Enrollment code was not sent. Verify your session or contact the administrator.')
     setPreview(data)
    }else{
     if(!data.applied)throw Error('The SDR was not created')
@@ -79,6 +82,7 @@ export function SdrOnboardingPanel({mode,atls,onCommitted}:{
    <strong> Account assignment is optional</strong> and can be completed separately.
    New SDRs start with capacity 2; ATL capacity is calculated from their reporting SDRs.
   </p>
+  {!canSave&&<div className="mb-3"><VerifySessionButton disabled={busy}>Verify onboarding session</VerifySessionButton></div>}
   <OgFocusLine>Employee identity & team</OgFocusLine><div className="grid gap-3 sm:grid-cols-2">
    <label className="text-xs font-semibold text-slate-700">Full name
     <input className={fieldStyle} disabled={busy} type="text" maxLength={120} autoComplete="off"
@@ -130,7 +134,7 @@ export function SdrOnboardingPanel({mode,atls,onCommitted}:{
     className="mt-3 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-40">
     <ShieldCheck className="size-4"/>{busy?'Adding…':'Confirm Add SDR'}
    </button>
-   {!canSave&&<p className="mt-2 text-xs text-amber-700">Onboarding writes await a fresh verified OTP and the dedicated release gate.</p>}
+   {!canSave&&<p className="mt-2 text-xs text-amber-700">Onboarding writes require current verified permissions, a fresh OTP and the dedicated release gate.</p>}
   </div>:<button type="button" disabled={busy||!canSave||!validate(draft)||!cap?.previewAvailable}
    onClick={()=>void action('preview')}
    className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-40">
