@@ -171,7 +171,7 @@ export async function readOrganizationClientAnalysis(db:D1Database,from:string,t
   periodBooks===null?Promise.resolve([] as Row[]):strictRows("SELECT old.client_id old_id,c.client_id target_id FROM client_registry old JOIN client_registry c ON old.account_key='MERGED:'||old.client_id||':'||c.client_id WHERE old.operational_active=0 AND old.profile_source='owner_approved_duplicate_merge' AND "+active+" AND EXISTS(SELECT 1 FROM client_verified_aliases a WHERE a.client_id=c.client_id AND old.display_name=a.source_alias||' (merged into '||c.display_name||')')")
  ]);
  const ids=new Set(clients.map(c=>Number(c.client_id))),redirect=new Map(redirects.map(r=>[Number(r.old_id),Number(r.target_id)]));
- const count=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n:0;
+ const count=(n:unknown)=>{if(typeof n!=='number'||!Number.isSafeInteger(n)||n<0)throw Error('Invalid client analysis count');return n};
  const sum=(records:Row[],id:number,key:string)=>records.filter(r=>r.client_id===id).reduce((n,r)=>n+count(r[key]),0);
  const booksBy=new Map<number,Row[]>(),seen=new Set<number>();
  let unattributedWorkbooks=0,mergedWorkbooks=0;
