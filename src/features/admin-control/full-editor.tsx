@@ -1,5 +1,6 @@
 import {OgSectionTitle,OgFocusLine} from '@/features/lynx-og/core-work'
 import {useEffect,useMemo,useState} from 'react'
+import {useSessionRevision,VerifySessionButton} from '@/features/lynx-otp/session-continuity'
 import {LockKeyhole,RefreshCw} from 'lucide-react'
 import {isApprovedSuperAdminSlackIdentity} from '../../integrations/lynx-otp/superadmin-policy'
 import {SdrOnboardingPanel} from '../sdrtl-control/sdr-onboarding'
@@ -63,6 +64,7 @@ const fromRow=(row:Record<string,unknown>|null,fields:Field[])=>Object.fromEntri
 export function AdminFullEditor({people,accountRows,onCommitted}:{
  people:Person[];accountRows:Account[];onCommitted:()=>Promise<void>
 }){
+ const sessionRevision=useSessionRevision()
  const [kind,setKind]=useState<Kind>('person.update')
  const [id,setId]=useState('')
  const [draft,setDraft]=useState<Record<string,Cell>>({})
@@ -81,12 +83,13 @@ export function AdminFullEditor({people,accountRows,onCommitted}:{
   return null
  },[kind,id,people,accountRows])
  useEffect(()=>{
+  setPreview(null);setConfirmation('')
   let active=true
   void api<Caps>('capabilities').then(x=>{
    if(active){setCaps(x);setCapError('')}
   }).catch(e=>{if(active)setCapError(e instanceof Error?e.message:'Full administrator access unavailable')})
   return()=>{active=false}
- },[])
+ },[sessionRevision])
  function reset(kindNext:Kind,key:string,source:Record<string,unknown>|null){
   setKind(kindNext);setId(key);setDraft(fromRow(source,
    kindNext==='person.access'?accessFields:kindNext==='person.update'?persons:accounts))
@@ -148,7 +151,7 @@ export function AdminFullEditor({people,accountRows,onCommitted}:{
    setSuccess('Saved with employee attribution, version guard and immutable audit.')
    setPreview(null);setConfirmation('');setReason('')
    await onCommitted()
-  }catch(e){setError(e instanceof Error?e.message:'Unable to save change')}
+  }catch(e){setError(e instanceof Error?e.message:'Unable to save change');try{setCaps(await api<Caps>('capabilities'))}catch{setCaps(null)}}
   finally{setBusy(false)}
  }
  function field(field:Field){
@@ -206,8 +209,9 @@ export function AdminFullEditor({people,accountRows,onCommitted}:{
   </p>
   {capError&&<p role="alert" className="mb-3 text-xs text-amber-800">{capError}</p>}
   {caps&&<p className="mb-4 text-xs text-slate-600">{caps.reason}
-   {caps.requiresFreshOtp&&' A recent CHUCK OTP login is required to apply changes.'}
+   {caps.requiresFreshOtp&&' Verify your session here before applying changes.'}
   </p>}
+  {caps?.hasFullAccess&&caps.writeFlagEnabled&&<div className="mb-3"><VerifySessionButton disabled={busy}>Verify administrative session</VerifySessionButton></div>}
   <OgFocusLine>Operation & target</OgFocusLine><div className="grid gap-3 sm:grid-cols-2">
    <label className="text-xs font-semibold">Edit operation
     <select className={input+' mt-2'} value={kind}
