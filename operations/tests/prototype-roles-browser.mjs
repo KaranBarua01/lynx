@@ -5,6 +5,7 @@ import {mkdirSync,readFileSync} from 'node:fs'
 const browser=await chromium.launch({headless:true})
 const page=await browser.newPage({viewport:{width:1440,height:960}})
 const errors=[],base='https://lynx-role-preview.test:4173'
+let reauthStarts=0,reauthVerifies=0,logoutCalls=0,sessionFailure=false,recordingFixture='https://example.test/original',recordingVersion=1,recordingWrites=0,reauthFresh=false
 let mockSuperAdmin=false,researchStatus='PENDING',researchVersion=0,researchOwner=4,researchNotes=[],researchBook=null,researchAdminWrites=0;
 let signedIn=false,otpStarts=0,otpVerifies=0,sessionRole='sdr',targetQbos=8,targetVersion=1,targetWriteCalls=0,storyReschedules=0,storyFollowups=0,organizationReads=0,roleReads=0,lastRegisterQuery=null
 const pmQueries=[]
@@ -85,12 +86,25 @@ await page.route(base+'/**',async route=>{
   allocationReads++;return respond(allocationFixture)
  }
  if(url.pathname==='/api/lynx-auth/status')return respond({ok:true,enabled:true})
+ if(url.pathname==='/api/lynx-auth/session'&&sessionFailure)return route.fulfill({status:503,contentType:'application/json',body:'{"ok":false}'})
  if(url.pathname==='/api/lynx-auth/session')return signedIn?respond({ok:true,user:{id:'test-employee',name:people.find(p=>p.role.toLowerCase()===sessionRole)?.display_name||'Management viewer',role:sessionRole,admin:mockSuperAdmin,superAdmin:mockSuperAdmin,readOnly:sessionRole==='management'}}):route.fulfill({status:401,contentType:'application/json',body:'{"ok":false}'})
  if(url.pathname==='/api/lynx-auth/directory')return respond({ok:true,people:[{id:'test-employee',name:'Example SDR'}]})
- if(url.pathname==='/api/lynx-auth/start'){assert.equal(route.request().method(),'POST');assert.deepEqual(route.request().postDataJSON(),{employeeId:'test-employee'});otpStarts++;return respond({ok:true,challengeId:'fixture-challenge'})}
- if(url.pathname==='/api/lynx-auth/verify'){assert.equal(route.request().method(),'POST');const input=route.request().postDataJSON();assert.equal(input.challengeId,'fixture-challenge');otpVerifies++;if(input.code!=='12345678')return route.fulfill({status:403,contentType:'application/json',body:'{"ok":false}'});signedIn=true;return respond({ok:true})}
- if(url.pathname==='/api/lynx-auth/logout'){signedIn=false;return respond({ok:true})}
+ if(url.pathname==='/api/lynx-auth/start'){assert.equal(route.request().method(),'POST');const input=route.request().postDataJSON();if(input.reauthenticate===true){assert.ok(signedIn);assert.deepEqual(input,{employeeId:'test-employee',reauthenticate:true});reauthStarts++;return respond({ok:true,challengeId:'fixture-step-up'})}assert.deepEqual(input,{employeeId:'test-employee'});otpStarts++;return respond({ok:true,challengeId:'fixture-challenge'})}
+ if(url.pathname==='/api/lynx-auth/verify'){assert.equal(route.request().method(),'POST');const input=route.request().postDataJSON();if(input.reauthenticate===true){assert.ok(signedIn);assert.equal(input.challengeId,'fixture-step-up');reauthVerifies++;if(input.code!=='12345678')return route.fulfill({status:401,contentType:'application/json',body:'{"ok":false}'});reauthFresh=true;return respond({ok:true})}assert.equal(input.challengeId,'fixture-challenge');otpVerifies++;if(input.code!=='12345678')return route.fulfill({status:403,contentType:'application/json',body:'{"ok":false}'});signedIn=true;return respond({ok:true})}
+ if(url.pathname==='/api/lynx-auth/logout'){logoutCalls++;signedIn=false;return respond({ok:true})}
  if(url.pathname==='/api/lynx-auth/activity')return respond({ok:true})
+ if(mockSuperAdmin&&url.pathname.startsWith('/api/lynx-auth/admin/')){
+  const record={id:'90101',account:'Example Client',qbo:'Meeting',record_type:'Meeting',call_recording:recordingFixture,updated_at:'fixture-v'+recordingVersion}
+  if(url.pathname.endsWith('/control/snapshot'))return respond({ok:true,readOnly:true,operatorId:'fixture-admin',source:'injcoedb',role:'admin',accounts:[],people:[],sdrs:[],atls:[],stats:{totalAccounts:0,totalPeople:0,totalSdrMappings:0,activeAccounts:0,unmappedAccounts:0,unmappedSdrs:0,auditEvents:0,mappingHistoryEvents:0}})
+  if(url.pathname.endsWith('/control/audit'))return respond({ok:true,readOnly:true,events:[],auditCount:0,mappingHistoryCount:0})
+  if(url.pathname.endsWith('/full/capabilities'))return respond({ok:true,hasFullAccess:true,canManageGrants:false,previewAvailable:true,roleEditingReady:true,canApply:reauthFresh,requiresFreshOtp:!reauthFresh,writeFlagEnabled:true,reason:reauthFresh?'Ready':'Fresh OTP required'})
+  if(url.pathname.endsWith('/qbo/capabilities'))return respond({ok:true,canEdit:reauthFresh,canArchive:reauthFresh,canRestore:reauthFresh,enabled:true,sourceGuardsReady:true,requiresFreshOtp:!reauthFresh,reason:reauthFresh?'Ready':'Fresh OTP required'})
+  if(url.pathname.endsWith('/qbo/search'))return respond({ok:true,readOnly:true,records:[{id:record.id,account:record.account,qbo:record.qbo,status:'Approved',source:'CHUCK',updatedAt:record.updated_at}],hasMore:false,offset:0,limit:25})
+  if(url.pathname.endsWith('/qbo/options'))return respond({ok:true,readOnly:true,options:{},authority:{}})
+  if(url.pathname.endsWith('/qbo/record'))return respond({ok:true,readOnly:true,record,source:'CHUCK',fields:[{name:'call_recording',type:'text',mode:'standard',nullable:true,description:'Recording link'}]})
+  if(url.pathname.endsWith('/qbo/preview')){const input=route.request().postDataJSON();assert.equal(input.id,record.id);assert.equal(input.expectedUpdatedAt,record.updated_at);assert.equal(input.patch.call_recording,'https://example.test/corrected');return respond({ok:true,before:record,after:{...record,...input.patch},warnings:[],advancedFields:[],applied:false,ticket:reauthFresh?'fresh-recording-ticket':'old-recording-ticket'})}
+  if(url.pathname.endsWith('/qbo/edit')){assert.ok(reauthFresh);const input=route.request().postDataJSON();assert.equal(input.ticket,'fresh-recording-ticket');assert.equal(input.confirmation,'APPLY');assert.equal(input.patch.call_recording,'https://example.test/corrected');recordingFixture=input.patch.call_recording;recordingVersion++;recordingWrites++;return respond({ok:true,applied:true})}
+ }
  if(url.pathname==='/api/lynx-auth/sdrtl/access')return sessionRole==='tl'?respond({ok:true,allowed:true,canPlan:true}):route.fulfill({status:403,contentType:'application/json',body:'{"ok":false}'})
  if(url.pathname==='/api/lynx-auth/sdrtl/client-target'){
   assert.equal(sessionRole,'tl');assert.equal(route.request().method(),'POST');const input=route.request().postDataJSON();assert.deepEqual(input,{clientId:2001,month:today.slice(0,7),targetQbos:12,expectedVersion:1,reason:'Agreed monthly target'});targetQbos=input.targetQbos;targetVersion++;targetWriteCalls++;return respond({ok:true,saved:true,version:targetVersion})
@@ -1606,6 +1620,52 @@ try{
  await page.waitForURL('**/story/workspace')
  await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor()
  console.log('PASS fresh OTP, rejected OTP, all nine login roles, default Story workspace, legacy tools, native deep link and denied route')
+ // A real QBO editor draft survives service interruption and step-up. The
+ // fixture performs no production write and requires a new signed preview.
+ await page.goto('about:blank',{waitUntil:'load'});mockSuperAdmin=true;sessionRole='pm';reauthFresh=false
+ const priorLogouts=logoutCalls,priorStarts=otpStarts,priorVerifies=otpVerifies
+ await page.goto(base+'/AdminControl',{waitUntil:'domcontentloaded'})
+ await page.getByRole('tab',{name:'QBO Records',exact:true}).click()
+ const editor=page.getByRole('region',{name:'QBO Records administrator'})
+ await editor.getByRole('button',{name:'Edit details',exact:true}).click()
+ await editor.getByRole('button',{name:'90101',exact:true}).click()
+ const recording=editor.getByRole('textbox',{name:/call recording/i})
+ await recording.fill('https://example.test/corrected')
+ const reason=editor.getByLabel(/Required audit reason/)
+ await reason.fill('Correct recording link in reviewed source record')
+ await editor.getByRole('button',{name:'Preview 1 field changes',exact:true}).click()
+ await editor.getByText('old-recording-ticket',{exact:true}).count()
+ sessionFailure=true
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+ await page.getByText(/Connection interrupted. Your page and draft are retained/).waitFor()
+ assert.equal(await recording.inputValue(),'https://example.test/corrected')
+ sessionFailure=false
+ await page.getByRole('button',{name:'Retry connection',exact:true}).click()
+ await page.getByText(/Connection interrupted. Your page and draft are retained/).waitFor({state:'hidden'})
+ const editorUrl=page.url()
+ await editor.getByRole('button',{name:'Verify session with CHUCK OTP',exact:true}).click()
+ const step=page.getByRole('dialog',{name:'Verify your session'})
+ await step.getByRole('button',{name:'Send verification code',exact:true}).click()
+ await step.getByRole('textbox',{name:'Session verification code'}).fill('11111111')
+ await step.getByRole('button',{name:'Verify and continue',exact:true}).click()
+ await step.getByRole('alert').waitFor()
+ assert.equal(recordingWrites,0)
+ await step.getByRole('textbox',{name:'Session verification code'}).fill('12345678')
+ await step.getByRole('button',{name:'Verify and continue',exact:true}).click()
+ await step.waitFor({state:'hidden'})
+ assert.equal(page.url(),editorUrl)
+ assert.equal(await recording.inputValue(),'https://example.test/corrected')
+ assert.equal(await reason.inputValue(),'Correct recording link in reviewed source record')
+ const apply=editor.getByRole('button',{name:'Apply & audit correction',exact:true})
+ await apply.waitFor();assert.ok(await apply.isDisabled(),'The old session-bound preview must not be reused')
+ await editor.getByRole('button',{name:'Preview 1 field changes',exact:true}).click()
+ await editor.getByLabel(/Confirmation text/).fill('APPLY')
+ await apply.click()
+ await editor.getByText('Changes saved and audited. Source-sync protection keeps the correction.',{exact:true}).waitFor()
+ assert.equal(recordingWrites,1);assert.equal(reauthStarts,1);assert.equal(reauthVerifies,2)
+ assert.equal(logoutCalls,priorLogouts);assert.equal(otpStarts,priorStarts);assert.equal(otpVerifies,priorVerifies)
+ console.log('PASS QBO recording draft survives transient connection failure and same-page OTP; fresh signed preview and explicit audit required')
+
  assert.deepEqual(errors,[])
  console.log('PASS eight role routes, self/default perspective, role switch, search, mobile width and Client 360 drawer')
 }finally{await browser.close()}
