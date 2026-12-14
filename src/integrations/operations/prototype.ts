@@ -103,7 +103,7 @@ export async function handlePrototype(request:Request,env:Env){
  if(!env.injcoedb)return fail('Data source unavailable',503)
  const db=env.injcoedb,today=ctToday(),view=url.searchParams.get('view')||'portfolio'
  if(targets){if([...url.searchParams.keys()].some(k=>k!=='month'))return fail('Unexpected target query',400);const result=await readStoryTargets(db,url.searchParams.get('month')||today.slice(0,7),today);return reply(result.body,result.status)}
- if(!['portfolio','meetings','campaigns','operations','roles','organization','organization-trend','pm-story','sdr-management'].includes(view))return fail('Invalid view',400)
+ if(!['portfolio','meetings','campaigns','operations','roles','organization','organization-trend','organization-intelligence','pm-story','sdr-management'].includes(view))return fail('Invalid view',400)
  const from=url.searchParams.get('from')||(view==='meetings'?today:shift(today,-89)),to=url.searchParams.get('to')||today
  if(!validDate(from)||!validDate(to)||from>to||Date.parse(to)-Date.parse(from)>365*86400000)return fail('Select a valid date range of at most 366 days',400)
  const base={ok:true,from,to,today,generated_at:new Date().toISOString(),read_only:true}
@@ -127,6 +127,13 @@ export async function handlePrototype(request:Request,env:Env){
    const result=await readPmStory(db,from,to,today,meetingFrom,meetingTo,id,env,verifiedRole==='pm')
    if(id!==null&&!result.clients.some(c=>Number(c.client_id)===id))return fail('Active client not found',404)
    return reply({...base,...result})
+  }
+  if(view==='organization-intelligence'){
+   if(to>today||!url.searchParams.has('from')||!url.searchParams.has('to')||Date.parse(to)-Date.parse(from)>30*86400000||[...url.searchParams.keys()].some(k=>!['view','from','to'].includes(k)||url.searchParams.getAll(k).length!==1))return fail('Invalid intelligence reporting period',400)
+   const hash=await currentLynxInsightsSession(request,env)
+   if(!hash)return fail('Verified LYNX login required',401)
+   if(env.LYNX_OTP_RATE_LIMITER&&!(await env.LYNX_OTP_RATE_LIMITER.limit({key:'lynx-story-intelligence:'+hash.slice(0,24)})).success)return fail('Too many requests',429)
+   return reply({...base,...await readOrganizationIntelligence(env,db,from,to,today)})
   }
   if(view==='organization-trend'){
    if(to>today||!url.searchParams.has('from')||!url.searchParams.has('to')||[...url.searchParams.keys()].some(k=>!['view','from','to'].includes(k)||url.searchParams.getAll(k).length!==1))return fail('Invalid organization trend period',400)
@@ -162,7 +169,7 @@ const organizationEligible="((q.record_type='NonMeeting' AND q.qbo IN ('NDA','RF
 export async function readOrganizationClientAnalysis(db:D1Database,from:string,to:string,priorFrom:string,priorTo:string,today:string,periodBooks:Row[]|null){
  const strictRows=async(sql:string,...args:(string|number)[])=>{
   const result=await db.prepare(sql).bind(...args).all<Row>();
-  if(result.success===false||!Array.isArray(result.results))throw Error('Client analysis source incomplete');
+  if(!Array.isArray(result.results))throw Error('Client analysis source incomplete');
   return result.results;
  };
  const workloadSql="SELECT r.client_id,coalesce(sum(r.record_type='CAMPAIGN' AND r.status='LIVE'),0) live_campaigns,coalesce(sum(r.record_type='TASK' AND r.status='BLOCKED'),0) blocked_tasks,coalesce(sum(r.record_type='TASK' AND r.status NOT IN ('COMPLETED','CANCELLED') AND r.due_date<?),0) overdue_tasks FROM campaign_records r JOIN client_registry c USING(client_id) JOIN campaign_records p ON p.record_id=r.campaign_id AND p.record_type='CAMPAIGN' AND p.client_id=r.client_id WHERE "+active+" AND p.status NOT IN ('ARCHIVED','CLOSED','CANCELLED') AND coalesce(json_extract(p.payload_json,'$.simulation'),0)=0 GROUP BY r.client_id";
@@ -188,9 +195,61 @@ export async function readOrganizationClientAnalysis(db:D1Database,from:string,t
   const decided=outcomes.filter(r=>r.client_id===id),outcomeCount=(label:string)=>decided.filter(r=>r.outcome===label).reduce((n,r)=>n+count(r.n),0);
   const shows=outcomeCount('Show'),noShows=outcomeCount('No Show'),books=booksBy.get(id)||[];
   const prepared=books.map(b=>number(b.total_leads));
-  return {client_id:id,client_name:String(c.client_name),total,meetings:sum(current,id,'approved_meetings'),ndas:sum(current,id,'ndas'),rfqs:sum(current,id,'rfqs'),previous,booked,approved,rejected,shows,no_shows:noShows,pending_outcomes:outcomeCount('Pending / other'),workbooks:periodBooks===null?null:books.length,prepared_rows:periodBooks===null||prepared.some(n=>n===null||n<0)?null:prepared.reduce((n,v)=>n+(v??0),0),live_campaigns:sum(workload,id,'live_campaigns'),blocked_tasks:sum(workload,id,'blocked_tasks'),overdue_tasks:sum(workload,id,'overdue_tasks')};
+  return {client_id:id,client_name:String(c.client_name),total,meetings:sum(current,id,'approved_meetings'),ndas:sum(current,id,'ndas'),rfqs:sum(current,id,'rfqs'),previous,booked,approved,rejected,shows,no_shows:noShows,pending_outcomes:outcomeCount('Pending / other'),workbooks:periodBooks===null?null:books.length,prepared_rows:periodBooks===null||prepared.some(n=>n===null||n<0)?null:prepared.reduce<number>((n,v)=>n+(v??0),0),live_campaigns:sum(workload,id,'live_campaigns'),blocked_tasks:sum(workload,id,'blocked_tasks'),overdue_tasks:sum(workload,id,'overdue_tasks')};
  });
  return {rows:analysis,research_available:periodBooks!==null,unattributed_workbooks:periodBooks===null?null:unattributedWorkbooks,merged_workbooks:periodBooks===null?null:mergedWorkbooks};
+}
+/** Bounded internal evidence scan. Only grouped, non-contact counts leave the server.
+ * Reuse the existing QBO owner-conflict and meeting decision rules. */
+export async function readOrganizationIntelligence(env:Env,db:D1Database,from:string,to:string,today:string){
+ const length=Math.round((Date.parse(to)-Date.parse(from))/86400000)+1
+ if(!validDate(from)||!validDate(to)||from>to||to>today||length<1||length>31)throw Error('Invalid intelligence period')
+ const priorTo=shift(from,-1),priorFrom=shift(priorTo,1-length)
+ const owner="CASE WHEN "+ownerConflict+" THEN NULL WHEN e.historically_recorded_sdr_user_id IS NOT NULL THEN e.historically_recorded_sdr_user_id WHEN q.workflow_sdr_member_id IS NOT NULL THEN w.user_id ELSE e.current_email_candidate_user_id END"
+ const evidenceSql="SELECT q.id response_id,q.client_id,q.qbo type,q.record_type,q.achievement_date,q.booked_date,"+dateCt+" meeting_day,CASE WHEN "+organizationEligible+" THEN 1 ELSE 0 END qualifying,"+approval+" approval,"+outcome+" outcome,"+owner+" sdr_user_id FROM qbo_records q LEFT JOIN v_canonical_qbo_evidence e ON e.response_id=q.id LEFT JOIN user_registry w ON w.slack_member_id=q.workflow_sdr_member_id LEFT JOIN qbo_activity a ON a.response_id=q.id WHERE "+qboSafe+" AND (q.achievement_date BETWEEN ? AND ? OR (q.record_type='Meeting' AND q.qbo='Meeting' AND (q.booked_date BETWEEN ? AND ? OR "+dateCt+" BETWEEN ? AND ?))) ORDER BY q.id LIMIT 12001"
+ const [directory,lines,evidence,books,lastDates]=await Promise.all([
+  rows(db,rolePeopleSql),rows(db,roleLinesSql),rows(db,evidenceSql,priorFrom,to,from,to,from,to),
+  opsRead(env,'/api/operations/sheets','sheets').catch(()=>null),
+  rows(db,"SELECT q.client_id,max(q.achievement_date) last FROM qbo_records q JOIN client_registry c USING(client_id) WHERE "+active+" AND "+qboSafe+" AND "+organizationEligible+" AND q.achievement_date<=? AND q.achievement_date IS NOT NULL GROUP BY q.client_id",to)
+ ])
+ if(evidence.length>12000)throw Error('Intelligence evidence exceeds safe scan budget')
+ const periodBooks=books?.filter(w=>{const d=String(w.processed_at??'').slice(0,10);return validDate(d)&&d>=from&&d<=to})??null
+ const analysis=await readOrganizationClientAnalysis(db,from,to,priorFrom,priorTo,today,periodBooks)
+ const byId=new Map(directory.map(p=>[Number(p.user_id),p]))
+ const people=directory.filter(p=>p.role==='SDR').map(p=>{
+  const id=Number(p.user_id),managers=[...new Set(lines.filter(l=>Number(l.user_id)===id&&l.relation_scope==='SDR_ATL').map(l=>Number(l.manager_user_id)))]
+  const manager=managers.length===1?byId.get(managers[0]):null
+  return {id:'s'+id,name:String(p.display_name),cluster:manager?.role==='ATL'?String(manager.display_name):'Unresolved reporting line'}
+ })
+ const clients=analysis.rows.map(c=>({id:'c'+c.client_id,name:c.client_name,industry:'Canonical client',last:lastDates.find(d=>d.client_id===c.client_id&&typeof d.last==='string'&&validDate(d.last))?.last??null,workbooks:c.workbooks,prepared:c.prepared_rows,live:c.live_campaigns,blocked:c.blocked_tasks,overdue:c.overdue_tasks}))
+ const pids=new Set(people.map(p=>p.id)),cids=new Set(clients.map(c=>c.id))
+ type CountRow={day:string;person:string|null;client:string|null;type:string;count:number}
+ const qbos=new Map<string,CountRow>(),bookings=new Map<string,CountRow>(),meetings=new Map<string,CountRow>(),seen=new Map<string,string>()
+ const add=(map:Map<string,CountRow>,day:unknown,person:string|null,client:string|null,type:string,a:string,b:string)=>{
+  if(typeof day!=='string'||!validDate(day)||day<a||day>b)return
+  const key=JSON.stringify([day,person,client,type]),old=map.get(key)
+  if(old)old.count++;else map.set(key,{day,person,client,type,count:1})
+ }
+ for(const e of evidence){
+  const id=String(e.response_id),fingerprint=JSON.stringify(e)
+  if(seen.has(id)){if(seen.get(id)!==fingerprint)throw Error('Conflicting intelligence evidence');continue}seen.set(id,fingerprint)
+  const rawPerson='s'+Number(e.sdr_user_id),rawClient='c'+Number(e.client_id),person=pids.has(rawPerson)?rawPerson:null,client=cids.has(rawClient)?rawClient:null
+  if(e.qualifying===1)add(qbos,e.achievement_date,person,client,String(e.type),priorFrom,to)
+  if(e.record_type==='Meeting'&&e.type==='Meeting'){
+   add(bookings,e.booked_date,person,client,String(e.approval),from,to)
+   if(e.approval==='Approved')add(meetings,e.meeting_day,person,client,e.outcome==='No Show'?'No show':e.outcome==='Show'?'Show':'Pending',from,to)
+  }
+ }
+ const current=[...qbos.values()].filter(r=>r.day>=from),prior=[...qbos.values()].filter(r=>r.day<from)
+ const count=(list:CountRow[],client:string,kind?:string)=>list.filter(r=>r.client===client&&(!kind||r.type===kind)).reduce((n,r)=>n+r.count,0)
+ // Never emit a plausible-looking partial result if the canonical client
+ // aggregates and grouped daily evidence disagree.
+ for(const c of analysis.rows){
+  const id='c'+c.client_id
+  if(count(current,id)!==c.total||count(prior,id)!==c.previous||count([...bookings.values()],id)!==c.booked||count([...bookings.values()],id,'Approved')!==c.approved||count([...bookings.values()],id,'Rejected')!==c.rejected||count([...meetings.values()],id,'Show')!==c.shows||count([...meetings.values()],id,'No show')!==c.no_shows)throw Error('Client intelligence evidence does not reconcile')
+ }
+ const excluded=(list:CountRow[],key:'person'|'client')=>list.filter(r=>r[key]===null).reduce((n,r)=>n+r.count,0)
+ return {intelligence:{people,clients,qbos:[...qbos.values()],bookings:[...bookings.values()],meetings:[...meetings.values()],researchAvailable:analysis.research_available,unattributedWorkbooks:analysis.unattributed_workbooks,mergedWorkbooks:analysis.merged_workbooks,coverage:{unattributedSdr:excluded(current,'person'),unattributedClient:excluded(current,'client'),priorUnattributedSdr:excluded(prior,'person'),priorUnattributedClient:excluded(prior,'client')},priorFrom,priorTo}}
 }
 /** Organization briefing with named aggregate production. No underlying QBO rows, prospect details or HR assessments are returned. */
 export async function readOrganizationStory(env:Env,db:D1Database,from:string,to:string,today:string){
