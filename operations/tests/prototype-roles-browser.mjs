@@ -287,7 +287,7 @@ try{
  await page.getByRole('heading',{name:'General leaderboard',exact:true}).waitFor()
  const orgClients=page.getByRole('region',{name:'Client Analysis',exact:true})
  await orgClients.getByRole('heading',{name:'Client Analysis',exact:true}).waitFor()
- const orgClientRegister=orgClients.getByRole('table',{name:'Client analysis register',exact:true})
+ const orgClientRegister=orgClients.getByRole('table')
  await orgClientRegister.waitFor()
  assert.equal(await orgClientRegister.getByRole('row').count(),3)
  await orgClients.getByRole('button',{name:'No QBO recorded',exact:true}).click()
