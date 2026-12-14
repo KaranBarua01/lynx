@@ -20,7 +20,8 @@ test('canonical submission parser rejects untrusted role, foreign ID, stale shap
  assert.deepEqual(parseSlackTaskSubmission(payload),payload);
  for(const bad of [{role:'PM'},{taskId:'43-01-12-2026:TASK:PREP-01'},{taskId:campaignId+':TASK:LIST-01'},{expectedTaskVersion:-1},{requestId:'replay'},{reason:''},{action:'content',content:[]}])assert.equal(parseSlackTaskSubmission({...payload,...bad}),null);
  const {reason,...base}=payload;
- assert.equal(parseSlackTaskSubmission({...base,action:'content',content:{opening:'example'}})?.action,'content');
+ assert.equal(parseSlackTaskSubmission({...base,action:'content',content:{opening:'example'}}),null);
+ assert.equal(parseSlackTaskSubmission({...base,taskId:campaignId+':TASK:CONTENT-02',action:'content',content:{opening:'example'}})?.action,'content');
  assert.equal(parseSlackTaskSubmission({...payload,action:'block',actualLaunchDate:'2026-12-12'}),null);
 });
 test('campaign link enforces canonical client and does not accept arbitrary host',()=>{
@@ -37,7 +38,7 @@ test('bridge fails closed before accessing business data',async()=>{
  assert.equal((await handleCampaignSlackBridge(req('snapshot',{}),full)).status,400);
 });
 
-import {slackDeliveryRows} from './campaign-slack-deliveries.ts';
+import {slackDeliveryRows,slackWorkbookReceiptMatches} from './campaign-slack-deliveries.ts';
 import {createWeeklyCycle,appendWeeklyWorkbook,verifyWeeklyWorkbook} from './campaign-schedule-v2.ts';
 const cycle=createWeeklyCycle({campaignId,clientId:42,cycleNumber:1,coeId:7,atlId:8,pmId:9,createdAtUtc:'2026-12-12T00:00:00Z',startDate:'2026-12-14',durationWeeks:3,strategyVersion:1,plannedLaunchDate:'2026-12-18'});
 test('all ordinary lifecycle states are projected, closed and archived are not',()=>{
@@ -45,21 +46,21 @@ test('all ordinary lifecycle states are projected, closed and archived are not',
  for(const s of ['CLOSED','ARCHIVED','UNKNOWN'])assert.equal(slackCampaignOpen(s),false);
 });
 test('COE dates are read from schedule and notification waits for release and targeting',()=>{
- const rows=slackDeliveryRows(cycle,4,'2026-12-14',false);
+ const rows=slackDeliveryRows(cycle,4,'2026-12-14',false,()=>true);
  assert.equal(rows[0].taskId,cycle.deliveries[0].id);assert.equal(rows[0].startDate,'2026-12-14');assert.equal(rows[0].dueDate,'2026-12-20');
  assert.equal(rows[0].notify,false);assert.equal(rows[0].statusLabel,'Waiting for targeting');assert.equal(rows[0].mode,'LYNX_ONLY');
- const ready=slackDeliveryRows(cycle,4,'2026-12-14',true);
+ const ready=slackDeliveryRows(cycle,4,'2026-12-14',true,()=>true);
  assert.equal(ready[0].notify,true);assert.equal(ready[1].notify,false);assert.equal(ready[1].statusLabel,'Scheduled');
 });
 test('submitted, verified and rejected weekly evidence stay distinct',()=>{
  const id=cycle.deliveries[0].id,mappingRecordId=campaignId+':METRIC:fixture';
  const receipt={workbookId:1,mappingRecordId,sourceCreatedAtUtc:'2026-12-14T00:00:00Z',submittedAtUtc:'2026-12-14T01:00:00Z',preparedRows:20,actorId:7};
  const submitted=appendWeeklyWorkbook(cycle,id,receipt);
- let row=slackDeliveryRows(submitted,5,'2026-12-14',true)[0];assert.equal(row.validatedComplete,true);assert.equal(row.statusLabel,'Submitted - review pending');
+ let row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>true)[0];assert.equal(row.validatedComplete,true);assert.equal(row.statusLabel,'Submitted - review pending');
  const verified=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Verified'});
- row=slackDeliveryRows(verified,6,'2026-12-14',true)[0];assert.equal(row.statusLabel,'Verified');
+ row=slackDeliveryRows(verified,6,'2026-12-14',true,()=>true)[0];assert.equal(row.statusLabel,'Verified');
  const rejected=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'REJECTED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Rejected'});
- row=slackDeliveryRows(rejected,6,'2026-12-14',true)[0];assert.equal(row.validatedComplete,false);assert.equal(row.status,'BLOCKED');
+ row=slackDeliveryRows(rejected,6,'2026-12-14',true,()=>true)[0];assert.equal(row.validatedComplete,false);assert.equal(row.status,'BLOCKED');
 });
 test('catalog requires authenticated keyset cursor and returns bounded page',async()=>{
  const ids=['1-01-12-2026','2-01-12-2026','3-01-12-2026','4-01-12-2026','5-01-12-2026','6-01-12-2026'];
@@ -73,4 +74,35 @@ test('resume requests cannot contain launch or decision data and research has no
  assert.equal(parseSlackTaskSubmission({...payload,action:'resume',actualLaunchDate:'2026-12-14'}),null);
  assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':CYCLE:0001:SHEET:01'}),null);
  assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':TASK:LIST-01'}),null);
+});
+
+test('strict task contract rejects coerced actions, foreign fields and invalid dates',()=>{
+ for(const action of [['complete'],{toString:()=> 'complete'},42,true,null])assert.equal(parseSlackTaskSubmission({...payload,action}),null);
+ assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':TASK:CONTENT-01'}),null);
+ assert.equal(parseSlackTaskSubmission({...payload,actualLaunchDate:'2026-12-14'}),null);
+ assert.equal(parseSlackTaskSubmission({...payload,decision:'RETAIN'}),null);
+ const launch={...payload,taskId:campaignId+':TASK:LAUNCH-01'};
+ assert.equal(parseSlackTaskSubmission(launch),null);
+ assert.equal(parseSlackTaskSubmission({...launch,actualLaunchDate:'2026-02-31'}),null);
+ assert.equal(parseSlackTaskSubmission({...launch,actualLaunchDate:'2026-12-14'})?.action,'complete');
+ assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':TASK:REVIEW-02',decision:'UNKNOWN'}),null);
+ assert.equal(parseSlackTaskSubmission({...payload,taskId:campaignId+':TASK:REVIEW-02',decision:'REFINE'})?.decision,'REFINE');
+});
+test('scheduled receipt requires exact active mapping, delivery, source timestamp and row count',()=>{
+ const delivery=cycle.deliveries[0];
+ const receipt={workbookId:1,mappingRecordId:campaignId+':METRIC:fixture',sourceCreatedAtUtc:'2026-12-14T00:00:00Z',submittedAtUtc:'2026-12-14T01:00:00Z',preparedRows:20,actorId:7};
+ const mapping={evidenceKind:'WORKBOOK',sourceId:1,deliveryId:delivery.id,cycleNumber:1,preparedRows:20,processedAtUtc:receipt.sourceCreatedAtUtc,simulation:false};
+ const source={preparedRows:20,processedAtUtc:receipt.sourceCreatedAtUtc};
+ assert.equal(slackWorkbookReceiptMatches(receipt,delivery,cycle,mapping,source),true);
+ for(const bad of [{sourceId:2},{deliveryId:'other'},{cycleNumber:2},{preparedRows:1},{processedAtUtc:'incorrect'},{simulation:true}])assert.equal(slackWorkbookReceiptMatches(receipt,delivery,cycle,{...mapping,...bad},source),false);
+ assert.equal(slackWorkbookReceiptMatches(receipt,delivery,cycle,undefined,source),false);
+ assert.equal(slackWorkbookReceiptMatches(receipt,delivery,cycle,mapping,undefined),false);
+ const submitted=appendWeeklyWorkbook(cycle,delivery.id,receipt);
+ let row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>false)[0];
+ assert.equal(row.validatedComplete,false);assert.equal(row.statusLabel,'Evidence changed - use LYNX');
+ row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>true,false)[0];
+ assert.equal(row.validatedComplete,false);assert.equal(row.statusLabel,'Evidence unavailable - use LYNX');
+ const verified=verifyWeeklyWorkbook(submitted,delivery.id,receipt.mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Verified'});
+ const mixed=appendWeeklyWorkbook(verified,delivery.id,{...receipt,workbookId:2,mappingRecordId:campaignId+':METRIC:fixture2'});
+ assert.equal(slackDeliveryRows(mixed,6,'2026-12-14',true,()=>true)[0].statusLabel,'Submitted - review pending');
 });
