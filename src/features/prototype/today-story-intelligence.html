@@ -62,7 +62,7 @@ function applyControls(){
  $('#rangeError').textContent='';
  const next={period:p,comparison:c,scope,...(p==='custom'?{from,to}:{}),...(c==='custom'?{compareFrom,compareTo}:{})};
  if(JSON.stringify(next)===JSON.stringify(reportSelection)&&dataset)return;
- reportSelection=next;period=p;page=0;if(c==='none'&&rowFilter==='improving')rowFilter='all';requestCurrent()
+ reportSelection=next;period=p;page=0;if(c==='none'){if(rowFilter==='improving')rowFilter='all';if(sortKey==='delta'||sortKey==='previous'){sortKey='total';sortDir=-1}}requestCurrent()
 }
 function controlsChanged(){
  const p=$('#reportPeriod').value,compare=$('#reportComparison');
