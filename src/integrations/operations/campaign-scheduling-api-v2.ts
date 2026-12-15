@@ -6,7 +6,8 @@ import {numericId,validDate,isPortfolioManager,dateShift} from './campaign-core.
 import {businessDate,shiftBusiness,localDate,createCycle,extendCycle,cycleRecordId,planCycles,submitWorkbook,preparedRows,MAX_CYCLE_WEEKS,type Cycle,type Delivery,type WorkbookReceipt,createWeeklyCycle,anchorWeeklyLaunch,appendWeeklyWorkbook,verifyWeeklyWorkbook,projectedTaskDates} from './campaign-schedule-v2.ts';
 import {cyclePayload,readOwnerSchedule,readCampaignCycles,ownerSnapshotGuard,preparePortfolioWrites,type ScheduleSnapshot,type ScheduleGate} from './campaign-schedule-store-v2.ts';
 import {storeCampaignDocument} from './campaign-documents-v2.ts';
-import {workflowDigest,type WorkflowInput} from './campaign-workflow.ts';
+import {workflowDigest,launchReadinessWarnings,type WorkflowInput} from './campaign-workflow.ts';
+import {slackWorkbookReceiptMatches} from './campaign-slack-deliveries.ts';
 import {isSimulation} from './campaign-admin.ts';
 import {isResearchRole,researchClientScope,researchScopeIncludes} from './campaign-research.ts';
 import {verifiedScheduleWorkbooks,indexReady} from './campaign-evidence.ts';
@@ -362,7 +363,10 @@ export async function mutateWeeklySchedule(db:D1Database,env:ScheduleEnv,actor:S
     if(idx!==0||!['DRAFT','PLANNING','PROSPECTING'].includes(root.status)||payload.actualLaunchDate)throw Error('Campaign already started');
     const next=anchorWeeklyLaunch(c,today);await completeTask('LAUNCH-01',[],today);projectDates(next);
     writes.push(db.prepare("UPDATE campaign_records SET status='LIVE',payload_json=json_set(payload_json,'$.scheduleV2',json(?),'$.actualLaunchDate',?),record_version=record_version+1,updated_by_user_id=?,updated_at_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE record_id=? AND record_version=? AND "+gate.sql).bind(JSON.stringify(next),today,actor.user_id,root.record_id,root.record_version,...gate.params));
-    audit={actualLaunchDate:today,previousStartDate:c.startDate,reviewDates:next.reviews.map(r=>[r.id,r.forecastDue])};
+    const readinessWarnings=launchReadinessWarnings(tasks.map(t=>({id:t.record_id,code:String(JSON.parse(t.payload_json).taskCode||''),status:t.status,version:t.record_version,receipt:JSON.parse(t.payload_json).workflowReceipt})));
+    const initial=c.deliveries.find(d=>d.week===1),accepted=initial?.submissions.filter(r=>r.verification?.status!=='REJECTED')??[];
+    if(!accepted.length||accepted.some(r=>r.verification?.status!=='VERIFIED'))readinessWarnings.push('Current initial workbook verification outstanding');
+    audit={actualLaunchDate:today,previousStartDate:c.startDate,reviewDates:next.reviews.map(r=>[r.id,r.forecastDue]),readinessWarnings};
    }else if(b.action==='EXTEND'){
     if(idx!==cycles.length-1||!['LIVE','IN_REVIEW'].includes(root.status)||!validDate(payload.actualLaunchDate)||!b.durationWeeks||cycles.length>=200)throw Error('Extend an active campaign and its latest cycle');
     const horizon=dateShift(c.startDate,c.durationWeeks*7),start=horizon>today?horizon:today;
@@ -396,18 +400,38 @@ export async function mutateWeeklySchedule(db:D1Database,env:ScheduleEnv,actor:S
     if(!previous)throw Error('Select a mapped workbook');
     const linked="EXISTS(SELECT 1 FROM campaign_records WHERE record_id=? AND campaign_id=? AND client_id=? AND record_type='METRIC' AND status='LINKED' AND json_extract(payload_json,'$.sourceId')=?)";
     const params=[previous.mappingRecordId,root.campaign_id,root.client_id,previous.workbookId];if(!await db.prepare('SELECT 1 ok WHERE '+linked).bind(...params).first())throw Error('Canonical mapping no longer active');guards.push({sql:linked,params});
-    const verification={status:b.verification!,actorId:actor.user_id,assignedReviewerId:c.atlId,atUtc:at,reason:b.reason.trim()};
+    // An approval must still match the exact current canonical Cleaner source.
+    // Rejection remains available even if the source has disappeared.
+    let verifiedMappings=new Map<string,{version:number;valid:boolean}>();
+    if(b.verification==='VERIFIED'){
+     const sources=await verifiedScheduleWorkbooks(env,root.client_id);
+     const ids=d!.submissions.filter(r=>r.mappingRecordId===previous.mappingRecordId||r.verification?.status!=='REJECTED').map(r=>r.mappingRecordId);
+     const mappings=await db.prepare("SELECT record_id,record_version,payload_json FROM campaign_records WHERE campaign_id=? AND client_id=? AND record_type='METRIC' AND status='LINKED' AND record_id IN (SELECT value FROM json_each(?))").bind(root.campaign_id,root.client_id,JSON.stringify(ids)).all<{record_id:string;record_version:number;payload_json:string}>();
+     if(!mappings.success)throw Error('Current workbook evidence unavailable');
+     verifiedMappings=new Map(mappings.results.map(m=>{
+      const receipt=d!.submissions.find(r=>r.mappingRecordId===m.record_id)!;
+      return [m.record_id,{version:m.record_version,valid:slackWorkbookReceiptMatches(receipt,d!,c,JSON.parse(m.payload_json),sources.get(receipt.workbookId))}];
+     }));
+     if(!verifiedMappings.get(previous.mappingRecordId)?.valid)throw Error('Workbook source or mapping changed; submit current evidence before approval');
+     for(const [id,m] of verifiedMappings)guards.push({sql:"EXISTS(SELECT 1 FROM campaign_records WHERE record_id=? AND record_version=? AND record_type='METRIC' AND status='LINKED')",params:[id,m.version]});
+    }
+    // Accountability follows the current verified ATL; actual contributor is
+    // recorded independently. Do not invent an assignee if mapping is ambiguous.
+    const team=await assignmentSnapshot(db,root.client_id);guards.push(team.guard);
+    const verification={status:b.verification!,actorId:actor.user_id,assignedReviewerId:assigned(team.rows,'ATL'),atUtc:at,reason:b.reason.trim()};
     const next=verifyWeeklyWorkbook(c,d!.id,previous.mappingRecordId,verification),updated=next.deliveries.find(x=>x.id===d!.id)!;cycleWrite(row.record_id,row.record_version,next);
-    if(c.cycleNumber===1&&d!.week===1&&updated.submissions.every(r=>r.verification?.status==='VERIFIED'))await completeTask('LIST-02',updated.submissions.map(r=>({id:r.mappingRecordId,version:0})));
+    const accepted=updated.submissions.filter(r=>r.verification?.status!=='REJECTED');
+    if(c.cycleNumber===1&&d!.week===1&&b.verification==='VERIFIED'&&accepted.length&&accepted.every(r=>r.verification?.status==='VERIFIED'&&verifiedMappings.get(r.mappingRecordId)?.valid))await completeTask('LIST-02',accepted.map(r=>({id:r.mappingRecordId,version:verifiedMappings.get(r.mappingRecordId)!.version})));
     audit={deliveryId:d!.id,mappingRecordId:previous.mappingRecordId,previousVerification:previous.verification??null,verification};
    }else if(b.action==='REVIEW'){
     if(b.reason.trim().length<3)throw Error('Record an actual performance assessment');
     const next=structuredClone(c),r=next.reviews.find(r=>r.id===b!.reviewId);
     if(!r||r.status!=='PENDING'||!validDate(payload.actualLaunchDate)||today<r.forecastDue)throw Error('Review is not due or unavailable');
     r.status='COMPLETED';r.actualCompletedAtUtc=at;r.reason=b.reason.trim();r.briefVersion=strategyVersion;
+    if(b.decision!==undefined)r.decision=b.decision;
     cycleWrite(row.record_id,row.record_version,next);
     if(c.cycleNumber===1)await completeTask(r.id.endsWith('REVIEW-01')?'REVIEW-01':'REVIEW-02',[],payload.actualLaunchDate);
-    audit={reviewId:r.id,assessment:r.reason,briefVersion:strategyVersion};
+    audit={reviewId:r.id,assessment:r.reason,briefVersion:strategyVersion,...(r.decision?{decision:r.decision}:{})};
    }else if(b.action==='STATUS'){
     const next=structuredClone(c),d=next.deliveries.find(d=>d.id===b!.deliveryId);
     if(!d||['COMPLETED','CANCELLED'].includes(d.status)||d.status===b.status)throw Error('Delivery unavailable or already recorded');
