@@ -291,3 +291,43 @@ test('fixed weekly review persists a supplied structured decision without coupli
   assert.equal(JSON.parse(event.payload_json).decision,'REFINE');
  }finally{f.sql.close()}
 });
+
+import {handleCampaignSlackBridge} from './campaign-api.ts';
+test('canonical Slack snapshot follows weekly COE and ATL evidence, current assignment and closure',async()=>{
+ const f=fixture();try{
+  f.sql.exec("ALTER TABLE user_registry ADD COLUMN slack_member_id TEXT; CREATE TABLE org_people(member_id TEXT PRIMARY KEY,role TEXT,active INTEGER); CREATE TABLE lynx_otp_identities(slack_member_id TEXT PRIMARY KEY,active INTEGER);");
+  const people=[[101,'U0000000101','COE'],[102,'U0000000102','COE'],[201,'U0000000201','ATL'],[301,'U0000000301','PM']];
+  for(const [id,slack,role] of people){
+   f.sql.prepare("UPDATE user_registry SET slack_member_id=? WHERE user_id=?").run(slack,id);
+   f.sql.prepare("INSERT INTO org_people VALUES(?,?,1)").run(slack,role);
+   f.sql.prepare("INSERT INTO lynx_otp_identities VALUES(?,1)").run(slack);
+  }
+  const id=await f.create(2001,{fixed:true}),secret='x'.repeat(48);
+  const bridge={...f.env,LYNX_CAMPAIGNS_ENABLED:'true',LYNX_CAMPAIGN_SLACK_ENABLED:'true',LYNX_CAMPAIGN_SLACK_BRIDGE_TOKEN:secret,LYNX_CAMPAIGN_SLACK_ALLOWED_USERS:people.map(p=>p[1]).join(',')+',U0000000202',injcoedb:{...f.db,batch:async statements=>Promise.all(statements.map(s=>s.all()))}};
+  const snap=async()=>{
+   const response=await handleCampaignSlackBridge(new Request('https://lynx.test/api/internal/chuck-campaigns/v1/snapshot',{method:'POST',headers:{'content-type':'application/json','x-chuck-campaign-bridge':secret},body:JSON.stringify({campaignId:id})}),bridge);
+   const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;
+  };
+  const first=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+  const initial=await snap();
+  const reviewRows=s=>s.tasks.filter(t=>t.taskId.endsWith(':VERIFY'));
+  const researchRows=s=>s.tasks.filter(t=>t.taskId.includes(':CYCLE:')&&!t.taskId.endsWith(':VERIFY'));
+  assert.equal(researchRows(initial).length,3);assert.equal(reviewRows(initial).length,3);
+  assert.ok(reviewRows(initial).every(t=>t.assigneeId===201&&!t.notify));
+  assert.ok(!initial.tasks.some(t=>t.taskId===id+':TASK:LIST-02'));
+  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:first.id,workbookId:1045,complete:true})).status,200);
+  const submitted=await snap();
+  assert.equal(researchRows(submitted)[0].validatedComplete,true);
+  assert.equal(researchRows(submitted)[0].statusLabel,'Submitted - review pending');
+  assert.equal(reviewRows(submitted)[0].notify,true);assert.equal(reviewRows(submitted)[0].validatedComplete,false);
+  const receipt=(await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[0];
+  assert.equal((await f.change(id,PM,{action:'VERIFY',deliveryId:first.id,mappingRecordId:receipt.mappingRecordId,verification:'VERIFIED'})).status,200);
+  assert.equal(reviewRows(await snap())[0].validatedComplete,true);
+  f.sql.exec("INSERT INTO user_registry(user_id,primary_role_code,operational_active,display_name,slack_member_id) VALUES(202,'ATL',1,'Replacement ATL','U0000000202'); INSERT INTO org_people VALUES('U0000000202','ATL',1); INSERT INTO lynx_otp_identities VALUES('U0000000202',1); UPDATE v_client_team_assignment_rows SET user_id=202 WHERE client_id=2001 AND responsibility='ATL';");
+  assert.ok(reviewRows(await snap()).every(t=>t.assigneeId===202));
+  f.sql.exec("UPDATE org_people SET active=0 WHERE member_id='U0000000202'");
+  assert.equal(reviewRows(await snap()).length,0);
+  assert.equal((await f.change(id,PM,{action:'END'})).status,200);
+  const closed=await snap();assert.equal(closed.eligible,false);assert.deepEqual(closed.tasks,[]);
+ }finally{f.sql.close()}
+});
