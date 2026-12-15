@@ -38,7 +38,7 @@ test('bridge fails closed before accessing business data',async()=>{
  assert.equal((await handleCampaignSlackBridge(req('snapshot',{}),full)).status,400);
 });
 
-import {slackDeliveryRows,slackWorkbookReceiptMatches} from './campaign-slack-deliveries.ts';
+import {slackDeliveryRows,slackDeliveryReviewRows,slackWorkbookReceiptMatches} from './campaign-slack-deliveries.ts';
 import {createWeeklyCycle,appendWeeklyWorkbook,verifyWeeklyWorkbook} from './campaign-schedule-v2.ts';
 const cycle=createWeeklyCycle({campaignId,clientId:42,cycleNumber:1,coeId:7,atlId:8,pmId:9,createdAtUtc:'2026-12-12T00:00:00Z',startDate:'2026-12-14',durationWeeks:3,strategyVersion:1,plannedLaunchDate:'2026-12-18'});
 test('all ordinary lifecycle states are projected, closed and archived are not',()=>{
@@ -56,7 +56,7 @@ test('submitted, verified and rejected weekly evidence stay distinct',()=>{
  const id=cycle.deliveries[0].id,mappingRecordId=campaignId+':METRIC:fixture';
  const receipt={workbookId:1,mappingRecordId,sourceCreatedAtUtc:'2026-12-14T00:00:00Z',submittedAtUtc:'2026-12-14T01:00:00Z',preparedRows:20,actorId:7};
  const submitted=appendWeeklyWorkbook(cycle,id,receipt);
- let row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>true)[0];assert.equal(row.validatedComplete,true);assert.equal(row.statusLabel,'Submitted - review pending');
+ let row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>true)[0];assert.equal(row.validatedComplete,false);assert.equal(row.status,'AWAITING_APPROVAL');assert.equal(row.statusLabel,'Submitted - review pending');
  const verified=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Verified'});
  row=slackDeliveryRows(verified,6,'2026-12-14',true,()=>true)[0];assert.equal(row.statusLabel,'Verified');
  const rejected=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'REJECTED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Rejected'});
@@ -105,4 +105,28 @@ test('scheduled receipt requires exact active mapping, delivery, source timestam
  const verified=verifyWeeklyWorkbook(submitted,delivery.id,receipt.mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Verified'});
  const mixed=appendWeeklyWorkbook(verified,delivery.id,{...receipt,workbookId:2,mappingRecordId:campaignId+':METRIC:fixture2'});
  assert.equal(slackDeliveryRows(mixed,6,'2026-12-14',true,()=>true)[0].statusLabel,'Submitted - review pending');
+});
+
+test('every fixed weekly delivery has one independent ATL verification task, no duplicate IDs',()=>{
+ const before=slackDeliveryReviewRows(cycle,4,'2026-12-14',true,()=>true);
+ assert.equal(before.length,3);assert.equal(new Set(before.map(r=>r.taskId)).size,3);
+ assert.ok(before.every(r=>r.taskCode==='LIST-02'&&r.mode==='LYNX_ONLY'&&!r.validatedComplete&&!r.notify));
+ const id=cycle.deliveries[1].id,mappingRecordId=campaignId+':METRIC:review-test';
+ const receipt={workbookId:9,mappingRecordId,sourceCreatedAtUtc:'2026-12-21T00:00:00Z',submittedAtUtc:'2026-12-21T01:00:00Z',preparedRows:20,actorId:7};
+ const submitted=appendWeeklyWorkbook(cycle,id,receipt);
+ const reviewing=slackDeliveryReviewRows(submitted,5,'2026-12-21',true,()=>true);
+ assert.equal(reviewing[1].taskId,id+':VERIFY');assert.equal(reviewing[1].status,'AWAITING_APPROVAL');assert.equal(reviewing[1].notify,true);
+ assert.equal(reviewing[0].notify,false);assert.equal(reviewing[2].notify,false);
+ const verified=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-21T02:00:00Z',reason:'Verified'});
+ assert.equal(slackDeliveryReviewRows(verified,6,'2026-12-21',true,()=>true)[1].validatedComplete,true);
+ assert.equal(slackDeliveryRows(verified,6,'2026-12-21',true,()=>true)[1].validatedComplete,true);
+ const rejected=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'REJECTED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-21T02:00:00Z',reason:'Rejected'});
+ assert.equal(slackDeliveryRows(rejected,6,'2026-12-21',true,()=>true)[1].notify,true);
+ assert.equal(slackDeliveryRows(rejected,6,'2026-12-21',true,()=>true)[1].statusLabel,'Rejected - correction required');
+ assert.equal(slackDeliveryReviewRows(rejected,6,'2026-12-21',true,()=>true)[1].statusLabel,'Waiting for corrected workbook');
+ const replacement=appendWeeklyWorkbook(rejected,id,{...receipt,workbookId:10,mappingRecordId:campaignId+':METRIC:replacement'});
+ const corrected=verifyWeeklyWorkbook(replacement,id,campaignId+':METRIC:replacement',{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-21T03:00:00Z',reason:'Corrected'});
+ assert.equal(slackDeliveryRows(corrected,8,'2026-12-21',true,()=>true)[1].validatedComplete,true);
+ assert.equal(slackDeliveryReviewRows(corrected,8,'2026-12-21',true,()=>false)[1].validatedComplete,false);
+ assert.equal(corrected.deliveries[1].submissions[0].verification.status,'REJECTED','retain rejected history');
 });
