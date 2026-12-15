@@ -70,7 +70,7 @@ function deliverableGaps(code:string,s:WorkflowInput):string[]{
 /** A valid receipt attests past work. Later strategy/evidence changes do not
  * erase that work. Explicit reopen/administrative correction invalidates the
  * current task status/version while the original audit event remains intact. */
-export function validatedCompletion(code:string,s:WorkflowInput):boolean{
+export function validatedCompletion(code:string,s:Pick<WorkflowInput,'tasks'|'actualLaunchDate'>):boolean{
  const rows=s.tasks.filter(t=>t.code===code),t=rows[0];
  if(rows.length!==1||t.status!=='COMPLETED'||!t.receipt||typeof t.receipt!=='object')return false;
  const r=t.receipt as Record<string,unknown>;
@@ -89,4 +89,10 @@ export function completionGate(code:string,s:WorkflowInput,input?:CompletionInpu
 }
 export function workflowOverview(s:WorkflowInput){
  return Object.fromEntries(s.tasks.map(t=>[t.id,{...completionGate(t.code,s),...(validatedCompletion(t.code,s)?{missing:[]}:{}),validated:validatedCompletion(t.code,s),historicalGap:t.status==='COMPLETED'&&!validatedCompletion(t.code,s)}]));
+}
+
+/** Readiness is advisory, never a transitive prerequisite. Preserve the
+ * owner-approved independent Start/Extend/Stop lifecycle. */
+export function launchReadinessWarnings(tasks:WorkflowTask[]):string[]{
+ return CAMPAIGN_TASKS.filter(t=>!['LAUNCH-01','REVIEW-01','REVIEW-02'].includes(t.code)&&!validatedCompletion(t.code,{tasks,actualLaunchDate:null})).map(t=>t.title);
 }
