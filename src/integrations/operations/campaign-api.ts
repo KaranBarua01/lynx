@@ -11,7 +11,7 @@ import {campaignIntelligenceGaps} from './campaign-intelligence-import.ts';
 import {handleCampaignEvidence,verifiedWorkflowWorkbooks,verifiedScheduleWorkbooks} from './campaign-evidence.ts';
 import {activityEditorGuard,activityTotals,parseActivityInput,readActivity} from './campaign-activity.ts';
 import {CONTENT_CHECKPOINTS,ownsResponsibility,isCampaignCollaborator,collaboratorClientPredicate,campaignCollaboratorGuard,sharedCampaignTaskGuard,contentRights,resolveBriefScope,respectsBriefScope,checkpointCodes,type ContentCheckpoint} from './campaign-collaboration.ts';
-import {completionGate,validatedCompletion,workflowOverview,workflowDigest,signWorkflow,type WorkflowInput,type CompletionInput,type ReviewDecision} from './campaign-workflow.ts';
+import {completionGate,validatedCompletion,workflowOverview,workflowDigest,signWorkflow,launchReadinessWarnings,type WorkflowInput,type CompletionInput,type ReviewDecision} from './campaign-workflow.ts';
 import {handleCampaignAdmin,isSimulation} from './campaign-admin.ts';
 import {isResearchRole,canUseResearchRegister,researchClientScope,researchScopeIncludes,parseResearchQuery,researchRegisterQuery,RESEARCH_PAGE_SIZE} from './campaign-research.ts';
 import type {OperationsPilotEnv} from './private-gateway.ts';
@@ -288,12 +288,19 @@ export async function asJson(db:D1Database,root:BaseRow,env:CampaignEnv,actor:Ac
  const selected=rows.slice(0,500);
  const taskRights=await taskAuthorities(db,actor,root,selected);
  const taskPermissions=Object.fromEntries(selected.filter(r=>r.record_type==='TASK').map(r=>[r.record_id,taskRights.has(String(json(r.payload_json).taskCode||''))]));
- let workflow:ReturnType<typeof workflowOverview>|null=null,workflowError:FailureReference|undefined;
- try{workflow=workflowOverview((await loadWorkflow(db,root,env)).state)}catch(error){workflowError=campaignFailure('workflow-read',error)}
+ let workflow:ReturnType<typeof workflowOverview>|null=null,workflowError:FailureReference|undefined,readinessWarnings:string[]|null=null;
+ try{
+  const state=(await loadWorkflow(db,root,env)).state;
+  workflow=workflowOverview(state);readinessWarnings=launchReadinessWarnings(state.tasks);
+  if(hasFixedWeekly(root)){
+   const cycle=json(root.payload_json).scheduleV2 as Cycle,initial=cycle.deliveries.find(d=>d.week===1),accepted=initial?.submissions.filter(r=>r.verification?.status!=='REJECTED')??[];
+   if(!accepted.length||accepted.some(r=>r.verification?.status!=='VERIFIED'))readinessWarnings.push('Current initial workbook verification outstanding');
+  }
+ }catch(error){workflowError=campaignFailure('workflow-read',error);readinessWarnings=null}
  const byType=(kind:string)=>selected.filter(r=>r.record_type===kind).sort((a,b)=>a.created_at_utc.localeCompare(b.created_at_utc)||a.record_id.localeCompare(b.record_id)).map(display);
  return {campaign:display(root),viewerUserId:actor.user_id,initialBrief,tasks:selected.filter(r=>r.record_type==='TASK')
   .sort((a,b)=>(a.due_date||'').localeCompare(b.due_date||'')||a.record_id.localeCompare(b.record_id)).map(display),
-  notes:byType('NOTE'),events:byType('EVENT'),metrics:byType('METRIC'),documents:byType('DOCUMENT'),workflow,...(workflowError?{workflowError}:{}),taskPermissions,scan_truncated:rows.length>500};
+  notes:byType('NOTE'),events:byType('EVENT'),metrics:byType('METRIC'),documents:byType('DOCUMENT'),workflow,readinessWarnings,...(workflowError?{workflowError}:{}),taskPermissions,scan_truncated:rows.length>500};
 }
 export async function createCampaign(db:D1Database,actor:Actor,req:Request,env:CampaignEnv):Promise<Response>{
  const body=await readBody(req,40000);
@@ -474,7 +481,7 @@ export async function updateTask(db:D1Database,actor:Actor,root:BaseRow,taskId:s
   const reviewSchedule=code==='LAUNCH-01'?rows.filter(r=>r.record_type==='TASK'&&r.status!=='COMPLETED'&&['REVIEW-01','REVIEW-02'].includes(String(json(r.payload_json).taskCode))).map(r=>({id:r.record_id,version:r.record_version,previous:r.due_date,next:v2?.reviews.find(x=>x.id.endsWith(':REVIEW:'+String(json(r.payload_json).taskCode)))?.forecastDue??dateShift(submitted.actualLaunchDate!,json(r.payload_json).taskCode==='REVIEW-01'?14:21)})).filter(r=>r.previous!==r.next):[];
   const receipt={policyVersion:1,fingerprint:await workflowDigest(code,completeState),completedVersion:row.record_version+1,actorUserId:actor.user_id,confirmedAt:new Date().toISOString(),confirmation:submitted.reason,briefVersion:state.briefVersion,...(automatic?{completionSource:'CONTENT_SUBMISSION',submittedAtUtc:automatic.submittedAtUtc}:{}),...(submitted.actualLaunchDate?{actualLaunchDate:submitted.actualLaunchDate}:{}),...(submitted.decision?{decision:submitted.decision}:{})};
   const eventId=actor.slackReceipt?root.campaign_id+':EVENT:SLACK:'+actor.slackReceipt.id:root.campaign_id+':EVENT:'+crypto.randomUUID();
-  const event=JSON.stringify({action:'TASK_DELIVERABLE_CONFIRMED',taskId,previousStatus:old,nextStatus:newStatus,reason:reason.trim(),actorUserId:actor.user_id,receipt,...(actor.slackReceipt?{slackRequestFingerprint:actor.slackReceipt.fingerprint}:{}),...(reviewSchedule.length?{reviewSchedule}: {})});
+  const event=JSON.stringify({action:'TASK_DELIVERABLE_CONFIRMED',taskId,previousStatus:old,nextStatus:newStatus,reason:reason.trim(),actorUserId:actor.user_id,receipt,...(code==='LAUNCH-01'?{readinessWarnings:launchReadinessWarnings(state.tasks)}:{}),...(actor.slackReceipt?{slackRequestFingerprint:actor.slackReceipt.fingerprint}:{}),...(reviewSchedule.length?{reviewSchedule}: {})});
   const expectedRows=JSON.stringify(rows.map(r=>[r.record_id,r.record_version]));
   // The event is inserted only when the entire relevant D1 snapshot remains
   // unchanged, including current assignment and root/content revision.
