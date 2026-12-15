@@ -173,6 +173,8 @@ test('standard weekly model: independent start, early and extra sheets, separate
   assert.equal(f.root(id).status,'LIVE');
   assert.equal(f.root(id+':TASK:LAUNCH-01').status,'COMPLETED');
   assert.equal(f.root(id+':TASK:LIST-01').status,'PENDING');
+  const startAudit=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_START'").get(id);
+  assert.ok(JSON.parse(startAudit.payload_json).readinessWarnings.includes('Current initial workbook verification outstanding'));
   const active=(await f.detail(id)).cycles[0].cycle;
   assert.equal(active.actualLaunchDate,today);
   assert.deepEqual(active.reviews.map(r=>r.forecastDue),[dateShift(today,14),dateShift(today,21)]);
@@ -248,5 +250,44 @@ test('legacy draft adoption is additive, guarded, replayable and leaves existing
   assert.deepEqual(f.root(taskId),before);
   assert.equal((await (await submit(PM)).json()).already,true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM campaign_records WHERE campaign_id=? AND record_type='EVENT'").get(id).n,1);
+ }finally{f.sql.close()}
+});
+
+test('weekly approval requires current Cleaner source; reject and replace without erasing historical COE credit',async()=>{
+ const f=fixture();try{
+  const id=await f.create(2001,{fixed:true}),first=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:first.id,workbookId:1045,complete:true})).status,200);
+  const original=(await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[0];
+  const fetch=f.env.OPERATIONS_API.fetch;
+  f.env.OPERATIONS_API.fetch=async(...args)=>{const body=await (await fetch(...args)).json();body.sheets=body.sheets.map(s=>s.canonical_workbook_id===1045?{...s,total_leads:s.total_leads+1}:s);return Response.json(body)};
+  const verify={action:'VERIFY',deliveryId:first.id,mappingRecordId:original.mappingRecordId,verification:'VERIFIED'};
+  assert.equal((await f.change(id,PM,verify)).status,409);
+  assert.equal((await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[0].verification,undefined);
+  assert.equal((await f.change(id,PM,{...verify,verification:'REJECTED',reason:'Source no longer matches'})).status,200);
+  assert.equal(f.root(id+':TASK:LIST-01').status,'COMPLETED','preserve earned submission credit');
+  assert.equal(f.root(id+':TASK:LIST-02').status,'PENDING');
+  f.env.OPERATIONS_API.fetch=fetch;
+  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:first.id,workbookId:1046,complete:true})).status,200);
+  const replacement=(await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[1];
+  assert.equal((await f.change(id,PM,{...verify,mappingRecordId:replacement.mappingRecordId})).status,200);
+  const final=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+  assert.equal(final.submissions[0].verification.status,'REJECTED');
+  assert.equal(final.submissions[1].verification.status,'VERIFIED');
+  assert.equal(f.root(id+':TASK:LIST-02').status,'COMPLETED');
+ }finally{f.sql.close()}
+});
+test('fixed weekly review persists a supplied structured decision without coupling lifecycle',async()=>{
+ const f=fixture();try{
+  const id=await f.create(2001,{fixed:true});
+  const payload=JSON.parse(f.root(id).payload_json);
+  payload.actualLaunchDate=dateShift(today,-21);payload.scheduleV2.actualLaunchDate=payload.actualLaunchDate;
+  const review=payload.scheduleV2.reviews.find(r=>r.id.endsWith('REVIEW-02'));review.forecastDue=today;
+  f.sql.prepare("UPDATE campaign_records SET status='LIVE',payload_json=?,record_version=record_version+1 WHERE record_id=?").run(JSON.stringify(payload),id);
+  assert.equal((await f.change(id,PM,{action:'REVIEW',reviewId:review.id,decision:'REFINE',reason:'Refine targeting based on recorded assessment'})).status,200);
+  const result=(await f.detail(id)).cycles[0].cycle.reviews.find(r=>r.id===review.id);
+  assert.equal(result.decision,'REFINE');assert.equal(result.status,'COMPLETED');
+  assert.equal(f.root(id).status,'LIVE');
+  const event=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_REVIEW'").get(id);
+  assert.equal(JSON.parse(event.payload_json).decision,'REFINE');
  }finally{f.sql.close()}
 });
