@@ -12,7 +12,7 @@ export function slackWorkbookReceiptMatches(receipt:WorkbookReceipt,delivery:Del
 /** Rejected receipts remain immutable history. Only currently accepted
  * sources can satisfy the handoff; replacement workbooks may be verified
  * without requiring a previously rejected receipt to become approved. */
-function deliveryEvidence(cycle:Cycle,d:Delivery,receiptValid:(r:WorkbookReceipt,d:Delivery)=>boolean,evidenceAvailable:boolean){
+function deliveryEvidence(d:Delivery,receiptValid:(r:WorkbookReceipt,d:Delivery)=>boolean,evidenceAvailable:boolean){
  const receipts=d.submissions.filter(r=>r.verification?.status!=='REJECTED');
  const valid=receipts.filter(r=>evidenceAvailable&&receiptValid(r,d));
  const evidenceChanged=receipts.length!==valid.length;
@@ -25,12 +25,11 @@ export function slackDeliveryRows(cycle:Cycle,recordVersion:number,today:string,
  return cycle.deliveries.flatMap(d=>{
   const start=d.forecastStart?.date??d.releaseDate,due=d.forecastDue?.date;
   if(d.status==='CANCELLED'||!validDate(start)||!validDate(due)||start>due)return [];
-  const e=deliveryEvidence(cycle,d,receiptValid,evidenceAvailable);
-  // Legacy capacity schedules have submission-only completion. Fixed weekly
-  // schedules explicitly require ATL verification before the verified badge.
-  const weekly=cycle.policy==='FIXED_WEEKLY';
-  const complete=weekly?e.verified:e.submitted;
-  const status=complete?'COMPLETED':e.submitted?'AWAITING_APPROVAL':d.status==='COMPLETED'?'BLOCKED':d.status;
+  const e=deliveryEvidence(d,receiptValid,evidenceAvailable);
+  // Owner-approved policy: submission earns COE completion credit; ATL
+  // verification is independent. The status label exposes pending review.
+  const complete=e.submitted;
+  const status=complete?'COMPLETED':d.status==='COMPLETED'?'BLOCKED':d.status;
   const ready=cycle.state==='ACTIVE'&&targetingReady&&start<=today&&(!e.submitted&&(status!=='BLOCKED'||e.rejected));
   const statusLabel=e.verified?'Verified':e.submitted?'Submitted - review pending':d.status==='COMPLETED'?
    (!evidenceAvailable&&e.hasReceipts?'Evidence unavailable - use LYNX':e.evidenceChanged?'Evidence changed - use LYNX':'Rejected - correction required'):
@@ -45,7 +44,7 @@ export function slackDeliveryReviewRows(cycle:Cycle,recordVersion:number,today:s
  return cycle.deliveries.flatMap(d=>{
   const start=d.forecastStart?.date??d.releaseDate,due=d.forecastDue?.date;
   if(d.status==='CANCELLED'||!validDate(start)||!validDate(due)||start>due)return [];
-  const e=deliveryEvidence(cycle,d,receiptValid,evidenceAvailable);
+  const e=deliveryEvidence(d,receiptValid,evidenceAvailable);
   const status=e.verified?'COMPLETED':e.submitted?'AWAITING_APPROVAL':e.rejected||e.evidenceChanged?'BLOCKED':'PENDING';
   const statusLabel=e.verified?'Verified':e.submitted?'Ready for ATL verification':e.rejected?'Waiting for corrected workbook':e.evidenceChanged||!evidenceAvailable&&e.hasReceipts?'Evidence unavailable - use LYNX':cycle.state==='PAUSED'?'Paused':!targetingReady?'Waiting for targeting':start>today?'Scheduled':'Waiting for workbook submission';
   return [{taskId:d.id+':VERIFY',taskCode:'LIST-02',taskVersion:recordVersion,mode:'LYNX_ONLY' as const,title:'Verify prospect workbook - week '+d.week+' (cycle '+cycle.cycleNumber+')',startDate:start,dueDate:due,status,validatedComplete:e.verified,statusLabel,notify:cycle.state==='ACTIVE'&&e.submitted&&!e.verified}];
