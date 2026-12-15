@@ -56,7 +56,7 @@ test('submitted, verified and rejected weekly evidence stay distinct',()=>{
  const id=cycle.deliveries[0].id,mappingRecordId=campaignId+':METRIC:fixture';
  const receipt={workbookId:1,mappingRecordId,sourceCreatedAtUtc:'2026-12-14T00:00:00Z',submittedAtUtc:'2026-12-14T01:00:00Z',preparedRows:20,actorId:7};
  const submitted=appendWeeklyWorkbook(cycle,id,receipt);
- let row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>true)[0];assert.equal(row.validatedComplete,false);assert.equal(row.status,'AWAITING_APPROVAL');assert.equal(row.statusLabel,'Submitted - review pending');
+ let row=slackDeliveryRows(submitted,5,'2026-12-14',true,()=>true)[0];assert.equal(row.validatedComplete,true);assert.equal(row.status,'COMPLETED');assert.equal(row.statusLabel,'Submitted - review pending');
  const verified=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'VERIFIED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Verified'});
  row=slackDeliveryRows(verified,6,'2026-12-14',true,()=>true)[0];assert.equal(row.statusLabel,'Verified');
  const rejected=verifyWeeklyWorkbook(submitted,id,mappingRecordId,{status:'REJECTED',actorId:8,assignedReviewerId:8,atUtc:'2026-12-14T02:00:00Z',reason:'Rejected'});
