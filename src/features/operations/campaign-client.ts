@@ -20,7 +20,7 @@ export type CampaignRecord={
 export type CampaignDetail={
  campaign:CampaignRecord;viewerUserId?:number;tasks:CampaignRecord[];notes:CampaignRecord[];events:CampaignRecord[];canAdmin?:boolean;
  metrics:CampaignRecord[];documents:CampaignRecord[];scan_truncated:boolean;initialBrief?:Brief;schedule?:ScheduleDetail;weeklyAdoptionAllowed?:boolean;
- taskPermissions?:Record<string,boolean>;
+ taskPermissions?:Record<string,boolean>;readinessWarnings?:string[]|null;
  workflow?:Record<string,CompletionGate&{validated:boolean;historicalGap:boolean}>|null;workflowError?:{reference:string;category:string};
 };
 async function campaignCall<T>(route:string,init?:RequestInit):Promise<T>{
