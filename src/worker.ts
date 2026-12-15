@@ -9,7 +9,8 @@ import {handleSagiGateway} from './integrations/sagi/gateway.ts'
 import { handleAdminGateway, type AdminGatewayEnv } from './integrations/admin-control/gateway.ts'
 import {handleLynxOtp, type OtpEnv} from './integrations/lynx-otp/gateway.ts'
 import { handleOperationsRequest, isOperationsPath, type OperationsPilotEnv } from './integrations/operations/private-gateway.ts'
-import {handleCampaignRequest} from './integrations/operations/campaign-api.ts'
+import {handleCampaignRequest,handleCampaignSlackBridge} from './integrations/operations/campaign-api.ts'
+import {SLACK_CAMPAIGN_PATH,type SlackCampaignEnv} from './integrations/operations/campaign-slack-contract.ts'
 import {handlePrototype} from './integrations/operations/prototype.ts'
 import {handleCallAllocation} from './integrations/operations/call-allocation-api.ts'
 import { handleSdrCqiRequest, type CqiSdrBridgeEnv } from './integrations/cqi/server-bridge.ts'
@@ -29,7 +30,7 @@ import {handleQboExport} from './integrations/exports/qbo-export.ts'
 import type {QboExportEnv} from './integrations/exports/qbo-export-access.ts'
 import {QBO_EXPORT_PATH} from './features/exports/qbo-export-policy.ts'
 
-interface Env extends QboExportEnv, CqiSdrBridgeEnv, MarketIntelligenceEnv, SharedEnv, AssessmentEnv, ConnectedRefreshEnv, OperationsPilotEnv, InsightsEnv, AdminGatewayEnv, OtpEnv {
+interface Env extends SlackCampaignEnv, QboExportEnv, CqiSdrBridgeEnv, MarketIntelligenceEnv, SharedEnv, AssessmentEnv, ConnectedRefreshEnv, OperationsPilotEnv, InsightsEnv, AdminGatewayEnv, OtpEnv {
   CHUCK_PUBLIC_QBO_RATE_LIMITER?:{limit(input:{key:string}):Promise<{success:boolean}>}
   ASSETS: Fetcher
   DOMAIN_ENGINE: Fetcher
@@ -47,7 +48,7 @@ const DOMAIN_ENGINE_ROUTES = new Set([
   '/api/health',
 ])
 
-async function dispatch(request: Request, env: Env): Promise<Response> {
+async function dispatch(request: Request, env: Env, ctx?:ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url)
 
     // Authenticated standalone export selector and CSV. No navigation entry.
@@ -76,9 +77,12 @@ async function dispatch(request: Request, env: Env): Promise<Response> {
     if(pathname==='/api/lynx-call-allocation')return handleCallAllocation(request,env)
     if(pathname.startsWith('/api/prototype/'))return handlePrototype(request,env)
 
+    // Separately authenticated, default-off CHUCK bridge. Never uses a browser actor.
+    if(pathname.startsWith(SLACK_CAMPAIGN_PATH))return handleCampaignSlackBridge(request,env)
+
     // Typed-record Campaign Launcher: direct injcoedb, independent of Cleaner writes.
     if(pathname==='/api/ops-campaigns'||pathname.startsWith('/api/ops-campaigns/'))
-      return handleCampaignRequest(request,env)
+      return handleCampaignRequest(request,env,ctx)
 
     // Preserve the live MI routes while enabling the existing private D1-backed Operations Hub.
     if (isOperationsPath(pathname)) return handleOperationsRequest(request, env)
@@ -128,7 +132,7 @@ async function dispatch(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
- async fetch(request:Request,env:Env):Promise<Response>{
+ async fetch(request:Request,env:Env,ctx:ExecutionContext):Promise<Response>{
   const url=new URL(request.url)
   if(isPreviewPath(url.pathname))return handleOgPreview(request,env,dispatch)
   // Prevent accidental calls from the preview into unprefixed APIs. The actual
@@ -141,6 +145,6 @@ export default {
     }catch{/* original API retains its own authorization */}
    }
   }
-  return dispatch(request,env)
+  return dispatch(request,env,ctx)
  }
 }
