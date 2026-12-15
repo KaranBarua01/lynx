@@ -173,6 +173,8 @@ test('standard weekly model: independent start, early and extra sheets, separate
   assert.equal(f.root(id).status,'LIVE');
   assert.equal(f.root(id+':TASK:LAUNCH-01').status,'COMPLETED');
   assert.equal(f.root(id+':TASK:LIST-01').status,'PENDING');
+  const startAudit=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_START'").get(id);
+  assert.ok(JSON.parse(startAudit.payload_json).readinessWarnings.includes('Current initial workbook verification outstanding'));
   const active=(await f.detail(id)).cycles[0].cycle;
   assert.equal(active.actualLaunchDate,today);
   assert.deepEqual(active.reviews.map(r=>r.forecastDue),[dateShift(today,14),dateShift(today,21)]);
@@ -248,5 +250,100 @@ test('legacy draft adoption is additive, guarded, replayable and leaves existing
   assert.deepEqual(f.root(taskId),before);
   assert.equal((await (await submit(PM)).json()).already,true);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM campaign_records WHERE campaign_id=? AND record_type='EVENT'").get(id).n,1);
+ }finally{f.sql.close()}
+});
+
+test('weekly approval requires current Cleaner source; reject and replace without erasing historical COE credit',async()=>{
+ const f=fixture();try{
+  const id=await f.create(2001,{fixed:true}),first=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:first.id,workbookId:1045,complete:true})).status,200);
+  const original=(await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[0];
+  const fetch=f.env.OPERATIONS_API.fetch;
+  f.env.OPERATIONS_API.fetch=async(...args)=>{const body=await (await fetch(...args)).json();body.sheets=body.sheets.map(s=>s.canonical_workbook_id===1045?{...s,total_leads:s.total_leads+1}:s);return Response.json(body)};
+  const verify={action:'VERIFY',deliveryId:first.id,mappingRecordId:original.mappingRecordId,verification:'VERIFIED'};
+  assert.equal((await f.change(id,PM,verify)).status,409);
+  assert.equal((await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[0].verification,undefined);
+  assert.equal((await f.change(id,PM,{...verify,verification:'REJECTED',reason:'Source no longer matches'})).status,200);
+  assert.equal(f.root(id+':TASK:LIST-01').status,'COMPLETED','preserve earned submission credit');
+  assert.equal(f.root(id+':TASK:LIST-02').status,'PENDING');
+  f.env.OPERATIONS_API.fetch=fetch;
+  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:first.id,workbookId:1046,complete:true})).status,200);
+  const replacement=(await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[1];
+  assert.equal((await f.change(id,PM,{...verify,mappingRecordId:replacement.mappingRecordId})).status,200);
+  const final=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+  assert.equal(final.submissions[0].verification.status,'REJECTED');
+  assert.equal(final.submissions[1].verification.status,'VERIFIED');
+  assert.equal(f.root(id+':TASK:LIST-02').status,'COMPLETED');
+ }finally{f.sql.close()}
+});
+test('fixed weekly review persists a supplied structured decision without coupling lifecycle',async()=>{
+ const f=fixture();try{
+  const id=await f.create(2001,{fixed:true});
+  const payload=JSON.parse(f.root(id).payload_json);
+  payload.actualLaunchDate=dateShift(today,-21);payload.scheduleV2.actualLaunchDate=payload.actualLaunchDate;
+  const review=payload.scheduleV2.reviews.find(r=>r.id.endsWith('REVIEW-02'));review.forecastDue=today;
+  f.sql.prepare("UPDATE campaign_records SET status='LIVE',payload_json=?,record_version=record_version+1 WHERE record_id=?").run(JSON.stringify(payload),id);
+  assert.equal((await f.change(id,PM,{action:'REVIEW',reviewId:review.id,decision:'REFINE',reason:'Refine targeting based on recorded assessment'})).status,200);
+  const result=(await f.detail(id)).cycles[0].cycle.reviews.find(r=>r.id===review.id);
+  assert.equal(result.decision,'REFINE');assert.equal(result.status,'COMPLETED');
+  assert.equal(f.root(id).status,'LIVE');
+  const event=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_REVIEW'").get(id);
+  assert.equal(JSON.parse(event.payload_json).decision,'REFINE');
+ }finally{f.sql.close()}
+});
+
+import {handleCampaignSlackBridge} from './campaign-api.ts';
+test('canonical Slack snapshot follows weekly COE and ATL evidence, current assignment and closure',async()=>{
+ const f=fixture();try{
+  f.sql.exec("ALTER TABLE user_registry ADD COLUMN slack_member_id TEXT; CREATE TABLE org_people(member_id TEXT PRIMARY KEY,role TEXT,active INTEGER); CREATE TABLE lynx_otp_identities(slack_member_id TEXT PRIMARY KEY,active INTEGER);");
+  const people=[[101,'U0000000101','COE'],[102,'U0000000102','COE'],[201,'U0000000201','ATL'],[301,'U0000000301','PM']];
+  for(const [id,slack,role] of people){
+   f.sql.prepare("UPDATE user_registry SET slack_member_id=? WHERE user_id=?").run(slack,id);
+   f.sql.prepare("INSERT INTO org_people VALUES(?,?,1)").run(slack,role);
+   f.sql.prepare("INSERT INTO lynx_otp_identities VALUES(?,1)").run(slack);
+  }
+  const id=await f.create(2001,{fixed:true}),secret='x'.repeat(48);
+  const bridge={...f.env,LYNX_CAMPAIGNS_ENABLED:'true',LYNX_CAMPAIGN_SLACK_ENABLED:'true',LYNX_CAMPAIGN_SLACK_BRIDGE_TOKEN:secret,LYNX_CAMPAIGN_SLACK_ALLOWED_USERS:people.map(p=>p[1]).join(',')+',U0000000202',injcoedb:{...f.db,batch:async statements=>Promise.all(statements.map(s=>s.all()))}};
+  const snap=async()=>{
+   const response=await handleCampaignSlackBridge(new Request('https://lynx.test/api/internal/chuck-campaigns/v1/snapshot',{method:'POST',headers:{'content-type':'application/json','x-chuck-campaign-bridge':secret},body:JSON.stringify({campaignId:id})}),bridge);
+   const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;
+  };
+  const first=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+  const initial=await snap();
+  const reviewRows=s=>s.tasks.filter(t=>t.taskId.endsWith(':VERIFY'));
+  const researchRows=s=>s.tasks.filter(t=>t.taskId.includes(':CYCLE:')&&!t.taskId.endsWith(':VERIFY'));
+  assert.equal(researchRows(initial).length,3);assert.equal(reviewRows(initial).length,3);
+  assert.ok(reviewRows(initial).every(t=>t.assigneeId===201&&!t.notify));
+  assert.ok(!initial.tasks.some(t=>t.taskId===id+':TASK:LIST-02'));
+  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:first.id,workbookId:1045,complete:true})).status,200);
+  const submitted=await snap();
+  assert.equal(researchRows(submitted)[0].validatedComplete,true);
+  assert.equal(researchRows(submitted)[0].statusLabel,'Submitted - review pending');
+  assert.equal(reviewRows(submitted)[0].notify,true);assert.equal(reviewRows(submitted)[0].validatedComplete,false);
+  const receipt=(await f.detail(id)).cycles[0].cycle.deliveries[0].submissions[0];
+  assert.equal((await f.change(id,PM,{action:'VERIFY',deliveryId:first.id,mappingRecordId:receipt.mappingRecordId,verification:'VERIFIED'})).status,200);
+  assert.equal(reviewRows(await snap())[0].validatedComplete,true);
+  f.sql.exec("INSERT INTO user_registry(user_id,primary_role_code,operational_active,display_name,slack_member_id) VALUES(202,'ATL',1,'Replacement ATL','U0000000202'); INSERT INTO org_people VALUES('U0000000202','ATL',1); INSERT INTO lynx_otp_identities VALUES('U0000000202',1); UPDATE v_client_team_assignment_rows SET user_id=202 WHERE client_id=2001 AND responsibility='ATL';");
+  assert.ok(reviewRows(await snap()).every(t=>t.assigneeId===202));
+  f.sql.exec("UPDATE org_people SET active=0 WHERE member_id='U0000000202'");
+  assert.equal(reviewRows(await snap()).length,0);
+  assert.equal((await f.change(id,PM,{action:'END'})).status,200);
+  const closed=await snap();assert.equal(closed.eligible,false);assert.deepEqual(closed.tasks,[]);
+ }finally{f.sql.close()}
+});
+
+test('launch audit includes completed strategy and content without blocking independent start',async()=>{
+ const f=fixture();try{
+ const id=await f.create(2001,{fixed:true});
+ for(const code of ['PLAN-01','PLAN-02','CONTENT-01','CONTENT-02']){
+ const receipt={policyVersion:1,fingerprint:'a'.repeat(64),completedVersion:1};
+ f.sql.prepare("INSERT INTO campaign_records(record_id,campaign_id,client_id,record_type,title,owner_user_id,status,payload_json,created_by_user_id,record_version) VALUES(?,?,2001,'TASK',?,301,'COMPLETED',?,301,1)").run(id+':TASK:'+code,id,code,JSON.stringify({taskCode:code,workflowReceipt:receipt}));
+ }
+ assert.equal((await f.change(id,PM,{action:'START'})).status,200);
+ const event=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_START'").get(id);
+ const warnings=JSON.parse(event.payload_json).readinessWarnings;
+ for(const title of ['Finalize campaign objective and hypothesis','Confirm ICP, industry and geography','Prepare campaign email copy','Prepare calling script'])assert.ok(!warnings.includes(title),title);
+ assert.ok(warnings.includes('Current initial workbook verification outstanding'));
+ assert.equal(f.root(id).status,'LIVE');
  }finally{f.sql.close()}
 });

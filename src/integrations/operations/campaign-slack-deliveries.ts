@@ -9,23 +9,44 @@ export function slackWorkbookReceiptMatches(receipt:WorkbookReceipt,delivery:Del
   Number.isSafeInteger(receipt.preparedRows)&&receipt.preparedRows>0&&source.preparedRows===receipt.preparedRows&&
   source.processedAtUtc===receipt.sourceCreatedAtUtc&&mapping.simulation!==true&&mapping.simulation!==1;
 }
+/** Rejected receipts remain immutable history. Only currently accepted
+ * sources can satisfy the handoff; replacement workbooks may be verified
+ * without requiring a previously rejected receipt to become approved. */
+function deliveryEvidence(d:Delivery,receiptValid:(r:WorkbookReceipt,d:Delivery)=>boolean,evidenceAvailable:boolean){
+ const receipts=d.submissions.filter(r=>r.verification?.status!=='REJECTED');
+ const valid=receipts.filter(r=>evidenceAvailable&&receiptValid(r,d));
+ const evidenceChanged=receipts.length!==valid.length;
+ const submitted=d.status==='COMPLETED'&&valid.length>0&&!evidenceChanged;
+ const verified=submitted&&valid.every(r=>r.verification?.status==='VERIFIED');
+ return {submitted,verified,evidenceChanged,hasReceipts:d.submissions.length>0,rejected:d.submissions.length>0&&receipts.length===0};
+}
 export function slackDeliveryRows(cycle:Cycle,recordVersion:number,today:string,targetingReady:boolean,receiptValid:(r:WorkbookReceipt,d:Delivery)=>boolean,evidenceAvailable=true){
  if(!['ACTIVE','PAUSED'].includes(cycle.state))return [];
  return cycle.deliveries.flatMap(d=>{
   const start=d.forecastStart?.date??d.releaseDate,due=d.forecastDue?.date;
   if(d.status==='CANCELLED'||!validDate(start)||!validDate(due)||start>due)return [];
-  const receipts=d.submissions.filter(r=>r.verification?.status!=='REJECTED');
-  const valid=receipts.filter(r=>evidenceAvailable&&receiptValid(r,d));
-  // Do not turn a historical receipt into a current completion claim if its
-  // source or mapping disappeared. A mixed verified/pending set is not verified.
-  const evidenceChanged=receipts.length!==valid.length;
-  const submitted=d.status==='COMPLETED'&&valid.length>0&&!evidenceChanged;
-  const verified=submitted&&valid.every(r=>r.verification?.status==='VERIFIED');
-  const status=submitted?'COMPLETED':d.status==='COMPLETED'?'BLOCKED':d.status;
-  const ready=!submitted&&status!=='BLOCKED'&&cycle.state==='ACTIVE'&&targetingReady&&start<=today;
-  const statusLabel=verified?'Verified':submitted?'Submitted - review pending':d.status==='COMPLETED'?
-   (!evidenceAvailable&&receipts.length?'Evidence unavailable - use LYNX':evidenceChanged?'Evidence changed - use LYNX':'Rejected - use LYNX'):
+  const e=deliveryEvidence(d,receiptValid,evidenceAvailable);
+  // Owner-approved policy: submission earns COE completion credit; ATL
+  // verification is independent. The status label exposes pending review.
+  const complete=e.submitted;
+  const status=complete?'COMPLETED':d.status==='COMPLETED'?'BLOCKED':d.status;
+  const ready=cycle.state==='ACTIVE'&&targetingReady&&start<=today&&(!e.submitted&&(status!=='BLOCKED'||e.rejected));
+  const statusLabel=e.verified?'Verified':e.submitted?'Submitted - review pending':d.status==='COMPLETED'?
+   (!evidenceAvailable&&e.hasReceipts?'Evidence unavailable - use LYNX':e.evidenceChanged?'Evidence changed - use LYNX':'Rejected - correction required'):
    cycle.state==='PAUSED'?'Paused':status==='BLOCKED'?'Blocked':!targetingReady?'Waiting for targeting':start>today?'Scheduled':status;
-  return [{taskId:d.id,taskCode:'LIST-01',taskVersion:recordVersion,mode:'LYNX_ONLY' as const,title:'Prospect workbook - week '+d.week+' (cycle '+cycle.cycleNumber+')',startDate:start,dueDate:due,status,validatedComplete:submitted,statusLabel,notify:ready}];
+  return [{taskId:d.id,taskCode:'LIST-01',taskVersion:recordVersion,mode:'LYNX_ONLY' as const,title:'Prospect workbook - week '+d.week+' (cycle '+cycle.cycleNumber+')',startDate:start,dueDate:due,status,validatedComplete:complete,statusLabel,notify:ready}];
+ });
+}
+/** One review assignment per weekly delivery. No new task records or Slack
+ * mutation authority; the review opens the existing LYNX verification UI. */
+export function slackDeliveryReviewRows(cycle:Cycle,recordVersion:number,today:string,targetingReady:boolean,receiptValid:(r:WorkbookReceipt,d:Delivery)=>boolean,evidenceAvailable=true){
+ if(cycle.policy!=='FIXED_WEEKLY'||!['ACTIVE','PAUSED'].includes(cycle.state))return [];
+ return cycle.deliveries.flatMap(d=>{
+  const start=d.forecastStart?.date??d.releaseDate,due=d.forecastDue?.date;
+  if(d.status==='CANCELLED'||!validDate(start)||!validDate(due)||start>due)return [];
+  const e=deliveryEvidence(d,receiptValid,evidenceAvailable);
+  const status=e.verified?'COMPLETED':e.submitted?'AWAITING_APPROVAL':e.rejected||e.evidenceChanged?'BLOCKED':'PENDING';
+  const statusLabel=e.verified?'Verified':e.submitted?'Ready for ATL verification':e.rejected?'Waiting for corrected workbook':e.evidenceChanged||!evidenceAvailable&&e.hasReceipts?'Evidence unavailable - use LYNX':cycle.state==='PAUSED'?'Paused':!targetingReady?'Waiting for targeting':start>today?'Scheduled':'Waiting for workbook submission';
+  return [{taskId:d.id+':VERIFY',taskCode:'LIST-02',taskVersion:recordVersion,mode:'LYNX_ONLY' as const,title:'Verify prospect workbook - week '+d.week+' (cycle '+cycle.cycleNumber+')',startDate:start,dueDate:due,status,validatedComplete:e.verified,statusLabel,notify:cycle.state==='ACTIVE'&&e.submitted&&!e.verified}];
  });
 }
