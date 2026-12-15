@@ -15,7 +15,7 @@ import {completionGate,validatedCompletion,workflowOverview,workflowDigest,signW
 import {handleCampaignAdmin,isSimulation} from './campaign-admin.ts';
 import {isResearchRole,canUseResearchRegister,researchClientScope,researchScopeIncludes,parseResearchQuery,researchRegisterQuery,RESEARCH_PAGE_SIZE} from './campaign-research.ts';
 import type {OperationsPilotEnv} from './private-gateway.ts';
-import {parseScheduleConfig,prepareWeeklyCreation,hasScheduleV2,hasFixedWeekly,weeklyPermissions,getScheduleDetail,mutateSchedule,readCoeScheduleRegister,type FirstDeliveryGate} from './campaign-scheduling-api-v2.ts';
+import {parseScheduleConfig,prepareWeeklyCreation,hasScheduleV2,hasFixedWeekly,weeklyPermissions,weeklyLaunchReadiness,getScheduleDetail,mutateSchedule,readCoeScheduleRegister,type FirstDeliveryGate} from './campaign-scheduling-api-v2.ts';
 import {shiftBusiness,projectedTaskDates,anchorWeeklyLaunch,type Cycle,type Delivery,type WorkbookReceipt} from './campaign-schedule-v2.ts';
 import {storeCampaignDocument} from './campaign-documents-v2.ts';
 import {legacyMutation,legacyView,applyLegacy} from './campaign-continuation.ts';
@@ -293,8 +293,7 @@ export async function asJson(db:D1Database,root:BaseRow,env:CampaignEnv,actor:Ac
   const state=(await loadWorkflow(db,root,env)).state;
   workflow=workflowOverview(state);readinessWarnings=launchReadinessWarnings(state.tasks);
   if(hasFixedWeekly(root)){
-   const cycle=json(root.payload_json).scheduleV2 as Cycle,initial=cycle.deliveries.find(d=>d.week===1),accepted=initial?.submissions.filter(r=>r.verification?.status!=='REJECTED')??[];
-   if(!accepted.length||accepted.some(r=>r.verification?.status!=='VERIFIED'))readinessWarnings.push('Current initial workbook verification outstanding');
+   readinessWarnings=await weeklyLaunchReadiness(db,env,root,state.tasks,json(root.payload_json).scheduleV2 as Cycle);
   }
  }catch(error){workflowError=campaignFailure('workflow-read',error);readinessWarnings=null}
  const byType=(kind:string)=>selected.filter(r=>r.record_type===kind).sort((a,b)=>a.created_at_utc.localeCompare(b.created_at_utc)||a.record_id.localeCompare(b.record_id)).map(display);

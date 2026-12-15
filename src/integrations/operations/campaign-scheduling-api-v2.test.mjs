@@ -331,3 +331,19 @@ test('canonical Slack snapshot follows weekly COE and ATL evidence, current assi
   const closed=await snap();assert.equal(closed.eligible,false);assert.deepEqual(closed.tasks,[]);
  }finally{f.sql.close()}
 });
+
+test('launch audit includes completed strategy and content without blocking independent start',async()=>{
+ const f=fixture();try{
+ const id=await f.create(2001,{fixed:true});
+ for(const code of ['PLAN-01','PLAN-02','CONTENT-01','CONTENT-02']){
+ const receipt={policyVersion:1,fingerprint:'a'.repeat(64),completedVersion:1};
+ f.sql.prepare("INSERT INTO campaign_records(record_id,campaign_id,client_id,record_type,title,owner_user_id,status,payload_json,created_by_user_id,record_version) VALUES(?,?,2001,'TASK',?,301,'COMPLETED',?,301,1)").run(id+':TASK:'+code,id,code,JSON.stringify({taskCode:code,workflowReceipt:receipt}));
+ }
+ assert.equal((await f.change(id,PM,{action:'START'})).status,200);
+ const event=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_START'").get(id);
+ const warnings=JSON.parse(event.payload_json).readinessWarnings;
+ for(const title of ['Finalize campaign objective and hypothesis','Confirm ICP, industry and geography','Prepare campaign email copy','Prepare calling script'])assert.ok(!warnings.includes(title),title);
+ assert.ok(warnings.includes('Current initial workbook verification outstanding'));
+ assert.equal(f.root(id).status,'LIVE');
+ }finally{f.sql.close()}
+});

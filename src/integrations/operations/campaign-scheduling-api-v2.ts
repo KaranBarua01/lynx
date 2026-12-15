@@ -300,9 +300,38 @@ export async function mutateSchedule(db:D1Database,env:ScheduleEnv,actor:Schedul
 type WeeklyTaskRow={record_id:string;record_version:number;status:string;payload_json:string;owner_user_id:number|null};
 const weeklyInsert="INSERT INTO campaign_records(record_id,campaign_id,client_id,record_type,title,owner_user_id,status,payload_json,created_by_user_id) ";
 const weeklyTasks=async(db:D1Database,root:ScheduleRoot)=>{
- const r=await db.prepare("SELECT record_id,record_version,status,payload_json,owner_user_id FROM campaign_records WHERE campaign_id=? AND client_id=? AND record_type='TASK' AND json_extract(payload_json,'$.taskCode') IN ('LIST-01','LIST-02','LAUNCH-01','REVIEW-01','REVIEW-02','PREP-01')").bind(root.campaign_id,root.client_id).all<WeeklyTaskRow>();
- if(!r.success)throw Error('Initial responsibility register unavailable');return r.results;
+ const r=await db.prepare("SELECT record_id,record_version,status,payload_json,owner_user_id FROM campaign_records WHERE campaign_id=? AND client_id=? AND record_type='TASK' ORDER BY record_id LIMIT 101").bind(root.campaign_id,root.client_id).all<WeeklyTaskRow>();
+ if(!r.success||r.results.length>100)throw Error('Initial responsibility register unavailable or incomplete');return r.results;
 };
+/** Readiness is a warning, not a new lifecycle gate. Use the same current
+ * team, task and Cleaner evidence for both the displayed warning and the
+ * recorded launch audit. Historical task completion credit is preserved. */
+export async function weeklyLaunchReadiness(db:D1Database,env:ScheduleEnv,root:ScheduleRoot,tasks:WorkflowInput['tasks'],cycle:Cycle){
+ const warnings=launchReadinessWarnings(tasks);
+ const team=await assignmentSnapshot(db,root.client_id);
+ if(assigned(team.rows,'COE')===null)warnings.push('No unique active COE assignment');
+ if(assigned(team.rows,'ATL')===null)warnings.push('No unique active ATL assignment');
+ const pmRows=team.rows.filter(r=>r.responsibility==='PM');
+ if(pmRows.length&&assigned(team.rows,'PM')===null)warnings.push('Client PM assignment is inactive or conflicted');
+ if(!pmRows.length){
+  const owner=await db.prepare("SELECT 1 ok FROM user_registry WHERE user_id=? AND operational_active=1 AND primary_role_code='PM'").bind(root.owner_user_id).first();
+  if(!owner)warnings.push('No verified active campaign PM or client PM assignment');
+ }
+ const initial=cycle.deliveries.find(d=>d.week===1);
+ const accepted=initial?.submissions.filter(r=>r.verification?.status!=='REJECTED')??[];
+ if(!initial||!accepted.length||accepted.some(r=>r.verification?.status!=='VERIFIED')){
+  warnings.push('Current initial workbook verification outstanding');
+ }else{
+  try{
+   const mappings=await db.prepare("SELECT record_id,payload_json FROM campaign_records WHERE campaign_id=? AND client_id=? AND record_type='METRIC' AND status='LINKED' AND record_id IN (SELECT value FROM json_each(?))").bind(root.campaign_id,root.client_id,JSON.stringify(accepted.map(r=>r.mappingRecordId))).all<{record_id:string;payload_json:string}>();
+   if(!mappings.success)throw Error('Current workbook evidence unavailable');
+   const sources=await verifiedScheduleWorkbooks(env,root.client_id);
+   const records=new Map(mappings.results.map(r=>[r.record_id,JSON.parse(r.payload_json)]));
+   if(accepted.some(r=>!slackWorkbookReceiptMatches(r,initial,cycle,records.get(r.mappingRecordId),sources.get(r.workbookId))))warnings.push('Current initial workbook evidence changed; verification required');
+  }catch{warnings.push('Current initial workbook evidence unavailable; verification cannot be confirmed')}
+ }
+ return warnings;
+}
 /** One local campaign transaction: operation audit, affected cycle, canonical
  * mapping, optional first-week projection and lifecycle. No portfolio scan. */
 export async function mutateWeeklySchedule(db:D1Database,env:ScheduleEnv,actor:ScheduleActor,root:ScheduleRoot,req:Request){
@@ -363,9 +392,7 @@ export async function mutateWeeklySchedule(db:D1Database,env:ScheduleEnv,actor:S
     if(idx!==0||!['DRAFT','PLANNING','PROSPECTING'].includes(root.status)||payload.actualLaunchDate)throw Error('Campaign already started');
     const next=anchorWeeklyLaunch(c,today);await completeTask('LAUNCH-01',[],today);projectDates(next);
     writes.push(db.prepare("UPDATE campaign_records SET status='LIVE',payload_json=json_set(payload_json,'$.scheduleV2',json(?),'$.actualLaunchDate',?),record_version=record_version+1,updated_by_user_id=?,updated_at_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE record_id=? AND record_version=? AND "+gate.sql).bind(JSON.stringify(next),today,actor.user_id,root.record_id,root.record_version,...gate.params));
-    const readinessWarnings=launchReadinessWarnings(tasks.map(t=>({id:t.record_id,code:String(JSON.parse(t.payload_json).taskCode||''),status:t.status,version:t.record_version,receipt:JSON.parse(t.payload_json).workflowReceipt})));
-    const initial=c.deliveries.find(d=>d.week===1),accepted=initial?.submissions.filter(r=>r.verification?.status!=='REJECTED')??[];
-    if(!accepted.length||accepted.some(r=>r.verification?.status!=='VERIFIED'))readinessWarnings.push('Current initial workbook verification outstanding');
+    const readinessWarnings=await weeklyLaunchReadiness(db,env,root,tasks.map(t=>({id:t.record_id,code:String(JSON.parse(t.payload_json).taskCode||''),status:t.status,version:t.record_version,receipt:JSON.parse(t.payload_json).workflowReceipt})),c);
     audit={actualLaunchDate:today,previousStartDate:c.startDate,reviewDates:next.reviews.map(r=>[r.id,r.forecastDue]),readinessWarnings};
    }else if(b.action==='EXTEND'){
     if(idx!==cycles.length-1||!['LIVE','IN_REVIEW'].includes(root.status)||!validDate(payload.actualLaunchDate)||!b.durationWeeks||cycles.length>=200)throw Error('Extend an active campaign and its latest cycle');
