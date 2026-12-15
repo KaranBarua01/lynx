@@ -4,6 +4,7 @@ import {useStoryColumnFilters,useStoryFiltersEnabled,storyTextColumns} from '../
 import {RefreshCw} from 'lucide-react';
 import {changeCampaignSchedule,getEvidenceChoices,type CampaignDetail,type ScheduleMutation,type EvidenceChoice} from './campaign-client';
 import {preparedRows,delayWorkingDays} from '../../integrations/operations/campaign-schedule-v2.ts';
+import {DECISIONS,type ReviewDecision} from '../../integrations/operations/campaign-workflow.ts';
 
 const btn='inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-40';
 const field='w-full rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground';
@@ -17,6 +18,7 @@ export function CampaignSchedulePanel({detail,mode,onChanged,onBusyChange,onDirt
  const [cycleNumber,setCycleNumber]=useState(focus?.cycleNumber??schedule.cycles.at(-1)?.cycle.cycleNumber??1);
  const [deliveryId,setDeliveryId]=useState(focus?.deliveryId??'');
  const [reason,setReason]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+ const [decision,setDecision]=useState<ReviewDecision|''>('');
  const [query,setQuery]=useState(''),[choices,setChoices]=useState<EvidenceChoice[]>([]),[workbook,setWorkbook]=useState('');
  const [searching,setSearching]=useState(false);
 
@@ -27,7 +29,7 @@ export function CampaignSchedulePanel({detail,mode,onChanged,onBusyChange,onDirt
  const fixed=c?.policy==='FIXED_WEEKLY';
  const canSubmit=!readOnly&&!!c&&schedule.permissions.submit&&c.state==='ACTIVE'&&(fixed||c.coeId!==null);
  const canManage=!readOnly&&schedule.permissions.manage;
- useEffect(()=>{onDirtyChange?.(!!reason.trim()||!!workbook)},[reason,workbook,onDirtyChange]);
+ useEffect(()=>{onDirtyChange?.(!!reason.trim()||!!workbook||!!decision)},[reason,workbook,decision,onDirtyChange]);
  useEffect(()=>{onBusyChange?.(busy)},[busy,onBusyChange]);
  useEffect(()=>{return()=>{onBusyChange?.(false);onDirtyChange?.(false)}},[]);
  if(!c||!entry||focus&&!selected)return <p role="alert">{focus?'The selected delivery is no longer available. Refresh the workspace; no other delivery was selected.':'No versioned campaign schedule recorded.'}</p>;
@@ -38,7 +40,7 @@ export function CampaignSchedulePanel({detail,mode,onChanged,onBusyChange,onDirt
   setBusy(true);setNotice('');
   try{
    await changeCampaignSchedule(detail.campaign.campaign_id,{...input,cycleNumber:c.cycleNumber,expectedVersion:entry.recordVersion,requestId:crypto.randomUUID(),reason:reason.trim()});
-   setReason('');setWorkbook('');setChoices([]);setNotice('Schedule and work history updated.');onChanged();
+   setReason('');setDecision('');setWorkbook('');setChoices([]);setNotice('Schedule and work history updated.');onChanged();
   }catch(e){setNotice(e instanceof Error?e.message:'Schedule update failed')}finally{setBusy(false)}
  };
  const search=async(e:FormEvent)=>{
@@ -64,7 +66,7 @@ export function CampaignSchedulePanel({detail,mode,onChanged,onBusyChange,onDirt
      {fixed?<button className="ss-primary" type="button" disabled={busy||!workbook} onClick={()=>void change({action:'SUBMIT',deliveryId:selected.id,workbookId:Number(workbook),complete:true})}>{selected.status==='COMPLETED'?'Add additional workbook':'Map workbook · complete delivery'}</button>:<><div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={busy||!workbook} onClick={()=>void change({action:'SUBMIT',deliveryId:selected.id,workbookId:Number(workbook),complete:false})}>{selected.status==='COMPLETED'?'Add additional workbook':'Submit partial'}</button>{selected.status!=='COMPLETED'&&<><button className="ss-primary" type="button" disabled={busy||!workbook} onClick={()=>void change({action:'SUBMIT',deliveryId:selected.id,workbookId:Number(workbook),complete:true})}>Submit and complete</button><button className={btn} type="button" disabled={busy||!selected.submissions.length} onClick={()=>void change({action:'COMPLETE',deliveryId:selected.id})}>Complete existing delivery</button></>}</div></>}</>}
    </>}
   </section>}
-  {mode==='management'&&fixed&&<section className="space-y-3 rounded-xl border border-border p-3"><h3 className="font-semibold">Performance reviews</h3><p className="text-xs text-muted-foreground">Reviews and research verification are independent. Missing work never delays the campaign lifecycle.</p>{canManage&&<label className={label}>Assessment / verification note<textarea className={field} value={reason} rows={3} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>}{c.reviews.map(r=><article key={r.id} className="rounded-lg border border-border p-3"><strong>{r.id.endsWith('REVIEW-01')?'Day 14 performance review':r.id.endsWith('REVIEW-02')?'Day 21 performance review':'Extension review'}</strong><p className="text-xs">{r.forecastDue} · {state(r.status)}</p>{r.reason&&<p className="text-xs">{r.reason}</p>}{canManage&&r.status==='PENDING'&&<button className={btn} type="button" disabled={busy||schedule.today<r.forecastDue||!detail.campaign.payload.actualLaunchDate||reason.trim().length<3} onClick={()=>void change({action:'REVIEW',reviewId:r.id},true)}>Record review</button>}</article>)}</section>}
+  {mode==='management'&&fixed&&<section className="space-y-3 rounded-xl border border-border p-3"><h3 className="font-semibold">Performance reviews</h3><p className="text-xs text-muted-foreground">Reviews and research verification are independent. Missing work never delays the campaign lifecycle.</p>{canManage&&<label className={label}>Assessment / verification note<textarea className={field} value={reason} rows={3} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>}{c.reviews.map(r=><article key={r.id} className="rounded-lg border border-border p-3"><strong>{r.id.endsWith('REVIEW-01')?'Day 14 performance review':r.id.endsWith('REVIEW-02')?'Day 21 performance review':'Extension review'}</strong><p className="text-xs">{r.forecastDue} · {state(r.status)}</p>{r.reason&&<p className="text-xs">{r.reason}</p>}{r.decision&&<p className="text-xs">Decision: {r.decision==='RETAIN'?'Continue':state(r.decision)}</p>}{canManage&&r.status==='PENDING'&&!r.id.endsWith('REVIEW-01')&&<label className={label}>Continuation decision (optional)<select className={field} value={decision} onChange={e=>setDecision(e.target.value as ReviewDecision|'')} disabled={busy}><option value="">Record assessment only</option>{DECISIONS.map(d=><option key={d} value={d}>{d==='RETAIN'?'Continue':state(d)}</option>)}</select></label>}{canManage&&r.status==='PENDING'&&<button className={btn} type="button" disabled={busy||schedule.today<r.forecastDue||!detail.campaign.payload.actualLaunchDate||reason.trim().length<3} onClick={()=>void change({action:'REVIEW',reviewId:r.id,...(!r.id.endsWith('REVIEW-01')&&decision?{decision}: {})},true)}>Record review</button>}</article>)}</section>}
   {mode==='management'&&!fixed&&<><section className="space-y-2"><h3 className="font-semibold">Dependent reviews</h3>{c.reviews.map(r=><div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border p-3 text-xs"><span><strong>{r.id.endsWith('REVIEW-01')?'Performance review':r.id.endsWith('REVIEW-02')?'Continue / change / stop':'Extension review'}</strong> · {state(r.status)}</span><span>{day(r.originalDue)} → {day(r.forecastDue)}{r.decision?' · '+state(r.decision):''}</span></div>)}</section><p className="cs-note">Use Campaign Review → Continuation decision in the execution canvas to review, extend or close the campaign.</p>
    {canManage&&<section className="space-y-3 rounded-xl border border-border p-3"><h3 className="font-semibold">Manage research schedule</h3><label className={label}>Change reason<textarea className={field} maxLength={1000} rows={2} value={reason} onChange={e=>setReason(e.target.value)}/></label><div className="flex flex-wrap gap-2"><button className={btn} disabled={busy||c.state!=='ACTIVE'||reason.trim().length<3} type="button" onClick={()=>void change({action:'PRIORITY',priority:c.priority==='URGENT'?'NORMAL':'URGENT'},true)}>{c.priority==='URGENT'?'Restore FCFS':'Mark urgent'}</button><button className={btn} disabled={busy||reason.trim().length<3} type="button" onClick={()=>void change({action:'REPLAN'},true)}><RefreshCw size={13}/>Recalculate dates</button></div></section>}
   </>}
