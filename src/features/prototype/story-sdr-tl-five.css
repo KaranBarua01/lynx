@@ -5,6 +5,11 @@
 .smg-tl-workspaces button[aria-current=page]{border-color:var(--og-line);background:var(--og-soft);color:var(--og-text)}
 .smg-tl-workspaces button:focus-visible,.smg-tl-action button:focus-visible,.smg-tl-panel-head button:focus-visible,.smg-tl-cluster button:focus-visible{outline:2px solid var(--og-accent-read);outline-offset:2px}
 .smg-tl-subnav{margin:0 0 16px;flex-wrap:wrap}
+.smg-tl-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.smg-tl-tools button,.smg-tl-tools a{display:inline-flex;align-items:center;border:1px solid var(--og-line);background:var(--og-paper2);color:var(--og-text);padding:8px 11px;border-radius:8px;cursor:pointer;font-size:12px;line-height:1.2;white-space:nowrap;text-decoration:none}
+.smg-tl-tools button:hover,.smg-tl-tools a:hover{background:var(--og-soft)}
+.smg-tl-tools button:disabled{opacity:.55;cursor:default}
+.smg-tl-tools button:focus-visible,.smg-tl-tools a:focus-visible{outline:2px solid var(--og-accent-read);outline-offset:2px}
 .smg-tl-today{display:grid;gap:16px;margin:8px 0 24px}
 .smg-tl-hero{border:1px solid var(--og-line);border-radius:17px;background:linear-gradient(115deg,var(--og-soft),var(--og-paper));padding:29px;display:flex;align-items:center;justify-content:space-between;gap:22px}
 .smg-tl-hero h2{font-size:clamp(26px,2.5vw,38px);line-height:1.1;letter-spacing:-.04em;margin:10px 0}
