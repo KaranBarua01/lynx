@@ -65,7 +65,7 @@ jobs:
             # All core PM, OG, CHUCK and security test gates remain mandatory.
             if [ "$GITHUB_HEAD_REF" = "feat/sdrtl-five-workspaces-20261216" ]; then
               case "$file" in
-                src/features/prototype/story-sdr-management.tsx|src/features/prototype/story-sdr-tl-five.css|operations/tests/prototype-roles-browser.mjs|.github/workflows/lynx-shared-shell-validate.yml) continue ;;
+                src/features/prototype/story-sdr-management.tsx|src/features/prototype/story-sdr-tl-five.css|operations/tests/prototype-roles-browser.mjs|operations/tests/atl-followup-drawer-browser.mjs|.github/workflows/lynx-shared-shell-validate.yml) continue ;;
                 *) echo "::error file=$file::Outside approved SDR TL five-workspace boundary"; exit 1 ;;
               esac
             fi

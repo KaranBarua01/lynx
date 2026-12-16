@@ -1135,11 +1135,29 @@ try{
   }
   if(role!=='sdr'){
    await page.getByRole('navigation',{name:'Story navigation'}).getByRole('link',{name:'My Workspace',exact:true}).click()
-   await page.getByRole('complementary',{name:'Management navigation'}).waitFor()
+   const tlTabs=page.getByRole('navigation',{name:'SDR TL workspaces'})
+   if(role==='tl'){
+    // The TL layout replaces the management rail with five workspace tabs.
+    await tlTabs.waitFor()
+    assert.equal(await page.getByRole('complementary',{name:'Management navigation'}).count(),0)
+    await page.getByRole('group',{name:'Workspace tools'}).getByRole('button',{name:'Refresh',exact:true}).waitFor()
+    await tlTabs.getByRole('button',{name:/Performance$/}).click()
+   }else{
+    await page.getByRole('complementary',{name:'Management navigation'}).waitFor()
+    assert.equal(await tlTabs.count(),0,'ATL keeps the management rail layout')
+    await page.getByRole('button',{name:'SDR Performance',exact:true}).waitFor()
+   }
    await assertPlot(page.getByRole('region',{name:'Team QBO trend',exact:true}),'line')
    await assertPlot(page.getByRole('region',{name:role==='tl'?'ATL performance':'SDR performance',exact:true}),'column')
    await page.screenshot({path:'operations/tests/prototype-previews/story-'+role+'-plotted-performance.png',fullPage:true})
-   await page.getByRole('button',{name:'Meeting Register',exact:true}).click()
+   if(role==='tl'){
+    // Operations opens on Call allocation, which loads the plan once per visit.
+    const readsBeforeOperations=allocationReads
+    await tlTabs.getByRole('button',{name:/Operations$/}).click()
+    await page.locator('.ca-root').getByRole('heading',{name:'Cluster Control Centre',exact:true}).waitFor()
+    await page.getByRole('group',{name:'Operations area'}).getByRole('button',{name:'Meeting register',exact:true}).click()
+    assert.equal(allocationReads,readsBeforeOperations+1)
+   }else await page.getByRole('button',{name:'Meeting Register',exact:true}).click()
    const managerRegister=page.getByRole('region',{name:'Management Meeting Register',exact:true})
    await managerRegister.getByRole('columnheader',{name:'Prospect RSVP',exact:false}).waitFor()
    await managerRegister.getByRole('columnheader',{name:'Client RSVP',exact:false}).waitFor()
@@ -1266,6 +1284,7 @@ try{
  await page.getByRole('heading',{name:'Campaign Register'}).waitFor()
  await tlWorkspaces.getByRole('button',{name:/Performance$/}).click()
  await page.getByRole('heading',{name:'Performance intelligence'}).waitFor()
+ const allocationReadsBeforeOperations=allocationReads
  await tlWorkspaces.getByRole('button',{name:/Operations$/}).click()
  await page.getByRole('button',{name:'Call allocation & leave'}).waitFor()
  await page.getByRole('heading',{name:'Cluster Control Centre'}).waitFor()
@@ -1287,14 +1306,14 @@ try{
  await increment.click()
  await page.waitForFunction(()=>document.querySelector('dialog[open] input[aria-label="Example SDR allocation"]')?.value==='525')
  assert.equal(await input.inputValue(),'525')
- assert.equal(allocationReads,1);assert.equal(allocationWrites,0)
+ assert.equal(allocationReads,allocationReadsBeforeOperations+1);assert.equal(allocationWrites,0)
  await allocationDialog.getByRole('button',{name:'Save Changes',exact:true}).click()
  await allocationDialog.getByText('Allocation request limit reached.',{exact:true}).waitFor()
  assert.equal(await allocationDialog.getByRole('spinbutton',{name:'Example SDR allocation',exact:true}).inputValue(),'525')
- assert.equal(allocationReads,1);assert.equal(allocationWrites,1)
+ assert.equal(allocationReads,allocationReadsBeforeOperations+1);assert.equal(allocationWrites,1)
  await allocationDialog.getByRole('button',{name:'Save Changes',exact:true}).click({timeout:5000})
  await allocationDialog.getByText('Changes saved',{exact:true}).waitFor()
- assert.equal(allocationReads,1);assert.equal(allocationWrites,2)
+ assert.equal(allocationReads,allocationReadsBeforeOperations+1);assert.equal(allocationWrites,2)
  await allocationDialog.getByRole('button',{name:'Done',exact:true}).click()
  await allocation.getByRole('button',{name:'Performance',exact:true}).click()
  await allocation.getByText(/Verified data/).waitFor()
