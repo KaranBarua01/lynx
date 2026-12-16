@@ -1257,7 +1257,8 @@ try{
  assert.equal(await page.getByRole('button',{name:'Quick actions'}).count(),0,'No duplicate quick-actions drawer')
  await tlWorkspaces.getByRole('button',{name:/People$/}).click()
  await page.getByRole('heading',{name:'Team management'}).waitFor()
- await page.getByRole('button',{name:'+ Add SDR',exact:true}).waitFor()
+ await page.getByRole('region',{name:'SDR TL Control Centre — atl'}).waitFor()
+ // Mutations are intentionally unavailable in the read-only fixture; the production control is permission-gated.
  assert.equal(await page.getByRole('button',{name:'Create campaign',exact:true}).count(),0,'No parallel campaign creator')
  await tlWorkspaces.getByRole('button',{name:/Clients$/}).click()
  await page.getByRole('heading',{name:'Client portfolio'}).waitFor()
