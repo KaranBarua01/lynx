@@ -1250,7 +1250,381 @@ try{
  await page.getByText('Client target saved as version 2.').waitFor()
  assert.equal(targetWriteCalls,1)
  await page.goto(base+'/story/workspace',{waitUntil:'domcontentloaded'})
- await page.getByRole('button',{name:'Call Allocation',exact:true}).click()
+ const tlWorkspaces=page.getByRole('navigation',{name:'SDR TL workspaces'})
+ await tlWorkspaces.waitFor()
+ for(const label of ['Today','People','Clients','Operations','Performance'])await tlWorkspaces.getByRole('button',{name:new RegExp(label+'
+ const allocation=page.locator('.ca-root')
+ await allocation.getByRole('button',{name:'Manage',exact:true}).click()
+ const allocationDialog=page.getByRole('dialog',{name:'Example Client'})
+ const increment=allocationDialog.getByRole('button',{name:'Add 25 Example SDR allocation',exact:true})
+ const input=allocationDialog.getByRole('spinbutton',{name:'Example SDR allocation',exact:true})
+ for(let i=0;i<20;i++)await increment.click()
+ await page.waitForFunction(()=>document.querySelector('dialog[open] input[aria-label="Example SDR allocation"]')?.value==='525')
+ assert.equal(await input.inputValue(),'525')
+ // A burst before the next render must preserve every delta, too.
+ await increment.evaluate(button=>{for(let i=0;i<10;i++)button.click()})
+ await page.waitForFunction(()=>document.querySelector('dialog[open] input[aria-label="Example SDR allocation"]')?.value==='775')
+ const decrement=allocationDialog.getByRole('button',{name:'Subtract 25 Example SDR allocation',exact:true})
+ await decrement.evaluate(button=>{for(let i=0;i<10;i++)button.click()})
+ await page.waitForFunction(()=>document.querySelector('dialog[open] input[aria-label="Example SDR allocation"]')?.value==='525')
+ await input.fill('500')
+ await increment.click()
+ await page.waitForFunction(()=>document.querySelector('dialog[open] input[aria-label="Example SDR allocation"]')?.value==='525')
+ assert.equal(await input.inputValue(),'525')
+ assert.equal(allocationReads,1);assert.equal(allocationWrites,0)
+ await allocationDialog.getByRole('button',{name:'Save Changes',exact:true}).click()
+ await allocationDialog.getByText('Allocation request limit reached.',{exact:true}).waitFor()
+ assert.equal(await allocationDialog.getByRole('spinbutton',{name:'Example SDR allocation',exact:true}).inputValue(),'525')
+ assert.equal(allocationReads,1);assert.equal(allocationWrites,1)
+ await allocationDialog.getByRole('button',{name:'Save Changes',exact:true}).click({timeout:5000})
+ await allocationDialog.getByText('Changes saved',{exact:true}).waitFor()
+ assert.equal(allocationReads,1);assert.equal(allocationWrites,2)
+ await allocationDialog.getByRole('button',{name:'Done',exact:true}).click()
+ await allocation.getByRole('button',{name:'Performance',exact:true}).click()
+ await allocation.getByText(/Verified data/).waitFor()
+ await allocation.getByRole('button',{name:'SDR workload',exact:true}).click()
+ assert.equal(allocationPerformanceReads,1)
+ console.log('PASS 20 allocation edits use no writes; 429 retains draft; explicit retry returns plan without reload; performance cache reused')
+ await page.getByRole('button',{name:'Availability & Leave',exact:true}).click()
+ const daily=page.getByRole('region',{name:'Daily allocation editor'})
+ const leave=daily.getByRole('group',{name:'Mark employee leave',exact:true})
+ const mark=leave.getByRole('button',{name:'Mark leave',exact:true})
+ const cancel=leave.getByRole('button',{name:'Cancel leave',exact:true})
+ await leave.waitFor({state:'visible'})
+ await mark.waitFor({state:'visible'})
+ assert.equal(await leave.getByRole('combobox').count(),2)
+ assert.equal(await leave.getByRole('table').count(),0)
+ assert.equal(await leave.getByRole('checkbox').count(),0)
+ assert.ok(await mark.isDisabled())
+ await leave.getByRole('combobox',{name:'Select SDR for leave',exact:true}).selectOption('1')
+ const leaveDate=leave.getByRole('combobox',{name:'Leave day',exact:true})
+ assert.equal(await leaveDate.inputValue(),today)
+ assert.equal(await leaveDate.locator('option').count(),3)
+ await leaveDate.selectOption(dailyDays[1])
+ await mark.click()
+ await cancel.waitFor()
+ await daily.getByRole('row').filter({hasText:'Example SDR'}).getByText('On leave',{exact:true}).waitFor()
+ await cancel.click()
+ await mark.waitFor()
+ assert.equal(dailyWrites,0)
+ await leaveDate.selectOption(today)
+ await mark.click()
+ await cancel.waitFor()
+ await daily.getByRole('row').filter({hasText:'Example SDR'}).getByText('On leave',{exact:true}).waitFor()
+ assert.equal(dailyWrites,0)
+ console.log('PASS compact leave selector: two fields, three dates, mark/cancel draft, immediate SDR row status, no immediate write')
+ await daily.getByRole('spinbutton',{name:'Daily calls Example Client Example SDR',exact:true}).fill('0')
+ await daily.getByRole('spinbutton',{name:'Daily calls Example Client Teammate SDR',exact:true}).fill('625')
+ assert.equal(dailyWrites,0)
+ await daily.getByRole('button',{name:'Save Changes',exact:true}).click()
+ await daily.getByText('Daily changes saved',{exact:true}).waitFor()
+ assert.equal(dailyWrites,1)
+ await cancel.waitFor()
+ await leaveDate.selectOption(dailyDays[1])
+ assert.equal(await daily.getByRole('spinbutton',{name:'Daily calls Example Client Example SDR',exact:true}).inputValue(),'525')
+ assert.equal(await daily.getByRole('spinbutton',{name:'Daily calls Example Client Teammate SDR',exact:true}).inputValue(),'100')
+ console.log('PASS daily leave and redistribution use one save; next date retains standard plan')
+ await page.getByRole('button',{name:'Standard Plan',exact:true}).click()
+ await page.getByRole('button',{name:'SDR workload',exact:true}).click()
+ const standardAvailability=page.getByRole('combobox',{name:'SDR availability date',exact:true})
+ const standardRow=page.getByRole('row').filter({hasText:'Example SDR'})
+ await standardRow.getByText('On leave',{exact:true}).waitFor()
+ await standardAvailability.selectOption(dailyDays[1])
+ await standardRow.getByText('Available',{exact:true}).waitFor()
+ await page.getByRole('button',{name:'Adjust daily calls',exact:true}).click()
+ const reopenedDate=page.getByRole('combobox',{name:'Leave day',exact:true})
+ await reopenedDate.waitFor()
+ assert.equal(await reopenedDate.inputValue(),dailyDays[1])
+ assert.equal(dailyWrites,1)
+ console.log('PASS standard SDR workload shows dated leave and opens the same date for temporary allocation edits')
+ // Tear down the old document before changing the mock authenticated session.
+ await page.goto('about:blank',{waitUntil:'load'})
+ sessionRole='sdr'
+ await page.goto(base+'/Login',{waitUntil:'domcontentloaded'})
+ await page.waitForURL('**/story/workspace')
+ await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor()
+ await page.getByRole('button',{name:'Workspace profile',exact:true}).click()
+ const profile=page.locator('.og-profile-menu')
+ assert.equal(await profile.getByRole('link',{name:'My Workspace',exact:true}).getAttribute('href'),'/story/workspace')
+ assert.equal(await profile.getByRole('link',{name:'Existing tools',exact:true}).getAttribute('href'),'/MyWorkspace')
+ assert.equal(await profile.getByRole('link',{name:'Open LYNX',exact:true}).count(),0)
+ await profile.getByRole('link',{name:'Existing tools',exact:true}).click()
+ await page.waitForURL('**/MyWorkspace')
+ await page.locator('.og-home').waitFor()
+ await page.getByRole('link',{name:'My Workspace',exact:true}).filter({has:page.locator('svg')}).first().click()
+ await page.waitForURL('**/story/workspace')
+ await page.goto(base+'/prototype',{waitUntil:'domcontentloaded'})
+ await page.getByRole('heading',{name:'Your day, in focus.'}).waitFor()
+ assert.equal(await page.getByRole('combobox',{name:'Story person'}).inputValue(),'1')
+ await page.screenshot({path:'operations/tests/prototype-previews/story-today.png',fullPage:true})
+ await page.getByRole('navigation',{name:'Story navigation'}).getByRole('link',{name:'Work'}).click()
+ await page.getByRole('heading',{name:'Move the work forward.'}).waitFor()
+ await page.getByRole('link',{name:'Example Prospect',exact:true}).first().click()
+ await page.getByRole('heading',{name:'Example Client',exact:true}).waitFor()
+ assert.equal(await page.locator('.og3-chapter').count(),6)
+ await page.screenshot({path:'operations/tests/prototype-previews/story-client.png',fullPage:true})
+ for(const [nav,heading] of [['Clients','Every client has a story.'],['Performance','Progress with context.'],['Intelligence','Understand before deciding.']]){
+  await page.getByRole('navigation',{name:'Story navigation'}).getByRole('link',{name:nav,exact:true}).click()
+  await page.getByRole('heading',{name:heading,exact:true}).waitFor()
+ }
+ await page.getByRole('navigation',{name:'Story navigation'}).getByRole('link',{name:'Today'}).click()
+ await page.getByRole('combobox',{name:'Story perspective'}).selectOption('PM')
+ await page.waitForURL(url=>url.searchParams.get('role')==='PM')
+ await page.getByRole('combobox',{name:'Story person'}).selectOption('7')
+ await page.waitForURL(url=>url.searchParams.get('role')==='PM'&&url.searchParams.get('person')==='7')
+ await page.getByRole('combobox',{name:'Story person'}).selectOption('all')
+ await page.waitForURL(url=>url.searchParams.get('role')==='PM'&&url.searchParams.get('person')==='all')
+ // Test the exact URL and the rendered all-role projection separately.
+ await page.waitForFunction(()=>document.querySelector('select[aria-label="Story person"]')?.value==='all'&&document.querySelector('select[aria-label="Story perspective"]')?.value==='PM')
+ await page.goto(base+'/prototype?role=PM&person=all&days=30',{waitUntil:'domcontentloaded'})
+ await page.getByRole('heading',{name:'PM in focus.',exact:true}).waitFor().catch(async e=>{throw Error('PM aggregate route failed; '+JSON.stringify({url:page.url(),headings:await page.locator('main h1,main h2').allTextContents(),person:await page.getByRole('combobox',{name:'Story person'}).inputValue().catch(()=>null),errors})+'; '+e.message)})
+ await page.getByRole('combobox',{name:'Story person'}).selectOption('7')
+ await page.waitForURL(url=>url.searchParams.get('role')==='PM'&&url.searchParams.get('person')==='7')
+ await page.getByRole('heading',{name:"Example PM's workday."}).waitFor()
+ await page.getByRole('combobox',{name:'Story reporting period'}).selectOption('7')
+ await page.getByRole('heading',{name:"Example PM's workday."}).waitFor()
+ await page.getByRole('navigation',{name:'Story navigation'}).getByRole('link',{name:'Performance'}).click()
+ assert.match(page.url(),/days=7/)
+ assert.match(page.url(),/person=7/)
+ await page.setViewportSize({width:390,height:844})
+ await page.screenshot({path:'operations/tests/prototype-previews/story-mobile.png',fullPage:true})
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2))
+ await page.setViewportSize({width:1440,height:960})
+ await page.goto(base+'/prototype/Explore',{waitUntil:'domcontentloaded'})
+ await page.getByRole('heading',{name:'Start with the work you do.'}).waitFor()
+ assert.equal(await page.locator('.rw-role-link').count(),8)
+ await page.screenshot({path:'operations/tests/prototype-previews/home.png',fullPage:true})
+ const roles=[['SDR','SDR','My follow-ups'],['SDR/ATL','SDR ATL','Review queue'],['SDR/TL','SDR TL','ATL cluster comparison'],['COE','COE','Workbook register'],['COE/ATL','COE ATL','Contributor workload'],['COE/TL','COE TL','Research organization coverage'],['PM','PM','My meetings today'],['APM','APM','Assigned client portfolio']]
+ for(const [route,title,section] of roles){
+  await page.goto(base+'/prototype/'+route,{waitUntil:'domcontentloaded'})
+  await page.getByRole('heading',{name:title+' Workspace',exact:true}).waitFor()
+  await page.getByRole('heading',{name:section,exact:true}).waitFor()
+  assert.equal(await page.locator('main[data-prototype-view^="role-"]').count(),1)
+  assert.equal(await page.getByRole('combobox',{name:'Preview person'}).count(),1)
+  assert.equal(await page.getByRole('combobox',{name:'Reporting period'}).count(),1)
+  await page.screenshot({path:'operations/tests/prototype-previews/'+route.replaceAll('/','-')+'.png',fullPage:true})
+ }
+ await page.goto(base+'/prototype/SDR',{waitUntil:'domcontentloaded'})
+ await page.getByRole('heading',{name:'My follow-ups'}).waitFor()
+ assert.equal(await page.getByRole('combobox',{name:'Preview person'}).inputValue(),'1')
+ await page.getByRole('combobox',{name:'Preview person'}).selectOption('all')
+ assert.match(page.url(),/person=all/)
+ await page.getByRole('combobox',{name:'Role workspace'}).selectOption('COE')
+ await page.getByRole('heading',{name:'COE Workspace'}).waitFor()
+ await page.getByRole('heading',{name:'Workbook register'}).waitFor()
+ assert.equal(await page.getByRole('combobox',{name:'Preview person'}).inputValue(),'all')
+ await page.getByRole('searchbox',{name:'Search worklist'}).fill('unmatched-example-query')
+ await page.getByText('No matching records.',{exact:true}).first().waitFor()
+ await page.setViewportSize({width:390,height:844})
+ await page.getByRole('searchbox',{name:'Search worklist'}).fill('')
+ await page.screenshot({path:'operations/tests/prototype-previews/coe-mobile.png',fullPage:true})
+ const dimensions=await page.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}))
+ assert.ok(dimensions.scroll<=dimensions.width+2,'Mobile page should not overflow horizontally: '+JSON.stringify(dimensions))
+ await page.setViewportSize({width:1440,height:960})
+ await page.goto(base+'/prototype/Client360/2001',{waitUntil:'domcontentloaded'})
+ await page.getByRole('heading',{name:'Example Client',exact:true}).waitFor()
+ await page.getByRole('heading',{name:'Campaign hypotheses & progress'}).waitFor()
+ await page.screenshot({path:'operations/tests/prototype-previews/client360.png',fullPage:true})
+ await page.getByRole('link',{name:'Example campaign'}).click()
+ await page.getByRole('dialog',{name:'Campaign details'}).waitFor()
+ await page.keyboard.press('Escape')
+ await page.getByRole('dialog',{name:'Campaign details'}).waitFor({state:'hidden'})
+ // The retired alternate interface must resolve to native Story, not its own skin.
+ // Tear down the old document before changing the mock authenticated session.
+ await page.goto('about:blank',{waitUntil:'load'})
+ sessionRole='sdr'
+ await page.goto(base+'/G2',{waitUntil:'domcontentloaded'})
+ await page.waitForURL('**/story/workspace')
+ await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor()
+ assert.equal(await page.locator('.g2-story,.g2-panel').count(),0)
+ await page.getByRole('navigation',{name:'Story navigation'}).waitFor()
+ await page.goto(base+'/G2/account-intelligence',{waitUntil:'domcontentloaded'})
+ await page.waitForURL('**/story/clients')
+ await page.getByRole('heading',{name:'Clients',exact:true}).waitFor()
+ await page.goto(base+'/G2/today',{waitUntil:'domcontentloaded'})
+ await page.waitForURL('**/story/today')
+ await page.frameLocator('iframe[title="Today’s Story — SDR and Client Intelligence"]').getByRole('heading',{name:'Today’s Story.',exact:true}).waitFor()
+ assert.equal(await page.locator('.g2-story,.g2-panel').count(),0)
+ // Tear down the old document before changing the mock authenticated session.
+ await page.goto('about:blank',{waitUntil:'load'})
+ sessionRole='pm'
+ await page.goto(base+'/G2/client/2001?days=30',{waitUntil:'domcontentloaded'})
+ await page.waitForURL('**/story/client/2001?days=30')
+ await page.getByRole('heading',{name:'Example Client',exact:true}).waitFor()
+ console.log('PASS retired G2 bookmarks resolve to native gated Story, including client links')
+ // Returning sessions always open their own workspace, never a mode chooser.
+ for(const role of ['sdr','atl','tl','coe','coe_atl','coe_tl','pm','apm','management']){
+  // Tear down the old document before changing the mock authenticated session.
+  await page.goto('about:blank',{waitUntil:'load'})
+  sessionRole=role
+  await page.goto(base+'/Login',{waitUntil:'domcontentloaded'})
+  await page.waitForURL('**/story/workspace')
+  const nav=page.getByRole('navigation',{name:'Story navigation'})
+  await nav.getByRole('link',{name:'My Workspace',exact:true}).waitFor()
+  assert.equal(await nav.getByRole('link',{name:'My Workspace',exact:true}).getAttribute('aria-current'),'page')
+  assert.equal(await page.locator('.story-entry-option').count(),0)
+  if(role==='management'){await page.getByRole('button',{name:'Workspace profile',exact:true}).click();assert.equal(await page.locator('.og-profile-menu').getByRole('link',{name:'Existing tools',exact:true}).getAttribute('href'),'/MyWorkspace')}
+ }
+ // COE work queue uses actual role, maps a canonical workbook and submits the existing task.
+ await page.goto('about:blank',{waitUntil:'load'});sessionRole='coe';
+ await page.goto(base+'/story/workspace',{waitUntil:'domcontentloaded'});
+ const coeNav=page.getByRole('navigation',{name:'Story navigation'});
+ await page.getByRole('heading',{name:'COE Workspace',exact:true}).waitFor();
+ assert.equal(await page.getByRole('combobox',{name:'View as',exact:true}).count(),0);
+ const coeCanvas=page.getByRole('region',{name:'COE linear task canvas'});
+ await coeCanvas.getByRole('heading',{name:'My work.'}).waitFor();
+ await coeNav.getByRole('button',{name:'Choose workspace register',exact:true}).click();
+ const coeMenu=coeNav.getByRole('group',{name:'Workspace registers',exact:true});
+ assert.equal(await coeMenu.getByRole('link',{name:'Workspace Overview',exact:true}).getAttribute('aria-current'),'page');
+ await coeMenu.getByRole('link',{name:'Delivery & Accounts',exact:true}).click();
+ await page.waitForURL('**/story/work/coe-delivery');
+ await page.getByRole('heading',{name:'Workbook register',exact:true}).waitFor();
+ await coeNav.getByRole('button',{name:'Choose workspace register',exact:true}).click();
+ assert.equal(await coeMenu.getByRole('link',{name:'Delivery & Accounts',exact:true}).getAttribute('aria-current'),'page');
+ await coeMenu.getByRole('link',{name:'Workspace Overview',exact:true}).click();
+ await page.waitForURL('**/story/workspace');
+ await coeCanvas.getByRole('heading',{name:'My work.'}).waitFor();
+ const researchId='2001-01-12-2026';
+ await coeCanvas.getByRole('textbox',{name:'Find client or campaign'}).fill(researchId);
+ const taskCard=coeCanvas.locator('[data-task-key="'+researchId+':TASK:LIST-01"]');
+ await taskCard.click();
+ const selectedTask=page.getByRole('region',{name:'Selected research task'});
+ await selectedTask.getByRole('heading',{name:'What to research',exact:true}).waitFor();
+ await selectedTask.getByRole('region',{name:'Workbook mapping'}).waitFor();
+ assert.equal(await taskCard.getAttribute('aria-pressed'),'true');
+ assert.ok(page.url().endsWith('/story/workspace'));
+ await coeCanvas.getByRole('button',{name:'Fit canvas',exact:true}).click();
+ await coeCanvas.getByRole('button',{name:'Zoom in',exact:true}).click();
+ // The COE drawing surface remains neutral when the actual OG accent changes.
+ const canvasAppearance=page.getByRole('button',{name:'Appearance controls',exact:true});
+ await canvasAppearance.click();
+ const canvasStudio=page.getByRole('dialog',{name:'LYNX OG appearance studio'});
+ await canvasStudio.getByRole('button',{name:/Reset OG appearance/}).click();
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.cl-scroll')).backgroundColor==='rgb(255, 255, 255)');
+ await canvasStudio.getByRole('button',{name:'Choose Deep teal',exact:true}).click();
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.cl-wires linearGradient stop')).stopColor==='rgb(20, 108, 112)');
+ const neutralTexture=await coeCanvas.locator('.cl-scroll').evaluate(el=>getComputedStyle(el).backgroundImage);
+ await canvasStudio.getByRole('button',{name:'Choose Terracotta',exact:true}).click();
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.cl-wires linearGradient stop')).stopColor==='rgb(162, 77, 61)');
+ assert.equal(await coeCanvas.locator('.cl-scroll').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 255, 255)');
+ assert.equal(await coeCanvas.locator('.cl-scroll').evaluate(el=>getComputedStyle(el).backgroundImage),neutralTexture);
+ assert.equal(await coeCanvas.locator('.cl-wires ellipse').count(),0,'No large accent glow on the drawing surface');
+ await canvasStudio.getByRole('button',{name:'Close appearance studio'}).click();
+ await page.getByRole('button',{name:'Toggle light and deep darkness',exact:true}).click();
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.cl-scroll')).backgroundColor==='rgb(25, 28, 31)');
+ await canvasAppearance.click();
+ await canvasStudio.getByRole('button',{name:/Reset OG appearance/}).click();
+ await canvasStudio.getByRole('button',{name:'Close appearance studio'}).click();
+ await page.screenshot({path:'operations/tests/prototype-previews/coe-linear-overview.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2),'COE linear overview remains contained on mobile');
+ await page.setViewportSize({width:1440,height:960});
+ await selectedTask.getByRole('button',{name:'Submit research for ATL review'}).waitFor();
+ assert.equal(await selectedTask.getByRole('button',{name:'Submit research for ATL review'}).isDisabled(),true);
+ await selectedTask.getByRole('button',{name:'+ Map workbook',exact:true}).click();
+ await selectedTask.getByRole('button',{name:'Select',exact:true}).click();
+ await selectedTask.getByRole('button',{name:'Map to campaign',exact:true}).click();
+ await selectedTask.getByText('Source mapped to this campaign.',{exact:true}).waitFor();
+ await selectedTask.getByRole('button',{name:'Submit research for ATL review'}).click();
+ await selectedTask.getByText('Research submitted. ATL review is the next required step.',{exact:true}).waitFor();
+ assert.equal(researchStatus,'COMPLETED');
+ await selectedTask.getByRole('button',{name:'Full campaign',exact:true}).click();
+ const researchDetail=page.getByRole('region',{name:'COE campaign detail'});
+ await researchDetail.getByRole('heading',{name:'Example campaign',exact:true}).waitFor();
+ await researchDetail.getByRole('heading',{name:'Campaign strategy & content'}).waitFor();
+ assert.equal(await researchDetail.getByRole('button',{name:'Edit brief',exact:true}).count(),0);
+ assert.equal(await researchDetail.getByRole('button',{name:'Super Admin',exact:true}).count(),0);
+ await researchDetail.getByRole('button',{name:'Feedback',exact:true}).click();
+ await researchDetail.getByLabel('Message',{exact:true}).fill('Confirm the target buyer titles');
+ await researchDetail.getByRole('button',{name:'Record feedback'}).click();
+ await researchDetail.getByText('Confirm the target buyer titles',{exact:true}).waitFor();
+ await page.setViewportSize({width:390,height:844});
+ const mobileWorkspace=page.getByRole('navigation',{name:'Story navigation'});
+ await mobileWorkspace.getByRole('button',{name:'Choose workspace register',exact:true}).click();
+ assert.equal(await mobileWorkspace.getByRole('link',{name:'Workspace Overview',exact:true}).getAttribute('aria-current'),'page');
+ await page.keyboard.press('Escape');
+ await researchDetail.getByRole('button',{name:'Research library',exact:true}).click();
+ await researchDetail.getByRole('separator',{name:'Resize canvas height'}).waitFor();
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+2),'COE workspace remains contained on mobile');
+ await page.setViewportSize({width:1440,height:960});
+ // The admin link grants no impersonation; the backend must return canAdmin.
+ await page.goto('about:blank',{waitUntil:'load'});sessionRole='pm';mockSuperAdmin=true;
+ await page.goto(base+'/story/workspace',{waitUntil:'domcontentloaded'});
+ const ownerNav=page.getByRole('navigation',{name:'Story navigation'});
+ assert.equal(await ownerNav.getByRole('link',{name:'COE Workspace',exact:true}).count(),0);
+ await ownerNav.getByRole('button',{name:'Choose workspace register',exact:true}).click();
+ const ownerMenu=ownerNav.getByRole('group',{name:'Workspace registers',exact:true});
+ assert.equal(await ownerMenu.getByRole('link').count(),2);
+ assert.equal(await ownerMenu.getByRole('link',{name:'Delivery & Accounts',exact:true}).count(),0);
+ await page.keyboard.press('Escape');
+ const ownerView=page.getByRole('combobox',{name:'View as',exact:true});
+ assert.equal(await ownerView.inputValue(),'');
+ await ownerView.selectOption('COE');
+ await page.waitForURL('**/story/work/coe-delivery');
+ await page.getByRole('heading',{name:'COE Workspace',exact:true}).waitFor();
+ assert.equal(await ownerView.inputValue(),'COE');
+ await page.getByRole('combobox',{name:'Preview person',exact:true}).selectOption('4');
+ await page.getByRole('heading',{name:'Workbook register',exact:true}).waitFor();
+ assert.equal(await page.getByRole('combobox',{name:'Role workspace',exact:true}).count(),0);
+ await page.getByRole('link',{name:'Campaign Research',exact:true}).click();
+ await page.waitForURL('**/story/work/coe');
+ assert.equal(await ownerView.inputValue(),'COE');
+ await page.getByRole('button',{name:'Campaigns',exact:true}).click();
+ await page.getByRole('button',{name:'Open research '+researchId,exact:true}).click();
+ await researchDetail.getByRole('button',{name:'Super Admin',exact:true}).click();
+ const adminPanel=researchDetail.getByRole('region',{name:'Super Admin campaign controls'});
+ await adminPanel.getByRole('button',{name:'Edit task',exact:true}).first().click();
+ await adminPanel.getByLabel('Responsible employee').selectOption('5');
+ await adminPanel.getByLabel('Reason for change *').fill('Correct research assignment');
+ await adminPanel.getByRole('button',{name:'Save administrative change'}).click();
+ await adminPanel.getByText('Administrative update saved and audited.',{exact:true}).waitFor();
+ assert.equal(researchOwner,5);assert.equal(researchAdminWrites,1);
+ await ownerView.selectOption('');
+ await page.waitForURL('**/story/workspace');
+ await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor();
+ assert.equal(await ownerView.inputValue(),'');
+ await ownerNav.getByRole('button',{name:'Choose workspace register',exact:true}).click();
+ assert.equal(await ownerMenu.getByRole('link').count(),2);
+ await page.keyboard.press('Escape');
+ await page.goto('about:blank',{waitUntil:'load'});mockSuperAdmin=false;sessionRole='sdr';
+ await page.goto(base+'/story/work/coe',{waitUntil:'domcontentloaded'});
+ await page.waitForURL('**/story/workspace');
+ await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor();
+ console.log('PASS COE research brief, canonical workbook mapping, gated submission, feedback, mobile canvas, audited admin and denied unrelated access');
+ // Fresh login on an explicit deep link must not redirect to the default.
+ // Tear down the old document before changing the mock authenticated session.
+ await page.goto('about:blank',{waitUntil:'load'})
+ sessionRole='sdr';signedIn=false
+ await page.goto(base+'/story/today',{waitUntil:'domcontentloaded'})
+ await authenticateFixture()
+ await page.frameLocator('iframe[title="Today’s Story — SDR and Client Intelligence"]').getByRole('heading',{name:'Today’s Story.',exact:true}).waitFor()
+ assert.equal(new URL(page.url()).pathname,'/story/today')
+ assert.equal(otpStarts,2);assert.equal(otpVerifies,3)
+ // A direct unauthorized PM route remains denied for the verified SDR.
+ await page.goto(base+'/PM',{waitUntil:'domcontentloaded'})
+ await page.getByRole('heading',{name:'Operations Hub access restricted',exact:true}).waitFor()
+ await page.getByRole('button',{name:'Back to my workspace',exact:true}).click()
+ await page.waitForURL('**/story/workspace')
+ await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor()
+ console.log('PASS fresh OTP, rejected OTP, all nine login roles, default Story workspace, legacy tools, native deep link and denied route')
+ assert.deepEqual(errors,[])
+ console.log('PASS eight role routes, self/default perspective, role switch, search, mobile width and Client 360 drawer')
+}finally{await browser.close()}
+)}).waitFor()
+ await page.getByRole('region',{name:'Department daily briefing'}).waitFor()
+ assert.equal(await page.getByRole('button',{name:'Quick actions'}).count(),0,'No duplicate quick-actions drawer')
+ await tlWorkspaces.getByRole('button',{name:/People$/}).click()
+ await page.getByRole('heading',{name:'Team management'}).waitFor()
+ await page.getByRole('button',{name:'+ Add SDR',exact:true}).waitFor()
+ assert.equal(await page.getByRole('button',{name:'Create campaign',exact:true}).count(),0,'No parallel campaign creator')
+ await tlWorkspaces.getByRole('button',{name:/Clients$/}).click()
+ await page.getByRole('heading',{name:'Client portfolio'}).waitFor()
+ await page.getByRole('button',{name:'Campaign oversight',exact:true}).click()
+ await page.getByRole('heading',{name:'Campaign Register'}).waitFor()
+ await tlWorkspaces.getByRole('button',{name:/Performance$/}).click()
+ await page.getByRole('heading',{name:'Performance intelligence'}).waitFor()
+ await tlWorkspaces.getByRole('button',{name:/Operations$/}).click()
+ await page.getByRole('button',{name:'Call allocation & leave'}).waitFor()
  await page.getByRole('heading',{name:'Cluster Control Centre'}).waitFor()
  const allocation=page.locator('.ca-root')
  await allocation.getByRole('button',{name:'Manage',exact:true}).click()
