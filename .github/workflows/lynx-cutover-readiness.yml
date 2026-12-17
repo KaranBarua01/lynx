@@ -1,0 +1,67 @@
+name: LYNX fork cutover - full main validation (NO DEPLOY)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/lynx-cutover-readiness.yml"
+      - "docs/LYNX_GITHUB_CUTOVER_20261217.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lynx-fork-cutover-validation
+  cancel-in-progress: false
+
+jobs:
+  verify-fork-main:
+    name: Full LYNX and Operations validation on fork main (NO DEPLOY)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CI: "true"
+      WORKERS_CI: "0"
+      GITHUB_HEAD_REF: "main"
+    steps:
+      - name: Checkout canonical fork main; never test another branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify owner, source and exact checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "KaranBarua01/lynx"
+          test "$(git branch --show-current)" = "main"
+          echo "LYNX cutover validation source: $GITHUB_REPOSITORY"
+          echo "LYNX cutover validation sha: $(git rev-parse HEAD)"
+          echo "NO DEPLOY: read-only validation; no Cloudflare credentials supplied"
+
+      - name: Setup locked Node toolchain
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Chromium system dependencies for real browser checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes playwright@1.55.0 install-deps chromium
+
+      - name: Execute canonical complete LYNX CI, browser tests and both Worker dry-runs
+        shell: bash
+        run: bash scripts/lynx-cloudflare-validate.sh
+
+      - name: Record verified main SHA
+        if: success()
+        shell: bash
+        run: |
+          echo "## LYNX fork main: full validation passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Repository: `$GITHUB_REPOSITORY`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit: `$(git rev-parse HEAD)`" >> "$GITHUB_STEP_SUMMARY"
+          echo "No production deployment, version upload or mutation was performed." >> "$GITHUB_STEP_SUMMARY"
