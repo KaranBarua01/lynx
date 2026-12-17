@@ -85,7 +85,10 @@ try{
   })
   await page.goto(base+'/story/workspace',{waitUntil:'domcontentloaded'})
   const main=page.locator('main[data-story-section="sdr-management"]')
-  await main.getByRole('button',{name:'Meeting Register',exact:true}).click()
+  const tlTabs=page.getByRole('navigation',{name:'SDR TL workspaces'})
+  // TLs reach the register through the Operations workspace; ATLs keep the management rail.
+  if(role==='tl'){await tlTabs.getByRole('button',{name:/Operations$/}).click();await main.getByRole('button',{name:'Meeting register',exact:true}).click()}
+  else await main.getByRole('button',{name:'Meeting Register',exact:true}).click()
   const register=main.getByRole('region',{name:'Management Meeting Register',exact:true})
   await register.getByRole('button',{name:'Manage meeting 101',exact:true}).waitFor()
    await register.getByRole('columnheader',{name:'Mobile / contact number',exact:false}).waitFor()
@@ -160,10 +163,11 @@ try{
   await native.getByRole('button',{name:'Close',exact:true}).click()
   await native.waitFor({state:'hidden'})
   // The performance drawer is now the only historical QBO index.
-  await main.getByRole('button',{name:role==='atl'?'Cluster Control Centre':'SDR TL Control Centre',exact:true}).click()
+  if(role==='tl')await tlTabs.getByRole('button',{name:/Performance$/}).click()
+  else await main.getByRole('button',{name:'Cluster Control Centre',exact:true}).click()
   assert.equal(await main.getByRole('button',{name:'Team QBO Records',exact:true}).count(),0)
   assert.equal(await main.getByRole('region',{name:'Verified team QBOs',exact:true}).count(),0)
-  await main.getByRole('button',{name:'SDR Performance',exact:true}).click()
+  await main.getByRole('button',{name:role==='atl'?'SDR Performance':'SDR performance',exact:true}).click()
   const period=main.getByRole('combobox',{name:'Performance period',exact:true})
   await period.selectOption('lastMonth')
   const figures=main.locator('details.story-chart-details')
