@@ -1,6 +1,13 @@
 name: LYNX - upload version only (Cloudflare promotion)
 
 on:
+  # GitHub Actions must index this manual release workflow on the fork.
+  # This push event ONLY registers the workflow: the deploy job is explicitly
+  # forbidden to run unless a manually dispatched request passes all guards.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/deploy-lynx.yml"
   workflow_dispatch:
     inputs:
       source_ref:
@@ -24,7 +31,7 @@ concurrency:
 jobs:
   deploy:
     name: Build and deploy LYNX
-    if: ${{ inputs.confirm_production_sync }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_production_sync }}
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
