@@ -34,7 +34,9 @@ export type CallInsights={
 
 const zero=():Counts=>({calls:0,connected:0,conversations:0,talkSeconds:0,talkUnknown:0,statusUnknown:0})
 const add=(c:Counts,r:MinuteRow)=>{c.calls+=r.calls;c.connected+=r.connected;c.conversations+=r.conversations;c.talkSeconds+=r.talk_seconds;c.talkUnknown+=r.talk_unknown;c.statusUnknown+=r.status_unknown}
-export const normalizeCallerName=(name:string|null|undefined)=>String(name??'').trim().replace(/\s+/g,' ').toLowerCase()
+/** Plain-matching rule (SAGI name review, table A): case, spacing and punctuation
+ * only. Apostrophes are dropped; `.`, `-`, `_` and `,` separate words. */
+export const normalizeCallerName=(name:string|null|undefined)=>String(name??'').toLowerCase().replace(/[\u2019']/g,'').replace(/[.\-_,]/g,' ').replace(/\s+/g,' ').trim()
 const pad=(n:number)=>String(n).padStart(2,'0')
 export function validDay(v:string|null|undefined):v is string{
  return !!v&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v

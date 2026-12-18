@@ -54,7 +54,7 @@ function SdrTable({d,showAtl}:{d:Payload;showAtl:boolean}){
   <td className="cin-num">{s.firstCall} – {s.lastCall}</td>
  </tr>:null
  const unmatched=d.sdrs.filter(s=>!s.matched)
- return <div className="cin-tablewrap"><table className="cin-table"><thead><tr><th>SDR</th><th>Calls</th><th>Connected</th><th>Conversations</th><th>Talk time</th><th>Calls / active hour</th><th>Peak minute</th><th>Burst minutes</th><th>First – last call (CT)</th></tr></thead><tbody>{d.sdrs.map(row)}{unmatched.length>0&&<tr className="cin-unmatched"><td><div className="cin-name">No exact-name match<small>{unmatched.length} of {d.sdrs.length} SDRs</small></div></td><td colSpan={8}><p>{unmatched.map(s=>s.name+(showAtl&&s.atlName?' ('+s.atlName+')':'')).join(' · ')}</p><p>Not counted as zero. Their SAGI caller name may be spelled differently, or no calls were synced.</p></td></tr>}</tbody></table></div>
+ return <div className="cin-tablewrap"><table className="cin-table"><thead><tr><th>SDR</th><th>Calls</th><th>Connected</th><th>Conversations</th><th>Talk time</th><th>Calls / active hour</th><th>Peak minute</th><th>Burst minutes</th><th>First – last call (CT)</th></tr></thead><tbody>{d.sdrs.map(row)}{unmatched.length>0&&<tr className="cin-unmatched"><td><div className="cin-name">No calls on this day<small>{unmatched.length} of {d.sdrs.length} SDRs</small></div></td><td colSpan={8}><p>{unmatched.map(s=>s.name+(showAtl&&s.atlName?' ('+s.atlName+')':'')).join(' · ')}</p><p>No SAGI calls under their name on this day. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.</p></td></tr>}</tbody></table></div>
 }
 
 export function CallInsights({role,preview}:{role:ManagementRole;preview?:{role:ManagementRole;manager:number}}){
@@ -79,7 +79,7 @@ export function CallInsights({role,preview}:{role:ManagementRole;preview?:{role:
   {error&&<p role="alert" className="ss-error">{error} <button type="button" onClick={()=>setReload(n=>n+1)}>Retry</button></p>}
   {d&&t&&<>
    <div className="ss-stats cin-stats">
-    <Stat label="Calls" value={fmt(t.calls)} detail={t.matchedSdrs+' of '+t.sdrs+' SDRs matched by exact name'}/>
+    <Stat label="Calls" value={fmt(t.calls)} detail={t.matchedSdrs+' of '+t.sdrs+' SDRs with SAGI calls'}/>
     <Stat label="Connections" value={fmt(t.connected)} detail={pct(t.connected,t.calls)+' of calls · status completed'}/>
     <Stat label="Conversations" value={fmt(t.conversations)} detail={pct(t.conversations,t.calls)+' · connected ≥ '+CONVERSATION_SECONDS+' s'}/>
     <Stat label="Talk time" value={duration(t.talkSeconds)} detail={t.talkUnknown?t.talkUnknown+' connected calls without duration':'Connected seconds, completed calls'}/>
@@ -101,17 +101,17 @@ export function CallInsights({role,preview}:{role:ManagementRole;preview?:{role:
      </dl>
      {d.unattributed&&<p className="cin-note">Unattributed calls may include your team. They stay out of SDR rows until a name is confirmed; {fmt(d.unattributed.connected)} connected, {fmt(d.unattributed.conversations)} conversations.</p>}
     </section>:<section className="cin-panel"><header><h3>Cluster scope</h3><p>Every figure here counts only calls by your own SDRs.</p></header>
-     <dl className="cin-recon"><div><dt>Your SDRs<small>Current verified reporting lines</small></dt><dd>{fmt(t.sdrs)}</dd></div><div><dt>Matched by exact SAGI name</dt><dd>{fmt(t.matchedSdrs)}</dd></div><div className="cin-recon-total"><dt>Calls by your SDRs</dt><dd>{fmt(t.calls)}</dd></div></dl>
+     <dl className="cin-recon"><div><dt>Your SDRs<small>Current verified reporting lines</small></dt><dd>{fmt(t.sdrs)}</dd></div><div><dt>With SAGI calls on this day</dt><dd>{fmt(t.matchedSdrs)}</dd></div><div className="cin-recon-total"><dt>Calls by your SDRs</dt><dd>{fmt(t.calls)}</dd></div></dl>
      <p className="cin-note">Other teams’ calls, and calls whose SAGI caller name matches no employee, are not shown in the cluster view. Your TL sees the department reconciliation.</p>
     </section>}
    </div>
    <section className="cin-panel"><header><h3>Calls per minute</h3><p>Team calls in each US Central minute. Highlighted minutes include an SDR placing more than {BURST_CALLS_PER_MINUTE} calls. Busiest: {t.peakMinute?t.peakMinute.calls+' calls at '+t.peakMinute.minute:'—'}; active {fmt(t.activeMinutes)} minutes, {t.firstCall??'—'} – {t.lastCall??'—'}.</p></header><MinuteChart d={d}/></section>
-   <section className="cin-panel"><header><h3>By SDR</h3><p>Exact SAGI caller name to your current team. Calls per active hour divides calls by the clock hours with at least one call.</p></header><SdrTable d={d} showAtl={d.role==='TL'}/></section>
+   <section className="cin-panel"><header><h3>By SDR</h3><p>SAGI caller name to your current team, exact after ignoring case, spacing and punctuation. Calls per active hour divides calls by the clock hours with at least one call.</p></header><SdrTable d={d} showAtl={d.role==='TL'}/></section>
    <section className="cin-panel"><header><h3>Missed inbound calls</h3><p>Inbound calls not completed, by workspace mapped to your clients. Workspaces can be shared or reused, so treat client names as indicative.</p></header>
     {d.missedInbound.workspaces.length?<div className="cin-tablewrap"><table className="cin-table"><thead><tr><th>Client</th><th>Workspace</th><th>Missed</th><th>Inbound</th></tr></thead><tbody>{d.missedInbound.workspaces.map(w=><tr key={w.workspace}><td>{w.client}</td><td className="cin-muted">{w.workspace}</td><td className="cin-num" data-warning={w.missed>0?'true':undefined}>{fmt(w.missed)}</td><td className="cin-num">{fmt(w.inbound)}</td></tr>)}</tbody></table></div>:<p className="cin-empty">No inbound calls on workspaces mapped to your clients.</p>}
     {d.missedInbound.org!==null&&<p className="cin-note">Org-wide: {fmt(d.missedInbound.org)} missed of {fmt(d.missedInbound.orgInbound)} inbound{d.missedInbound.unmappedWorkspaces?' · '+d.missedInbound.unmappedWorkspaces+' workspaces with missed calls have no client mapping':''}.</p>}
    </section>
-   <p className="ss-foot">Times are US Central, from each call’s UTC start. Connection = call status completed. Conversation = completed and at least {CONVERSATION_SECONDS} seconds connected. Talk time = connected seconds on completed calls; it can include gatekeepers and excludes ring time. Attribution uses exact caller names only, so missing or unmatched activity is not zero.</p>
+   <p className="ss-foot">Times are US Central, from each call’s UTC start. Connection = call status completed. Conversation = completed and at least {CONVERSATION_SECONDS} seconds connected. Talk time = connected seconds on completed calls; it can include gatekeepers and excludes ring time. Attribution matches caller names exactly after ignoring case, spacing and punctuation, with no fuzzy matching, so missing or unmatched activity is not zero.</p>
   </>}
  </section>
 }

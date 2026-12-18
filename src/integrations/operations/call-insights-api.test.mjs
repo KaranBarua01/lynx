@@ -23,6 +23,13 @@ test('US Central day window follows daylight time and stored UTC dates',()=>{
  assert.equal(normalizeCallerName('  Ojas   SINGH '),'ojas singh')
 })
 
+test('caller names match exactly after case, spacing and punctuation only, never fuzzily',()=>{
+ for(const [sagi,employee] of [['Amal Sudhir','Amal sudhir'],['  amal   SUDHIR ','Amal sudhir'],['K. Ravi','K Ravi'],["D'Souza Anil",'DSouza Anil'],['Jean-Luc_Roy,','Jean Luc Roy']])assert.equal(normalizeCallerName(sagi),normalizeCallerName(employee),sagi)
+ for(const [sagi,employee] of [['Saranya Ch','CH Saranya'],['Prarthana S','Prarthana Santhosh'],['Jeet Kumar','Jeetender Kumar'],['Harshvardhan Jadhav','Harshvardhan Sunil Jadhav']])assert.notEqual(normalizeCallerName(sagi),normalizeCallerName(employee),sagi)
+ const result=buildCallInsights({day:'2026-12-16',level:'ATL',rows:[{sdr_name:'Amal Sudhir',minute_utc:'2026-12-16T14:00',direction:'outbound',calls:4,connected:2,conversations:1,talk_seconds:70,talk_unknown:0,status_unknown:0}],inbound:[],workspaces:[],employees:[{user_id:1114,names:['Amal sudhir']}],team:[{id:1114,name:'Amal sudhir',atlId:2,atlName:'Ana'}],teamAtls:[2]})
+ assert.equal(result.team.calls,4);assert.equal(result.sdrs[0].matched,true)
+})
+
 function fixtureDb(){
  const sql=new DatabaseSync(':memory:');sql.exec(callLogs)
  const insert=sql.prepare("INSERT INTO sagi_call_logs(workspace_label,sagi_call_id,sdr_name,started_at_utc,call_date_local,call_hour_local,call_timezone,direction,call_status,duration_seconds,contact_number,contact_email,call_recording_url) VALUES(?,?,?,?,?,?,'UTC',?,?,?,'+15550100','buyer@example.test','https://recording.example.test/x')")
