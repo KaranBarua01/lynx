@@ -27,7 +27,7 @@ export const inboundSql="SELECT workspace_label,COUNT(*) calls,SUM(CASE WHEN cal
 export const freshnessSql="SELECT max(started_at_utc) last_call_utc,max(last_seen_at_utc) last_sync_utc FROM sagi_call_logs WHERE call_date_local>=?"
 export const workspaceSql="SELECT w.workspace_label,w.client_id,coalesce(nullif(trim(c.display_name),''),c.account_key) client_name,coalesce(a.atl_id,t.atl_id) atl_id "+
  "FROM v_identity_sagi_workspaces_current w JOIN client_registry c ON c.client_id=w.client_id LEFT JOIN sdr_call_allocation a ON a.id=w.client_id LEFT JOIN client_team_assignments t ON t.client_id=w.client_id WHERE w.resolution='MATCHED_ACCOUNT_KEY'"
-export const employeeSql="SELECT u.user_id,u.display_name,p.name full_name FROM user_registry u LEFT JOIN org_people p ON p.member_id=u.slack_member_id"
+export const employeeSql="SELECT u.user_id,u.display_name,p.name full_name,u.sagi_caller_name FROM user_registry u LEFT JOIN org_people p ON p.member_id=u.slack_member_id"
 
 async function rateLimit(env:Pick<OtpEnv,'LYNX_ALLOCATION_RATE_LIMITER'|'LYNX_OTP_RATE_LIMITER'>,hash:string):Promise<Response|null>{
  const limiter=env.LYNX_ALLOCATION_RATE_LIMITER??env.LYNX_OTP_RATE_LIMITER
@@ -77,7 +77,7 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   ])
   if([minuteResult,inboundResult,workspaceResult,employeeResult,freshResult].some(r=>!r.success))return fail('SAGI call source unavailable. No activity was inferred.',503)
   const rows=minuteResult.results as unknown as MinuteRow[]
-  const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name].filter((n):n is string=>typeof n==='string')}))
+  const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name,r.sagi_caller_name].filter((n):n is string=>typeof n==='string')}))
   const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
   const insights=buildCallInsights({day,level:verifiedRole,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team,teamAtls:scope.atls,truncated:rows.length>=MINUTE_ROW_LIMIT})
   const fresh=(freshResult.results as Row[])[0]??{}

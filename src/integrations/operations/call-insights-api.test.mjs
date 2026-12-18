@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
+import {readFileSync} from 'node:fs'
 import {handleCallInsights,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {buildCallInsights,chicagoDayWindow,chicagoClock,normalizeCallerName,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
@@ -113,4 +114,30 @@ test('ATL view carries only its own SDRs and its own clients, never org-wide or 
   const body=JSON.stringify(result)
   for(const outsider of ['Ben Ode','Other Team','Typo Name','Logan Roliff','Beta','W2','W3'])assert.ok(!body.includes(outsider),outsider+' must not reach the ATL view')
  }finally{sql.close()}
+})
+
+const migration=readFileSync(new URL('../../../operations/schema-plans/user-registry-sagi-caller-name-20261218.sql',import.meta.url),'utf8')
+const rollback=readFileSync(new URL('../../../operations/schema-plans/user-registry-sagi-caller-name-20261218-rollback.sql',import.meta.url),'utf8')
+test('SAGI caller name column is additive, filled for confirmed employees and reversible',()=>{
+ const sql=new DatabaseSync(':memory:');try{
+  sql.exec("CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,slack_member_id TEXT NOT NULL UNIQUE,display_name TEXT); CREATE TABLE org_people(member_id TEXT,name TEXT); INSERT INTO user_registry VALUES(1043,'U1','Muksidul I'),(1031,'U2','Jeetender Kumar'),(1182,'U3','Prarthana Santhosh'),(1006,'U4','Tanishqa Chaurasia'),(1028,'U5','Somnath Ramchandra Patil'),(1114,'U6','Amal sudhir'); INSERT INTO org_people VALUES('U1','Muksidul I')")
+  sql.exec(migration)
+  const rows=sql.prepare(employeeSql).all()
+  assert.deepEqual(Object.fromEntries(rows.map(r=>[r.user_id,r.sagi_caller_name])),{1006:'Tanishqa C',1028:'Somnath Patil',1031:'Jeet Kumar',1043:'MUKSIDUL ISLAM',1114:null,1182:'Prarthana S'})
+  assert.throws(()=>sql.exec("UPDATE user_registry SET sagi_caller_name=' padded ' WHERE user_id=1114"),/CHECK/)
+  sql.exec(rollback)
+  assert.ok(!sql.prepare("SELECT name FROM pragma_table_info('user_registry')").all().some(c=>c.name==='sagi_caller_name'))
+  assert.equal(sql.prepare('SELECT count(*) n FROM user_registry').get().n,6)
+ }finally{sql.close()}
+})
+
+test('a confirmed SAGI caller name attributes calls only when it maps to exactly one employee',()=>{
+ const row=(name,calls)=>({sdr_name:name,minute_utc:'2026-12-17T14:00',direction:'outbound',calls,connected:0,conversations:0,talk_seconds:0,talk_unknown:0,status_unknown:0})
+ const team=[{id:1043,name:'Muksidul I',atlId:2,atlName:'Ana'},{id:1031,name:'Jeetender Kumar',atlId:2,atlName:'Ana'}]
+ const mapped=buildCallInsights({day:'2026-12-17',level:'TL',rows:[row('MUKSIDUL ISLAM',5),row('jeet  kumar',3),row('Muksidul Islam.',2)],inbound:[],workspaces:[],employees:[{user_id:1043,names:['Muksidul I','MUKSIDUL ISLAM']},{user_id:1031,names:['Jeetender Kumar','Jeet Kumar']}],team,teamAtls:[2]})
+ assert.equal(mapped.team.calls,10);assert.deepEqual(mapped.sdrs.map(s=>[s.id,s.calls]),[[1043,7],[1031,3]]);assert.equal(mapped.reconciliation.unattributed,0)
+ const shared=buildCallInsights({day:'2026-12-17',level:'TL',rows:[row('Jeet Kumar',4)],inbound:[],workspaces:[],employees:[{user_id:1031,names:['Jeetender Kumar','Jeet Kumar']},{user_id:1099,names:['Jeet Kumar']}],team,teamAtls:[2]})
+ assert.equal(shared.team.calls,0);assert.equal(shared.reconciliation.ambiguous,4);assert.equal(shared.sdrs.find(s=>s.id===1031).matched,false)
+ const partial=buildCallInsights({day:'2026-12-17',level:'TL',rows:[row('Jeet',4),row('Muksidul',1)],inbound:[],workspaces:[],employees:[{user_id:1043,names:['Muksidul I','MUKSIDUL ISLAM']},{user_id:1031,names:['Jeetender Kumar','Jeet Kumar']}],team,teamAtls:[2]})
+ assert.equal(partial.team.calls,0);assert.equal(partial.reconciliation.unattributed,5)
 })

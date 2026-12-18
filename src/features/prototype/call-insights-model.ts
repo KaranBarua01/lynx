@@ -59,8 +59,10 @@ export function chicagoDayWindow(day:string){
 /** `minute_utc` is the stored `YYYY-MM-DDTHH:MM` prefix of `started_at_utc`. */
 export function chicagoClock(minuteUtc:string){return chicagoParts(Date.parse(minuteUtc+':00.000Z')).clock}
 
-/** Exact name index (case and spacing only). A name shared by several
- * employees is ambiguous and is never attributed. */
+/** Exact name index over each employee's display name, full name and confirmed
+ * SAGI caller name (`user_registry.sagi_caller_name`), normalized by
+ * `normalizeCallerName`. A name that resolves to several employees is
+ * ambiguous and is never attributed. */
 export function employeeNameIndex(employees:Employee[]){
  const index=new Map<string,Set<number>>()
  for(const e of employees)for(const raw of e.names){const n=normalizeCallerName(raw);if(!n)continue;const s=index.get(n)??new Set<number>();s.add(e.user_id);index.set(n,s)}
