@@ -49,7 +49,7 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
   const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
   const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc),inbound=sql.prepare(inboundSql).all(dates,w.fromUtc,w.toUtc)
   for(const r of rows)for(const k of Object.keys(r))assert.ok(!PRIVATE.includes(k))
-  const result=buildCallInsights({day:'2026-12-17',rows,inbound,
+  const result=buildCallInsights({day:'2026-12-17',level:'TL',rows,inbound,
    workspaces:[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:9}],
    employees:[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben O.','Ben Ode']},{user_id:5,names:['Other Team']},{user_id:6,names:['Missing SDR']}],
    team:[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'},{id:4,name:'Ben O.',atlId:2,atlName:'Ana'},{id:6,name:'Missing SDR',atlId:2,atlName:'Ana'}],teamAtls:[2]})
@@ -69,7 +69,7 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
 })
 
 test('names shared by several employees are never attributed',()=>{
- const result=buildCallInsights({day:'2026-12-17',rows:[{sdr_name:'Sam Lee',minute_utc:'2026-12-17T14:00',direction:'outbound',calls:3,connected:1,conversations:0,talk_seconds:10,talk_unknown:0,status_unknown:0}],inbound:[],workspaces:[],employees:[{user_id:1,names:['Sam Lee']},{user_id:2,names:['sam lee']}],team:[{id:1,name:'Sam Lee',atlId:null,atlName:null}],teamAtls:[]})
+ const result=buildCallInsights({day:'2026-12-17',level:'TL',rows:[{sdr_name:'Sam Lee',minute_utc:'2026-12-17T14:00',direction:'outbound',calls:3,connected:1,conversations:0,talk_seconds:10,talk_unknown:0,status_unknown:0}],inbound:[],workspaces:[],employees:[{user_id:1,names:['Sam Lee']},{user_id:2,names:['sam lee']}],team:[{id:1,name:'Sam Lee',atlId:null,atlName:null}],teamAtls:[]})
  assert.equal(result.reconciliation.ambiguous,3);assert.equal(result.reconciliation.unattributed,3);assert.equal(result.team.calls,0);assert.equal(result.sdrs[0].matched,false);assert.equal(result.missedInbound.team,null)
 })
 
@@ -86,4 +86,24 @@ test('sync timestamps are returned as unambiguous UTC',()=>{
  assert.equal(utcStamp('2026-12-18 11:09:14'),'2026-12-18T11:09:14Z')
  assert.equal(utcStamp('2026-12-18T07:10:51.000Z'),'2026-12-18T07:10:51.000Z')
  assert.equal(utcStamp(null),null)
+})
+
+test('ATL view carries only its own SDRs and its own clients, never org-wide or unattributed calls',()=>{
+ const sql=fixtureDb();try{
+  const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
+  const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc),inbound=sql.prepare(inboundSql).all(dates,w.fromUtc,w.toUtc)
+  const result=buildCallInsights({day:'2026-12-17',level:'ATL',rows,inbound,
+   workspaces:[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:9}],
+   employees:[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben Ode']},{user_id:5,names:['Other Team']}],
+   team:[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'}],teamAtls:[2]})
+  assert.equal(result.level,'ATL')
+  assert.equal(result.reconciliation,null);assert.equal(result.unattributed,null)
+  assert.equal(result.missedInbound.org,null);assert.equal(result.missedInbound.orgInbound,null);assert.equal(result.missedInbound.unmappedWorkspaces,null)
+  assert.deepEqual(result.missedInbound.workspaces.map(x=>x.workspace),['W1']);assert.equal(result.missedInbound.team,1)
+  assert.equal(result.team.calls,11);assert.deepEqual(result.sdrs.map(s=>s.id),[1])
+  assert.equal(result.hours.reduce((n,h)=>n+h.calls,0),11);assert.equal(result.minutes.reduce((n,m)=>n+m.calls,0),11)
+  assert.deepEqual(result.team.peakMinute,{minute:'08:11',calls:7,sdrs:1,burstSdrs:1})
+  const body=JSON.stringify(result)
+  for(const outsider of ['Ben Ode','Other Team','Typo Name','Logan Roliff','Beta','W2','W3'])assert.ok(!body.includes(outsider),outsider+' must not reach the ATL view')
+ }finally{sql.close()}
 })

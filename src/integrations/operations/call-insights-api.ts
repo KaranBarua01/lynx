@@ -79,7 +79,7 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const rows=minuteResult.results as unknown as MinuteRow[]
   const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name].filter((n):n is string=>typeof n==='string')}))
   const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
-  const insights=buildCallInsights({day,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team,teamAtls:scope.atls,truncated:rows.length>=MINUTE_ROW_LIMIT})
+  const insights=buildCallInsights({day,level:verifiedRole,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team,teamAtls:scope.atls,truncated:rows.length>=MINUTE_ROW_LIMIT})
   const fresh=(freshResult.results as Row[])[0]??{}
   return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
  }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}

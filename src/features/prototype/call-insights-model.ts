@@ -23,9 +23,12 @@ export type CallInsights={
  day:string;zone:string;window:{fromUtc:string;toUtc:string}
  team:Counts&{sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:string|null;lastCall:string|null}
  hours:HourInsight[];minutes:MinuteInsight[];sdrs:SdrInsight[]
- reconciliation:{total:number;team:number;otherEmployees:number;unattributed:number;unattributedNames:number;ambiguous:number;noAgent:number;excludedNonSdr:number}
- unattributed:Counts
- missedInbound:{org:number;orgInbound:number;team:number|null;workspaces:{workspace:string;clientId:number;client:string;missed:number;inbound:number}[];unmappedWorkspaces:number}
+ /** ATL (cluster) views carry only their own SDRs' calls and their own clients'
+  * missed inbound; org-wide reconciliation and unattributed figures are null. */
+ level:'ATL'|'TL'
+ reconciliation:{total:number;team:number;otherEmployees:number;unattributed:number;unattributedNames:number;ambiguous:number;noAgent:number;excludedNonSdr:number}|null
+ unattributed:Counts|null
+ missedInbound:{org:number|null;orgInbound:number|null;team:number|null;workspaces:{workspace:string;clientId:number;client:string;missed:number;inbound:number}[];unmappedWorkspaces:number|null}
  truncated:boolean
 }
 
@@ -62,7 +65,8 @@ export function employeeNameIndex(employees:Employee[]){
  return index
 }
 
-export function buildCallInsights({day,rows,inbound,workspaces,employees,team,teamAtls,truncated=false}:{day:string;rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];truncated?:boolean}):CallInsights{
+export function buildCallInsights({day,level,rows,inbound,workspaces,employees,team,teamAtls,truncated=false}:{day:string;level:'ATL'|'TL';rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];truncated?:boolean}):CallInsights{
+ const cluster=level==='ATL'
  const index=employeeNameIndex(employees),members=new Map(team.map(m=>[m.id,m])),clock=new Map<string,string>()
  const ct=(m:string)=>{let c=clock.get(m);if(c===undefined){c=chicagoClock(m);clock.set(m,c)}return c}
  const rec={total:0,team:0,otherEmployees:0,unattributed:0,ambiguous:0,noAgent:0,excludedNonSdr:0},unmatchedNames=new Set<string>(),unattributed=zero()
@@ -102,9 +106,10 @@ export function buildCallInsights({day,rows,inbound,workspaces,employees,team,te
   day,zone:CALL_INSIGHTS_ZONE,window:(({fromUtc,toUtc})=>({fromUtc,toUtc}))(chicagoDayWindow(day)),
   team:{...teamCounts,sdrs:team.length,matchedSdrs:sdrs.filter(s=>s.matched).length,activeMinutes:minuteList.length,peakMinute,peakHour,burstMinutes:sdrs.reduce((n,s)=>n+s.burstMinutes,0),firstCall:minuteList[0]?.minute??null,lastCall:minuteList.at(-1)?.minute??null},
   hours:hourList,minutes:minuteList,sdrs,
-  reconciliation:{...rec,unattributedNames:unmatchedNames.size},
-  unattributed,
-  missedInbound:{org:inbound.reduce((n,r)=>n+r.missed,0),orgInbound:inbound.reduce((n,r)=>n+r.calls,0),team:teamAtls.length?teamWorkspaces.reduce((n,r)=>n+r.missed,0):null,workspaces:teamWorkspaces,unmappedWorkspaces:inbound.filter(r=>r.missed>0&&!byWorkspace.has(r.workspace_label)).length},
+  level,
+  reconciliation:cluster?null:{...rec,unattributedNames:unmatchedNames.size},
+  unattributed:cluster?null:unattributed,
+  missedInbound:{org:cluster?null:inbound.reduce((n,r)=>n+r.missed,0),orgInbound:cluster?null:inbound.reduce((n,r)=>n+r.calls,0),team:teamAtls.length?teamWorkspaces.reduce((n,r)=>n+r.missed,0):null,workspaces:teamWorkspaces,unmappedWorkspaces:cluster?null:inbound.filter(r=>r.missed>0&&!byWorkspace.has(r.workspace_label)).length},
   truncated
  }
 }
