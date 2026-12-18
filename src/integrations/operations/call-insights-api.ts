@@ -1,5 +1,6 @@
 import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
 import {managementScope,type Line,type ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
+import type {TeamMember} from '../../features/prototype/call-insights-model.ts'
 import {actorSql,directorySql,hierarchySql} from './call-allocation-api.ts'
 import {ctToday} from './prototype.ts'
 import {buildCallInsights,chicagoDayWindow,shiftDay,validDay,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
@@ -29,6 +30,32 @@ export const workspaceSql="SELECT w.workspace_label,w.client_id,coalesce(nullif(
  "FROM v_identity_sagi_workspaces_current w JOIN client_registry c ON c.client_id=w.client_id LEFT JOIN sdr_call_allocation a ON a.id=w.client_id LEFT JOIN client_team_assignments t ON t.client_id=w.client_id WHERE w.resolution='MATCHED_ACCOUNT_KEY'"
 export const employeeSql="SELECT u.user_id,u.display_name,p.name full_name,u.sagi_caller_name FROM user_registry u LEFT JOIN org_people p ON p.member_id=u.slack_member_id"
 
+type Scope=NonNullable<ReturnType<typeof managementScope>>
+export type CallFocus={type:'department'|'cluster'|'atl'|'sdr';id:number|null;name:string|null}
+/** Narrows a verified management scope to one selection. A TL may pick any ATL
+ * or SDR in their department; an ATL only their own SDRs. Anything else is null. */
+export function resolveFocus(raw:string|null,role:ManagementRole,scope:Scope,name:(id:number)=>string|null):{focus:CallFocus;level:'ATL'|'TL'|'SDR';team:TeamMember[];teamAtls:number[]}|null{
+ const atlOf=(id:number)=>scope.sdrAtl[String(id)]??null
+ const team=(ids:number[])=>ids.map(id=>({id,name:name(id)??'SDR #'+id,atlId:atlOf(id),atlName:atlOf(id)===null?null:name(atlOf(id)!)}))
+ if(raw===null||raw==='')return {focus:{type:role==='TL'?'department':'cluster',id:null,name:null},level:role,team:team(scope.sdrs),teamAtls:scope.atls}
+ const m=/^(atl|sdr):([1-9]\d{0,15})$/.exec(raw)
+ if(!m)return null
+ const id=Number(m[2])
+ if(m[1]==='atl'){
+  if(role!=='TL'||!scope.atls.includes(id))return null
+  return {focus:{type:'atl',id,name:name(id)},level:'ATL',team:team(scope.sdrs.filter(s=>atlOf(s)===id)),teamAtls:[id]}
+ }
+ if(!scope.sdrs.includes(id))return null
+ return {focus:{type:'sdr',id,name:name(id)},level:'SDR',team:team([id]),teamAtls:[]}
+}
+export function focusOptions(role:ManagementRole,scope:Scope,name:(id:number)=>string|null){
+ const byName=(a:{name:string},b:{name:string})=>a.name.localeCompare(b.name)
+ return {
+  atls:role==='TL'?scope.atls.map(id=>({id,name:name(id)??'ATL #'+id,sdrs:scope.sdrs.filter(s=>scope.sdrAtl[String(s)]===id).length})).sort(byName):[],
+  sdrs:scope.sdrs.map(id=>({id,name:name(id)??'SDR #'+id,atlId:scope.sdrAtl[String(id)]??null})).sort(byName)
+ }
+}
+
 async function rateLimit(env:Pick<OtpEnv,'LYNX_ALLOCATION_RATE_LIMITER'|'LYNX_OTP_RATE_LIMITER'>,hash:string):Promise<Response|null>{
  const limiter=env.LYNX_ALLOCATION_RATE_LIMITER??env.LYNX_OTP_RATE_LIMITER
  if(!limiter)return fail('Call insights rate protection unavailable',503)
@@ -41,7 +68,7 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
  if(url.pathname!==CALL_INSIGHTS_PATH)return fail('Not found',404)
  if(request.headers.get('Sec-Fetch-Site')==='cross-site')return fail('Cross-site request denied',403)
  if(request.method!=='GET')return fail('Method not allowed',405)
- if([...params.keys()].some(k=>!['day','preview','manager'].includes(k)||params.getAll(k).length!==1))return fail('Unexpected call insights query')
+ if([...params.keys()].some(k=>!['day','preview','manager','focus'].includes(k)||params.getAll(k).length!==1))return fail('Unexpected call insights query')
  try{
   const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
   if(!hash||!role)return fail('Verified LYNX login required',401)
@@ -67,7 +94,8 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const scope=managementScope(directory,lines,verifiedRole,root)
   if(!scope)return fail('Verified SDR management scope unavailable',403)
   const name=(id:number)=>directory.find(p=>p.user_id===id)?.display_name??null
-  const team=scope.sdrs.map(id=>({id,name:name(id)??'SDR #'+id,atlId:scope.sdrAtl[String(id)]??null,atlName:name(scope.sdrAtl[String(id)])}))
+  const selection=resolveFocus(params.get('focus'),verifiedRole,scope,name)
+  if(!selection)return fail('Selection is outside your verified team',403)
   const window=chicagoDayWindow(day),dates=JSON.stringify(window.utcDates)
   const [minuteResult,inboundResult,workspaceResult,employeeResult,freshResult]=await db.batch([
    db.prepare(minuteSql).bind(dates,window.fromUtc,window.toUtc),
@@ -79,8 +107,8 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const rows=minuteResult.results as unknown as MinuteRow[]
   const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name,r.sagi_caller_name].filter((n):n is string=>typeof n==='string')}))
   const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
-  const insights=buildCallInsights({day,level:verifiedRole,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team,teamAtls:scope.atls,truncated:rows.length>=MINUTE_ROW_LIMIT})
+  const insights=buildCallInsights({day,level:selection.level,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,truncated:rows.length>=MINUTE_ROW_LIMIT})
   const fresh=(freshResult.results as Row[])[0]??{}
-  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
+  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,options:focusOptions(verifiedRole,scope,name),today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
  }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}
 }

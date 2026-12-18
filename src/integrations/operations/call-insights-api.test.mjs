@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {buildCallInsights,chicagoDayWindow,chicagoClock,normalizeCallerName,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
@@ -140,4 +140,35 @@ test('a confirmed SAGI caller name attributes calls only when it maps to exactly
  assert.equal(shared.team.calls,0);assert.equal(shared.reconciliation.ambiguous,4);assert.equal(shared.sdrs.find(s=>s.id===1031).matched,false)
  const partial=buildCallInsights({day:'2026-12-17',level:'TL',rows:[row('Jeet',4),row('Muksidul',1)],inbound:[],workspaces:[],employees:[{user_id:1043,names:['Muksidul I','MUKSIDUL ISLAM']},{user_id:1031,names:['Jeetender Kumar','Jeet Kumar']}],team,teamAtls:[2]})
  assert.equal(partial.team.calls,0);assert.equal(partial.reconciliation.unattributed,5)
+})
+
+const deptScope={atls:[2,9],sdrs:[1,4],ids:[3,2,9,1,4],sdrAtl:{'1':2,'4':9}},clusterScope={atls:[2],sdrs:[1],ids:[2,1],sdrAtl:{'1':2}}
+const staffName=id=>({1:'Asha Rao',2:'Ana',3:'Tara',4:'Ben Ode',9:'Ira'})[id]??null
+test('call activity selections stay inside the verified TL department or ATL cluster',()=>{
+ assert.deepEqual(resolveFocus(null,'TL',deptScope,staffName).team.map(m=>m.id),[1,4])
+ const cluster=resolveFocus('atl:2','TL',deptScope,staffName);assert.equal(cluster.level,'ATL');assert.deepEqual(cluster.team.map(m=>m.id),[1]);assert.deepEqual(cluster.teamAtls,[2]);assert.deepEqual(cluster.focus,{type:'atl',id:2,name:'Ana'})
+ const sdr=resolveFocus('sdr:4','TL',deptScope,staffName);assert.equal(sdr.level,'SDR');assert.deepEqual(sdr.team,[{id:4,name:'Ben Ode',atlId:9,atlName:'Ira'}]);assert.deepEqual(sdr.teamAtls,[])
+ for(const bad of ['atl:99','sdr:55','sdr:2','atl:1','team:2','atl:2 ','sdr:-4','sdr:04','sdr:1&x'])assert.equal(resolveFocus(bad,'TL',deptScope,staffName),null,bad)
+ assert.equal(resolveFocus(null,'ATL',clusterScope,staffName).focus.type,'cluster')
+ assert.deepEqual(resolveFocus('sdr:1','ATL',clusterScope,staffName).team.map(m=>m.id),[1])
+ for(const bad of ['atl:2','atl:9','sdr:4'])assert.equal(resolveFocus(bad,'ATL',clusterScope,staffName),null,bad)
+ assert.deepEqual(focusOptions('ATL',clusterScope,staffName),{atls:[],sdrs:[{id:1,name:'Asha Rao',atlId:2}]})
+ assert.deepEqual(focusOptions('TL',deptScope,staffName).atls,[{id:2,name:'Ana',sdrs:1},{id:9,name:'Ira',sdrs:1}])
+})
+
+test('a selected cluster or SDR never carries another cluster or SDR’s calls',()=>{
+ const sql=fixtureDb();try{
+  const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
+  const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc),inbound=sql.prepare(inboundSql).all(dates,w.fromUtc,w.toUtc)
+  const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:9}]
+  const employees=[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben Ode']},{user_id:5,names:['Other Team']}]
+  const view=focus=>{const s=resolveFocus(focus,'TL',deptScope,staffName);return buildCallInsights({day:'2026-12-17',level:s.level,rows,inbound,workspaces,employees,team:s.team,teamAtls:s.teamAtls})}
+  const ana=view('atl:2'),anaBody=JSON.stringify(ana)
+  assert.equal(ana.team.calls,11);assert.equal(ana.reconciliation,null);assert.deepEqual(ana.missedInbound.workspaces.map(x=>x.workspace),['W1'])
+  for(const outsider of ['Ben Ode','Ira','Beta','W2','Other Team','Typo Name','Logan Roliff'])assert.ok(!anaBody.includes(outsider),outsider)
+  const ben=view('sdr:4'),benBody=JSON.stringify(ben)
+  assert.equal(ben.level,'SDR');assert.equal(ben.team.calls,1);assert.deepEqual(ben.hours.map(h=>[h.hour,h.calls]),[[8,1]]);assert.equal(ben.team.firstCall,'08:11')
+  assert.equal(ben.reconciliation,null);assert.equal(ben.unattributed,null);assert.equal(ben.missedInbound.team,null);assert.deepEqual(ben.missedInbound.workspaces,[])
+  for(const outsider of ['Asha Rao','Alpha','W1','Other Team','Typo Name'])assert.ok(!benBody.includes(outsider),outsider)
+ }finally{sql.close()}
 })

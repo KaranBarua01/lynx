@@ -45,3 +45,10 @@
 .cin-unmatched p:first-child{color:var(--og-text)}
 .cin-unmatched .cin-name{color:var(--og-text)}
 @media(max-width:980px){.cin-grid{grid-template-columns:1fr}.cin-root .cin-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.cin-focus{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;padding:8px 10px;border:1px solid var(--og-line);border-radius:12px;background:var(--og-paper)}
+.cin-focus label{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--og-muted)}
+.cin-focus select{min-width:280px;max-width:100%;font-size:13px;color:var(--og-text)}
+.cin-link{all:unset;cursor:pointer;color:var(--og-text);font-weight:600;border-bottom:1px dotted var(--og-muted)}
+.cin-link:hover,.cin-link:focus-visible{color:var(--og-accent-read);border-bottom-color:var(--og-accent-read)}
+.cin-row-link{cursor:pointer}
+.cin-row-link:hover td{background:color-mix(in srgb,var(--og-accent-read) 5%,transparent)}

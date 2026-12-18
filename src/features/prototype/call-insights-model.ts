@@ -23,9 +23,10 @@ export type CallInsights={
  day:string;zone:string;window:{fromUtc:string;toUtc:string}
  team:Counts&{sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:string|null;lastCall:string|null}
  hours:HourInsight[];minutes:MinuteInsight[];sdrs:SdrInsight[]
- /** ATL (cluster) views carry only their own SDRs' calls and their own clients'
-  * missed inbound; org-wide reconciliation and unattributed figures are null. */
- level:'ATL'|'TL'
+ /** ATL (cluster) and SDR views carry only the selected SDRs' calls; org-wide
+  * reconciliation and unattributed figures are null. An SDR view carries no
+  * missed inbound, which belongs to client workspaces, not to one SDR. */
+ level:'ATL'|'TL'|'SDR'
  reconciliation:{total:number;team:number;otherEmployees:number;unattributed:number;unattributedNames:number;ambiguous:number;noAgent:number;excludedNonSdr:number}|null
  unattributed:Counts|null
  missedInbound:{org:number|null;orgInbound:number|null;team:number|null;workspaces:{workspace:string;clientId:number;client:string;missed:number;inbound:number}[];unmappedWorkspaces:number|null}
@@ -69,8 +70,8 @@ export function employeeNameIndex(employees:Employee[]){
  return index
 }
 
-export function buildCallInsights({day,level,rows,inbound,workspaces,employees,team,teamAtls,truncated=false}:{day:string;level:'ATL'|'TL';rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];truncated?:boolean}):CallInsights{
- const cluster=level==='ATL'
+export function buildCallInsights({day,level,rows,inbound,workspaces,employees,team,teamAtls,truncated=false}:{day:string;level:'ATL'|'TL'|'SDR';rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];truncated?:boolean}):CallInsights{
+ const cluster=level!=='TL'
  const index=employeeNameIndex(employees),members=new Map(team.map(m=>[m.id,m])),clock=new Map<string,string>()
  const ct=(m:string)=>{let c=clock.get(m);if(c===undefined){c=chicagoClock(m);clock.set(m,c)}return c}
  const rec={total:0,team:0,otherEmployees:0,unattributed:0,ambiguous:0,noAgent:0,excludedNonSdr:0},unmatchedNames=new Set<string>(),unattributed=zero()
