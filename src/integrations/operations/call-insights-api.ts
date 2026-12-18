@@ -1,0 +1,86 @@
+import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
+import {managementScope,type Line,type ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
+import {actorSql,directorySql,hierarchySql} from './call-allocation-api.ts'
+import {ctToday} from './prototype.ts'
+import {buildCallInsights,chicagoDayWindow,shiftDay,validDay,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
+
+export const CALL_INSIGHTS_PATH='/api/lynx-call-insights'
+export const MINUTE_ROW_LIMIT=25000
+type Row=Record<string,unknown>
+const reply=(body:unknown,status=200,extra:Record<string,string>={})=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store','Vary':'Cookie','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',...extra}})
+const fail=(error:string,status=400)=>reply({ok:false,error},status)
+const validId=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0
+/** `last_seen_at_utc` uses SQLite's `YYYY-MM-DD HH:MM:SS`, which browsers read as local time. */
+export const utcStamp=(v:unknown)=>typeof v!=='string'||!v?null:/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v)?v.replace(' ','T')+'Z':v
+
+// Explicit columns only. Prospect contact fields, notes and recordings are never read here.
+export const minuteSql="SELECT sdr_name,substr(started_at_utc,1,16) minute_utc,direction,COUNT(*) calls,"+
+ "SUM(CASE WHEN call_status='completed' THEN 1 ELSE 0 END) connected,"+
+ "SUM(CASE WHEN call_status='completed' AND duration_seconds>=30 THEN 1 ELSE 0 END) conversations,"+
+ "SUM(CASE WHEN call_status='completed' THEN coalesce(duration_seconds,0) ELSE 0 END) talk_seconds,"+
+ "SUM(CASE WHEN call_status='completed' AND duration_seconds IS NULL THEN 1 ELSE 0 END) talk_unknown,"+
+ "SUM(CASE WHEN call_status IS NULL THEN 1 ELSE 0 END) status_unknown "+
+ "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? "+
+ "GROUP BY sdr_name,minute_utc,direction ORDER BY minute_utc LIMIT "+MINUTE_ROW_LIMIT
+export const inboundSql="SELECT workspace_label,COUNT(*) calls,SUM(CASE WHEN call_status='completed' THEN 0 ELSE 1 END) missed "+
+ "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? AND direction='inbound' GROUP BY workspace_label"
+export const freshnessSql="SELECT max(started_at_utc) last_call_utc,max(last_seen_at_utc) last_sync_utc FROM sagi_call_logs WHERE call_date_local>=?"
+export const workspaceSql="SELECT w.workspace_label,w.client_id,coalesce(nullif(trim(c.display_name),''),c.account_key) client_name,coalesce(a.atl_id,t.atl_id) atl_id "+
+ "FROM v_identity_sagi_workspaces_current w JOIN client_registry c ON c.client_id=w.client_id LEFT JOIN sdr_call_allocation a ON a.id=w.client_id LEFT JOIN client_team_assignments t ON t.client_id=w.client_id WHERE w.resolution='MATCHED_ACCOUNT_KEY'"
+export const employeeSql="SELECT u.user_id,u.display_name,p.name full_name FROM user_registry u LEFT JOIN org_people p ON p.member_id=u.slack_member_id"
+
+async function rateLimit(env:Pick<OtpEnv,'LYNX_ALLOCATION_RATE_LIMITER'|'LYNX_OTP_RATE_LIMITER'>,hash:string):Promise<Response|null>{
+ const limiter=env.LYNX_ALLOCATION_RATE_LIMITER??env.LYNX_OTP_RATE_LIMITER
+ if(!limiter)return fail('Call insights rate protection unavailable',503)
+ if((await limiter.limit({key:'lynx-call-insights:'+hash.slice(0,24)})).success)return null
+ return reply({ok:false,error:'Call insights request limit reached. Retry after one minute.',retryAfterSeconds:60},429,{'Retry-After':'60'})
+}
+
+export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Response>{
+ const url=new URL(request.url),params=url.searchParams
+ if(url.pathname!==CALL_INSIGHTS_PATH)return fail('Not found',404)
+ if(request.headers.get('Sec-Fetch-Site')==='cross-site')return fail('Cross-site request denied',403)
+ if(request.method!=='GET')return fail('Method not allowed',405)
+ if([...params.keys()].some(k=>!['day','preview','manager'].includes(k)||params.getAll(k).length!==1))return fail('Unexpected call insights query')
+ try{
+  const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
+  if(!hash||!role)return fail('Verified LYNX login required',401)
+  const preview=params.get('preview'),managerParam=params.get('manager')
+  if(preview!==null){
+   if(preview!=='ATL'&&preview!=='TL'||!managerParam||!validId(Number(managerParam))||!await currentLynxPreviewOwner(request,env))return fail('Verified owner preview required',403)
+  }else if(managerParam!==null||role!=='atl'&&role!=='tl')return fail('Verified active SDR ATL or TL required for this view',403)
+  if(!env.injcoedb)return fail('Call data unavailable',503)
+  const db=env.injcoedb,today=ctToday(),day=params.get('day')??today
+  if(!validDay(day)||day>today||day<shiftDay(today,-400))return fail('Choose a valid US Central day up to today')
+  const limited=await rateLimit(env,hash);if(limited)return limited
+  const verifiedRole=(preview??role.toUpperCase()) as ManagementRole
+  const [actorResult,peopleResult,linesResult]=await db.batch([
+   preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(actorSql).bind(hash,verifiedRole,verifiedRole),
+   db.prepare(directorySql),db.prepare(hierarchySql)
+  ])
+  if([actorResult,peopleResult,linesResult].some(r=>!r.success))return fail('Management scope unavailable',503)
+  const actorRows=actorResult.results as Row[]
+  if(actorRows.length!==1||!validId(actorRows[0].user_id))return fail('Verified employee required',403)
+  const root=actorRows[0].user_id
+  const directory=(peopleResult.results as Row[]).map(r=>({user_id:Number(r.user_id),display_name:String(r.display_name),role:String(r.role)}))
+  const lines=(linesResult.results as Row[]).map(r=>({user_id:Number(r.user_id),manager_user_id:Number(r.manager_user_id),relation_scope:String(r.relation_scope)})) as Line[]
+  const scope=managementScope(directory,lines,verifiedRole,root)
+  if(!scope)return fail('Verified SDR management scope unavailable',403)
+  const name=(id:number)=>directory.find(p=>p.user_id===id)?.display_name??null
+  const team=scope.sdrs.map(id=>({id,name:name(id)??'SDR #'+id,atlId:scope.sdrAtl[String(id)]??null,atlName:name(scope.sdrAtl[String(id)])}))
+  const window=chicagoDayWindow(day),dates=JSON.stringify(window.utcDates)
+  const [minuteResult,inboundResult,workspaceResult,employeeResult,freshResult]=await db.batch([
+   db.prepare(minuteSql).bind(dates,window.fromUtc,window.toUtc),
+   db.prepare(inboundSql).bind(dates,window.fromUtc,window.toUtc),
+   db.prepare(workspaceSql),db.prepare(employeeSql),
+   db.prepare(freshnessSql).bind(shiftDay(today,-3))
+  ])
+  if([minuteResult,inboundResult,workspaceResult,employeeResult,freshResult].some(r=>!r.success))return fail('SAGI call source unavailable. No activity was inferred.',503)
+  const rows=minuteResult.results as unknown as MinuteRow[]
+  const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name].filter((n):n is string=>typeof n==='string')}))
+  const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
+  const insights=buildCallInsights({day,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team,teamAtls:scope.atls,truncated:rows.length>=MINUTE_ROW_LIMIT})
+  const fresh=(freshResult.results as Row[])[0]??{}
+  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
+ }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}
+}

@@ -1,0 +1,89 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+import {handleCallInsights,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {buildCallInsights,chicagoDayWindow,chicagoClock,normalizeCallerName,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+
+const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
+const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
+
+test('every SAGI query names explicit non-private columns',()=>{
+ for(const sql of [minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql]){
+  assert.doesNotMatch(sql,/SELECT\s+(\w+\.)?\*/i,'No SELECT * on SAGI tables')
+  for(const column of PRIVATE)assert.ok(!sql.includes(column),column+' must never be read by call insights')
+ }
+})
+
+test('US Central day window follows daylight time and stored UTC dates',()=>{
+ assert.deepEqual(chicagoDayWindow('2026-12-17'),{fromUtc:'2026-12-17T06:00:00.000Z',toUtc:'2026-12-18T06:00:00.000Z',utcDates:['2026-12-17','2026-12-18']})
+ assert.deepEqual(chicagoDayWindow('2026-07-01'),{fromUtc:'2026-07-01T05:00:00.000Z',toUtc:'2026-07-02T05:00:00.000Z',utcDates:['2026-07-01','2026-07-02']})
+ const fallBack=chicagoDayWindow('2026-11-01');assert.equal(fallBack.fromUtc,'2026-11-01T05:00:00.000Z');assert.equal(fallBack.toUtc,'2026-11-02T06:00:00.000Z')
+ assert.equal(chicagoClock('2026-12-17T14:11'),'08:11')
+ assert.equal(chicagoClock('2026-07-01T13:05'),'08:05')
+ assert.equal(normalizeCallerName('  Ojas   SINGH '),'ojas singh')
+})
+
+function fixtureDb(){
+ const sql=new DatabaseSync(':memory:');sql.exec(callLogs)
+ const insert=sql.prepare("INSERT INTO sagi_call_logs(workspace_label,sagi_call_id,sdr_name,started_at_utc,call_date_local,call_hour_local,call_timezone,direction,call_status,duration_seconds,contact_number,contact_email,call_recording_url) VALUES(?,?,?,?,?,?,'UTC',?,?,?,'+15550100','buyer@example.test','https://recording.example.test/x')")
+ let n=0
+ const call=(ws,name,at,direction,status,duration)=>insert.run(ws,String(++n),name,at,at.slice(0,10),Number(at.slice(11,13)),direction,status,duration)
+ for(let i=0;i<7;i++)call('W1','Asha Rao','2026-12-17T14:11:'+String(i*5).padStart(2,'0')+'.000Z','outbound','no-answer',0)
+ call('W1','Asha Rao','2026-12-17T15:02:00.000Z','outbound','completed',45)
+ call('W1','asha  rao','2026-12-17T15:20:00.000Z','outbound','completed',12)
+ call('W1','Asha Rao','2026-12-17T15:30:00.000Z','outbound','voicemail',20)
+ call('W2','Ben Ode','2026-12-17T14:11:30.000Z','outbound','completed',120)
+ call('W2','Other Team','2026-12-17T16:00:00.000Z','outbound','completed',40)
+ call('W2','Typo Name','2026-12-17T16:01:00.000Z','outbound','completed',31)
+ call('W2','Logan Roliff','2026-12-17T16:02:00.000Z','outbound','completed',90)
+ call('W1','Unassigned','2026-12-17T17:00:00.000Z','inbound','no-answer',0)
+ call('W3','Unassigned','2026-12-17T17:05:00.000Z','inbound','busy',0)
+ call('W1','Asha Rao','2026-12-17T17:10:00.000Z','inbound','completed',60)
+ call('W1','Asha Rao','2026-12-17T05:59:59.000Z','outbound','completed',300) // previous Central day
+ call('W1','Asha Rao','2026-12-18T06:00:00.000Z','outbound','completed',300) // next Central day
+ return sql
+}
+
+test('SQL aggregates the Central day and the model attributes, reconciles and flags bursts',()=>{
+ const sql=fixtureDb();try{
+  const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
+  const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc),inbound=sql.prepare(inboundSql).all(dates,w.fromUtc,w.toUtc)
+  for(const r of rows)for(const k of Object.keys(r))assert.ok(!PRIVATE.includes(k))
+  const result=buildCallInsights({day:'2026-12-17',rows,inbound,
+   workspaces:[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:9}],
+   employees:[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben O.','Ben Ode']},{user_id:5,names:['Other Team']},{user_id:6,names:['Missing SDR']}],
+   team:[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'},{id:4,name:'Ben O.',atlId:2,atlName:'Ana'},{id:6,name:'Missing SDR',atlId:2,atlName:'Ana'}],teamAtls:[2]})
+  assert.equal(result.reconciliation.total,17)
+  assert.deepEqual({...result.reconciliation},{total:17,team:12,otherEmployees:1,unattributed:1,unattributedNames:1,ambiguous:0,noAgent:2,excludedNonSdr:1})
+  assert.equal(result.team.calls,12);assert.equal(result.team.connected,4);assert.equal(result.team.conversations,3);assert.equal(result.team.talkSeconds,45+12+120+60)
+  const asha=result.sdrs.find(s=>s.id===1)
+  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.equal(asha.peakMinute,'08:11');assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
+  assert.equal(asha.firstCall,'08:11');assert.equal(asha.lastCall,'11:10');assert.equal(asha.activeHours,3);assert.equal(asha.callsPerActiveHour,3.7)
+  const missing=result.sdrs.find(s=>s.id===6);assert.equal(missing.matched,false);assert.equal(missing.callsPerActiveHour,null);assert.equal(missing.peakMinuteCalls,null)
+  assert.deepEqual(result.team.peakMinute,{minute:'08:11',calls:8,sdrs:2,burstSdrs:1})
+  assert.equal(result.team.peakHour.hour,8);assert.equal(result.team.burstMinutes,1)
+  assert.deepEqual(result.hours.map(h=>[h.hour,h.calls]),[[8,8],[9,3],[11,1]])
+  assert.equal(result.unattributed.calls,1);assert.equal(result.unattributed.conversations,1)
+  assert.deepEqual(result.missedInbound,{org:2,orgInbound:3,team:1,workspaces:[{workspace:'W1',clientId:31,client:'Alpha',missed:1,inbound:2}],unmappedWorkspaces:1})
+ }finally{sql.close()}
+})
+
+test('names shared by several employees are never attributed',()=>{
+ const result=buildCallInsights({day:'2026-12-17',rows:[{sdr_name:'Sam Lee',minute_utc:'2026-12-17T14:00',direction:'outbound',calls:3,connected:1,conversations:0,talk_seconds:10,talk_unknown:0,status_unknown:0}],inbound:[],workspaces:[],employees:[{user_id:1,names:['Sam Lee']},{user_id:2,names:['sam lee']}],team:[{id:1,name:'Sam Lee',atlId:null,atlName:null}],teamAtls:[]})
+ assert.equal(result.reconciliation.ambiguous,3);assert.equal(result.reconciliation.unattributed,3);assert.equal(result.team.calls,0);assert.equal(result.sdrs[0].matched,false);assert.equal(result.missedInbound.team,null)
+})
+
+const get=(query='',headers={})=>new Request('https://lynx.example.test'+CALL_INSIGHTS_PATH+query,{headers})
+test('call insights is a GET-only, same-site, signed-in endpoint with a strict query',async()=>{
+ assert.equal((await handleCallInsights(new Request('https://lynx.example.test'+CALL_INSIGHTS_PATH,{method:'POST'}),{})).status,405)
+ assert.equal((await handleCallInsights(get('',{'Sec-Fetch-Site':'cross-site'}),{})).status,403)
+ assert.equal((await handleCallInsights(get('?sdr=1'),{})).status,400)
+ assert.equal((await handleCallInsights(get('?day=2026-12-17&day=2026-12-18'),{})).status,400)
+ const anonymous=await handleCallInsights(get('?day=2026-12-17'),{});assert.equal(anonymous.status,401);assert.equal(anonymous.headers.get('Cache-Control'),'private, no-store')
+ assert.equal((await handleCallInsights(new Request('https://lynx.example.test/api/lynx-call-insights/x'),{})).status,404)
+})
+test('sync timestamps are returned as unambiguous UTC',()=>{
+ assert.equal(utcStamp('2026-12-18 11:09:14'),'2026-12-18T11:09:14Z')
+ assert.equal(utcStamp('2026-12-18T07:10:51.000Z'),'2026-12-18T07:10:51.000Z')
+ assert.equal(utcStamp(null),null)
+})
