@@ -1,6 +1,6 @@
 import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
 import {managementScope,type Line,type ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
-import type {TeamMember} from '../../features/prototype/call-insights-model.ts'
+import type {TeamMember,WorkspaceClient as ClientWorkspace} from '../../features/prototype/call-insights-model.ts'
 import {actorSql,directorySql,hierarchySql} from './call-allocation-api.ts'
 import {ctToday} from './prototype.ts'
 import {buildCallInsights,chicagoDayWindow,shiftDay,validDay,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
@@ -15,44 +15,58 @@ const validId=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger
 export const utcStamp=(v:unknown)=>typeof v!=='string'||!v?null:/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v)?v.replace(' ','T')+'Z':v
 
 // Explicit columns only. Prospect contact fields, notes and recordings are never read here.
-export const minuteSql="SELECT sdr_name,substr(started_at_utc,1,16) minute_utc,direction,COUNT(*) calls,"+
+export const minuteSql="SELECT sdr_name,substr(started_at_utc,1,16) minute_utc,direction,workspace_label,COUNT(*) calls,"+
  "SUM(CASE WHEN call_status='completed' THEN 1 ELSE 0 END) connected,"+
  "SUM(CASE WHEN call_status='completed' AND duration_seconds>=30 THEN 1 ELSE 0 END) conversations,"+
  "SUM(CASE WHEN call_status='completed' THEN coalesce(duration_seconds,0) ELSE 0 END) talk_seconds,"+
  "SUM(CASE WHEN call_status='completed' AND duration_seconds IS NULL THEN 1 ELSE 0 END) talk_unknown,"+
  "SUM(CASE WHEN call_status IS NULL THEN 1 ELSE 0 END) status_unknown "+
  "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? "+
- "GROUP BY sdr_name,minute_utc,direction ORDER BY minute_utc LIMIT "+MINUTE_ROW_LIMIT
+ "GROUP BY sdr_name,minute_utc,direction,workspace_label ORDER BY minute_utc LIMIT "+MINUTE_ROW_LIMIT
 export const inboundSql="SELECT workspace_label,COUNT(*) calls,SUM(CASE WHEN call_status='completed' THEN 0 ELSE 1 END) missed "+
  "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? AND direction='inbound' GROUP BY workspace_label"
 export const freshnessSql="SELECT max(started_at_utc) last_call_utc,max(last_seen_at_utc) last_sync_utc FROM sagi_call_logs WHERE call_date_local>=?"
-export const workspaceSql="SELECT w.workspace_label,w.client_id,coalesce(nullif(trim(c.display_name),''),c.account_key) client_name,coalesce(a.atl_id,t.atl_id) atl_id "+
- "FROM v_identity_sagi_workspaces_current w JOIN client_registry c ON c.client_id=w.client_id LEFT JOIN sdr_call_allocation a ON a.id=w.client_id LEFT JOIN client_team_assignments t ON t.client_id=w.client_id WHERE w.resolution='MATCHED_ACCOUNT_KEY'"
+// Client per call: workspace_label -> sagi_workspace_mapping.account -> client_registry (Karan's rule; never the SAGI phone number).
+export const workspaceSql="SELECT m.workspace_label,c.client_id,coalesce(nullif(trim(c.display_name),''),c.account_key) client_name,coalesce(a.atl_id,t.atl_id) atl_id "+
+ "FROM sagi_workspace_mapping m JOIN client_registry c ON lower(trim(c.account_key))=lower(trim(m.account)) LEFT JOIN sdr_call_allocation a ON a.id=c.client_id LEFT JOIN client_team_assignments t ON t.client_id=c.client_id"
 export const employeeSql="SELECT u.user_id,u.display_name,p.name full_name,u.sagi_caller_name FROM user_registry u LEFT JOIN org_people p ON p.member_id=u.slack_member_id"
 
 type Scope=NonNullable<ReturnType<typeof managementScope>>
-export type CallFocus={type:'department'|'cluster'|'atl'|'sdr';id:number|null;name:string|null}
-/** Narrows a verified management scope to one selection. A TL may pick any ATL
- * or SDR in their department; an ATL only their own SDRs. Anything else is null. */
-export function resolveFocus(raw:string|null,role:ManagementRole,scope:Scope,name:(id:number)=>string|null):{focus:CallFocus;level:'ATL'|'TL'|'SDR';team:TeamMember[];teamAtls:number[]}|null{
+export type CallFocus={type:'department'|'cluster'|'atl'|'sdr'|'client';id:number|null;name:string|null}
+/** Clients mapped (by SAGI workspace) to the scope's clusters: the TL's department or the ATL's cluster. */
+export function scopeClients(scope:Scope,workspaces:ClientWorkspace[]){
+ const atls=new Set(scope.atls),byId=new Map<number,{id:number;name:string;workspaces:string[]}>()
+ for(const w of workspaces){if(w.atl_id===null||!atls.has(w.atl_id))continue;const c=byId.get(w.client_id)??{id:w.client_id,name:w.client_name,workspaces:[]};c.workspaces.push(w.workspace_label);byId.set(w.client_id,c)}
+ return [...byId.values()].sort((a,b)=>a.name.localeCompare(b.name))
+}
+/** Narrows a verified management scope to one selection. A TL may pick any ATL,
+ * SDR or mapped client in their department; an ATL only their own SDRs and the
+ * clients mapped to their cluster. Anything else is null. */
+export function resolveFocus(raw:string|null,role:ManagementRole,scope:Scope,name:(id:number)=>string|null,workspaces:ClientWorkspace[]=[]):{focus:CallFocus;level:'ATL'|'TL'|'SDR'|'CLIENT';team:TeamMember[];teamAtls:number[];workspaceFilter:Set<string>|null}|null{
  const atlOf=(id:number)=>scope.sdrAtl[String(id)]??null
  const team=(ids:number[])=>ids.map(id=>({id,name:name(id)??'SDR #'+id,atlId:atlOf(id),atlName:atlOf(id)===null?null:name(atlOf(id)!)}))
- if(raw===null||raw==='')return {focus:{type:role==='TL'?'department':'cluster',id:null,name:null},level:role,team:team(scope.sdrs),teamAtls:scope.atls}
- const m=/^(atl|sdr):([1-9]\d{0,15})$/.exec(raw)
+ if(raw===null||raw==='')return {focus:{type:role==='TL'?'department':'cluster',id:null,name:null},level:role,team:team(scope.sdrs),teamAtls:scope.atls,workspaceFilter:null}
+ const m=/^(atl|sdr|client):([1-9]\d{0,15})$/.exec(raw)
  if(!m)return null
  const id=Number(m[2])
  if(m[1]==='atl'){
   if(role!=='TL'||!scope.atls.includes(id))return null
-  return {focus:{type:'atl',id,name:name(id)},level:'ATL',team:team(scope.sdrs.filter(s=>atlOf(s)===id)),teamAtls:[id]}
+  return {focus:{type:'atl',id,name:name(id)},level:'ATL',team:team(scope.sdrs.filter(s=>atlOf(s)===id)),teamAtls:[id],workspaceFilter:null}
+ }
+ if(m[1]==='client'){
+  const client=scopeClients(scope,workspaces).find(c=>c.id===id)
+  if(!client)return null
+  return {focus:{type:'client',id,name:client.name},level:'CLIENT',team:team(scope.sdrs),teamAtls:scope.atls,workspaceFilter:new Set(client.workspaces)}
  }
  if(!scope.sdrs.includes(id))return null
- return {focus:{type:'sdr',id,name:name(id)},level:'SDR',team:team([id]),teamAtls:[]}
+ return {focus:{type:'sdr',id,name:name(id)},level:'SDR',team:team([id]),teamAtls:[],workspaceFilter:null}
 }
-export function focusOptions(role:ManagementRole,scope:Scope,name:(id:number)=>string|null){
+export function focusOptions(role:ManagementRole,scope:Scope,name:(id:number)=>string|null,workspaces:ClientWorkspace[]=[]){
  const byName=(a:{name:string},b:{name:string})=>a.name.localeCompare(b.name)
  return {
   atls:role==='TL'?scope.atls.map(id=>({id,name:name(id)??'ATL #'+id,sdrs:scope.sdrs.filter(s=>scope.sdrAtl[String(s)]===id).length})).sort(byName):[],
-  sdrs:scope.sdrs.map(id=>({id,name:name(id)??'SDR #'+id,atlId:scope.sdrAtl[String(id)]??null})).sort(byName)
+  sdrs:scope.sdrs.map(id=>({id,name:name(id)??'SDR #'+id,atlId:scope.sdrAtl[String(id)]??null})).sort(byName),
+  clients:scopeClients(scope,workspaces).map(c=>({id:c.id,name:c.name}))
  }
 }
 
@@ -81,11 +95,11 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   if(!validDay(day)||day>today||day<shiftDay(today,-400))return fail('Choose a valid US Central day up to today')
   const limited=await rateLimit(env,hash);if(limited)return limited
   const verifiedRole=(preview??role.toUpperCase()) as ManagementRole
-  const [actorResult,peopleResult,linesResult]=await db.batch([
+  const [actorResult,peopleResult,linesResult,workspaceResult]=await db.batch([
    preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(actorSql).bind(hash,verifiedRole,verifiedRole),
-   db.prepare(directorySql),db.prepare(hierarchySql)
+   db.prepare(directorySql),db.prepare(hierarchySql),db.prepare(workspaceSql)
   ])
-  if([actorResult,peopleResult,linesResult].some(r=>!r.success))return fail('Management scope unavailable',503)
+  if([actorResult,peopleResult,linesResult,workspaceResult].some(r=>!r.success))return fail('Management scope unavailable',503)
   const actorRows=actorResult.results as Row[]
   if(actorRows.length!==1||!validId(actorRows[0].user_id))return fail('Verified employee required',403)
   const root=actorRows[0].user_id
@@ -94,21 +108,21 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const scope=managementScope(directory,lines,verifiedRole,root)
   if(!scope)return fail('Verified SDR management scope unavailable',403)
   const name=(id:number)=>directory.find(p=>p.user_id===id)?.display_name??null
-  const selection=resolveFocus(params.get('focus'),verifiedRole,scope,name)
+  const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
+  const selection=resolveFocus(params.get('focus'),verifiedRole,scope,name,workspaces)
   if(!selection)return fail('Selection is outside your verified team',403)
   const window=chicagoDayWindow(day),dates=JSON.stringify(window.utcDates)
-  const [minuteResult,inboundResult,workspaceResult,employeeResult,freshResult]=await db.batch([
+  const [minuteResult,inboundResult,employeeResult,freshResult]=await db.batch([
    db.prepare(minuteSql).bind(dates,window.fromUtc,window.toUtc),
    db.prepare(inboundSql).bind(dates,window.fromUtc,window.toUtc),
-   db.prepare(workspaceSql),db.prepare(employeeSql),
+   db.prepare(employeeSql),
    db.prepare(freshnessSql).bind(shiftDay(today,-3))
   ])
-  if([minuteResult,inboundResult,workspaceResult,employeeResult,freshResult].some(r=>!r.success))return fail('SAGI call source unavailable. No activity was inferred.',503)
+  if([minuteResult,inboundResult,employeeResult,freshResult].some(r=>!r.success))return fail('SAGI call source unavailable. No activity was inferred.',503)
   const rows=minuteResult.results as unknown as MinuteRow[]
   const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name,r.sagi_caller_name].filter((n):n is string=>typeof n==='string')}))
-  const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
-  const insights=buildCallInsights({day,level:selection.level,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,truncated:rows.length>=MINUTE_ROW_LIMIT})
+  const insights=buildCallInsights({day,level:selection.level,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
   const fresh=(freshResult.results as Row[])[0]??{}
-  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,options:focusOptions(verifiedRole,scope,name),today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
+  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,options:focusOptions(verifiedRole,scope,name,workspaces),today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
  }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}
 }

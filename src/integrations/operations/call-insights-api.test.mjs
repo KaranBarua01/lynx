@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
 import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
-import {buildCallInsights,chicagoDayWindow,chicagoClock,normalizeCallerName,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
 const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
@@ -19,8 +19,10 @@ test('US Central day window follows daylight time and stored UTC dates',()=>{
  assert.deepEqual(chicagoDayWindow('2026-12-17'),{fromUtc:'2026-12-17T06:00:00.000Z',toUtc:'2026-12-18T06:00:00.000Z',utcDates:['2026-12-17','2026-12-18']})
  assert.deepEqual(chicagoDayWindow('2026-07-01'),{fromUtc:'2026-07-01T05:00:00.000Z',toUtc:'2026-07-02T05:00:00.000Z',utcDates:['2026-07-01','2026-07-02']})
  const fallBack=chicagoDayWindow('2026-11-01');assert.equal(fallBack.fromUtc,'2026-11-01T05:00:00.000Z');assert.equal(fallBack.toUtc,'2026-11-02T06:00:00.000Z')
- assert.equal(chicagoClock('2026-12-17T14:11'),'08:11')
- assert.equal(chicagoClock('2026-07-01T13:05'),'08:05')
+ assert.equal(istClock('2026-12-17T14:11'),'7:41 PM');assert.equal(ctClock('2026-12-17T14:11'),'8:11 AM')
+ assert.equal(istClock('2026-12-17T18:35'),'12:05 AM');assert.equal(istClock('2026-12-17T06:29'),'11:59 AM')
+ assert.equal(ctClock('2026-07-01T13:05'),'8:05 AM');assert.equal(istClock('2026-07-01T13:05'),'6:35 PM')
+ assert.equal(istHourLabel(istHourKey('2026-12-17T18:35')),'12 AM');assert.ok(istHourKey('2026-12-17T18:35')>istHourKey('2026-12-17T18:25'),'IST hours sort across midnight')
  assert.equal(normalizeCallerName('  Ojas   SINGH '),'ojas singh')
 })
 
@@ -65,12 +67,16 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
   assert.deepEqual({...result.reconciliation},{total:17,team:12,otherEmployees:1,unattributed:1,unattributedNames:1,ambiguous:0,noAgent:2,excludedNonSdr:1})
   assert.equal(result.team.calls,12);assert.equal(result.team.connected,4);assert.equal(result.team.conversations,3);assert.equal(result.team.talkSeconds,45+12+120+60)
   const asha=result.sdrs.find(s=>s.id===1)
-  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.equal(asha.peakMinute,'08:11');assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
-  assert.equal(asha.firstCall,'08:11');assert.equal(asha.lastCall,'11:10');assert.equal(asha.activeHours,3);assert.equal(asha.callsPerActiveHour,3.7)
+  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.deepEqual(asha.peakMinute,{ist:'7:41 PM',ct:'8:11 AM'});assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
+  assert.deepEqual(asha.firstCall,{ist:'7:41 PM',ct:'8:11 AM'});assert.deepEqual(asha.lastCall,{ist:'10:40 PM',ct:'11:10 AM'});assert.equal(asha.activeHours,4);assert.equal(asha.callsPerActiveHour,2.8)
+  assert.deepEqual(asha.clients.map(c=>[c.name,c.calls]),[['Alpha',11]])
   const missing=result.sdrs.find(s=>s.id===6);assert.equal(missing.matched,false);assert.equal(missing.callsPerActiveHour,null);assert.equal(missing.peakMinuteCalls,null)
-  assert.deepEqual(result.team.peakMinute,{minute:'08:11',calls:8,sdrs:2,burstSdrs:1})
-  assert.equal(result.team.peakHour.hour,8);assert.equal(result.team.burstMinutes,1)
-  assert.deepEqual(result.hours.map(h=>[h.hour,h.calls]),[[8,8],[9,3],[11,1]])
+  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',calls:8,sdrs:2,burstSdrs:1})
+  assert.equal(result.team.peakHour.label,'7 PM');assert.equal(result.team.burstMinutes,1)
+  assert.deepEqual(result.hours.map(h=>[h.label,h.calls]),[['7 PM',8],['8 PM',2],['9 PM',1],['10 PM',1]])
+  assert.deepEqual(result.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM'])
+  assert.deepEqual(result.grid.sdrs.find(r=>r.id===1).cells,[[7,0],[2,2],[1,0],[1,1]])
+  assert.deepEqual(result.clients.map(c=>[c.name,c.calls,c.sdrs]),[['Alpha',11,1],['Beta',1,1]])
   assert.equal(result.unattributed.calls,1);assert.equal(result.unattributed.conversations,1)
   assert.deepEqual(result.missedInbound,{org:2,orgInbound:3,team:1,workspaces:[{workspace:'W1',clientId:31,client:'Alpha',missed:1,inbound:2}],unmappedWorkspaces:1})
  }finally{sql.close()}
@@ -110,7 +116,7 @@ test('ATL view carries only its own SDRs and its own clients, never org-wide or 
   assert.deepEqual(result.missedInbound.workspaces.map(x=>x.workspace),['W1']);assert.equal(result.missedInbound.team,1)
   assert.equal(result.team.calls,11);assert.deepEqual(result.sdrs.map(s=>s.id),[1])
   assert.equal(result.hours.reduce((n,h)=>n+h.calls,0),11);assert.equal(result.minutes.reduce((n,m)=>n+m.calls,0),11)
-  assert.deepEqual(result.team.peakMinute,{minute:'08:11',calls:7,sdrs:1,burstSdrs:1})
+  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',calls:7,sdrs:1,burstSdrs:1})
   const body=JSON.stringify(result)
   for(const outsider of ['Ben Ode','Other Team','Typo Name','Logan Roliff','Beta','W2','W3'])assert.ok(!body.includes(outsider),outsider+' must not reach the ATL view')
  }finally{sql.close()}
@@ -152,7 +158,7 @@ test('call activity selections stay inside the verified TL department or ATL clu
  assert.equal(resolveFocus(null,'ATL',clusterScope,staffName).focus.type,'cluster')
  assert.deepEqual(resolveFocus('sdr:1','ATL',clusterScope,staffName).team.map(m=>m.id),[1])
  for(const bad of ['atl:2','atl:9','sdr:4'])assert.equal(resolveFocus(bad,'ATL',clusterScope,staffName),null,bad)
- assert.deepEqual(focusOptions('ATL',clusterScope,staffName),{atls:[],sdrs:[{id:1,name:'Asha Rao',atlId:2}]})
+ assert.deepEqual(focusOptions('ATL',clusterScope,staffName),{atls:[],sdrs:[{id:1,name:'Asha Rao',atlId:2}],clients:[]})
  assert.deepEqual(focusOptions('TL',deptScope,staffName).atls,[{id:2,name:'Ana',sdrs:1},{id:9,name:'Ira',sdrs:1}])
 })
 
@@ -167,8 +173,45 @@ test('a selected cluster or SDR never carries another cluster or SDR’s calls',
   assert.equal(ana.team.calls,11);assert.equal(ana.reconciliation,null);assert.deepEqual(ana.missedInbound.workspaces.map(x=>x.workspace),['W1'])
   for(const outsider of ['Ben Ode','Ira','Beta','W2','Other Team','Typo Name','Logan Roliff'])assert.ok(!anaBody.includes(outsider),outsider)
   const ben=view('sdr:4'),benBody=JSON.stringify(ben)
-  assert.equal(ben.level,'SDR');assert.equal(ben.team.calls,1);assert.deepEqual(ben.hours.map(h=>[h.hour,h.calls]),[[8,1]]);assert.equal(ben.team.firstCall,'08:11')
+  assert.equal(ben.level,'SDR');assert.equal(ben.team.calls,1);assert.deepEqual(ben.hours.map(h=>[h.label,h.calls]),[['7 PM',1]]);assert.deepEqual(ben.team.firstCall,{ist:'7:41 PM',ct:'8:11 AM'})
+  assert.deepEqual(ben.sdrs[0].clients.map(c=>[c.name,c.calls]),[['Beta',1]])
   assert.equal(ben.reconciliation,null);assert.equal(ben.unattributed,null);assert.equal(ben.missedInbound.team,null);assert.deepEqual(ben.missedInbound.workspaces,[])
   for(const outsider of ['Asha Rao','Alpha','W1','Other Team','Typo Name'])assert.ok(!benBody.includes(outsider),outsider)
+ }finally{sql.close()}
+})
+
+const clientWorkspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:9},{workspace_label:'W9',client_id:99,client_name:'Gamma',atl_id:77}]
+test('client selections are limited to clients mapped to the TL department or ATL cluster',()=>{
+ assert.deepEqual(focusOptions('TL',deptScope,staffName,clientWorkspaces).clients,[{id:31,name:'Alpha'},{id:32,name:'Beta'}])
+ assert.deepEqual(focusOptions('ATL',clusterScope,staffName,clientWorkspaces).clients,[{id:31,name:'Alpha'}])
+ const alpha=resolveFocus('client:31','TL',deptScope,staffName,clientWorkspaces)
+ assert.equal(alpha.level,'CLIENT');assert.deepEqual([...alpha.workspaceFilter],['W1']);assert.deepEqual(alpha.focus,{type:'client',id:31,name:'Alpha'})
+ assert.equal(resolveFocus('client:99','TL',deptScope,staffName,clientWorkspaces),null)
+ assert.equal(resolveFocus('client:32','ATL',clusterScope,staffName,clientWorkspaces),null)
+ assert.equal(resolveFocus('client:31','ATL',clusterScope,staffName,clientWorkspaces).focus.name,'Alpha')
+})
+
+test('a client view counts only that client’s workspace calls by in-scope SDRs; unmapped workspaces are labelled',()=>{
+ const sql=fixtureDb();try{
+  sql.prepare("INSERT INTO sagi_call_logs(workspace_label,sagi_call_id,sdr_name,started_at_utc,call_date_local,call_hour_local,call_timezone,direction,call_status,duration_seconds) VALUES('Sagi_Duramold','dm1','Ben Ode','2026-12-17T14:40:00.000Z','2026-12-17',14,'UTC','outbound','completed',50)").run()
+  const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
+  const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc),inbound=sql.prepare(inboundSql).all(dates,w.fromUtc,w.toUtc)
+  const employees=[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben Ode']},{user_id:5,names:['Other Team']}]
+  const s=resolveFocus('client:31','TL',deptScope,staffName,clientWorkspaces)
+  const alpha=buildCallInsights({day:'2026-12-17',level:s.level,rows,inbound,workspaces:clientWorkspaces,employees,team:s.team,teamAtls:s.teamAtls,workspaceFilter:s.workspaceFilter}),body=JSON.stringify(alpha)
+  assert.equal(alpha.team.calls,11);assert.deepEqual(alpha.sdrs.map(x=>x.id),[1]);assert.equal(alpha.reconciliation,null)
+  assert.deepEqual(alpha.clients.map(c=>c.name),['Alpha']);assert.deepEqual(alpha.missedInbound.workspaces.map(x=>x.workspace),['W1'])
+  for(const outsider of ['Ben Ode','Beta','W2','Duramold','Other Team','Typo Name'])assert.ok(!body.includes(outsider),outsider)
+  const ben=resolveFocus('sdr:4','TL',deptScope,staffName,clientWorkspaces)
+  const benView=buildCallInsights({day:'2026-12-17',level:ben.level,rows,inbound,workspaces:clientWorkspaces,employees,team:ben.team,teamAtls:ben.teamAtls})
+  assert.deepEqual(benView.sdrs[0].clients.map(c=>[c.name,c.clientId,c.calls,c.connected,c.talkSeconds]),[['Beta',32,1,1,120],['Unmapped: Sagi_Duramold',null,1,1,50]])
+  assert.deepEqual(benView.grid.clients.map(c=>c.name),['Beta','Unmapped: Sagi_Duramold'])
+ }finally{sql.close()}
+})
+
+test('workspace client mapping follows sagi_workspace_mapping.account to client_registry',()=>{
+ const sql=new DatabaseSync(':memory:');try{
+  sql.exec("CREATE TABLE sagi_workspace_mapping(workspace_label TEXT PRIMARY KEY,account TEXT); CREATE TABLE client_registry(client_id INTEGER PRIMARY KEY,account_key TEXT,display_name TEXT); CREATE TABLE sdr_call_allocation(id INTEGER PRIMARY KEY,atl_id INTEGER); CREATE TABLE client_team_assignments(client_id INTEGER,atl_id INTEGER); INSERT INTO sagi_workspace_mapping VALUES('Sagi_Acro',' acro '),('Sagi_Pacrim',NULL),('SAGI_TTech','T-Tech'); INSERT INTO client_registry VALUES(2002,'Acro',NULL),(2048,'T-Tech','T Tech Inc'); INSERT INTO sdr_call_allocation VALUES(2002,7); INSERT INTO client_team_assignments VALUES(2048,8)")
+  assert.deepEqual(sql.prepare(workspaceSql).all().map(r=>({...r})).sort((a,b)=>a.client_id-b.client_id),[{workspace_label:'Sagi_Acro',client_id:2002,client_name:'Acro',atl_id:7},{workspace_label:'SAGI_TTech',client_id:2048,client_name:'T Tech Inc',atl_id:8}])
  }finally{sql.close()}
 })

@@ -52,3 +52,13 @@
 .cin-link:hover,.cin-link:focus-visible{color:var(--og-accent-read);border-bottom-color:var(--og-accent-read)}
 .cin-row-link{cursor:pointer}
 .cin-row-link:hover td{background:color-mix(in srgb,var(--og-accent-read) 5%,transparent)}
+.cin-ct{display:block;font-size:10px;color:var(--og-muted);margin-top:2px}
+.cin-chip{border:1px solid var(--og-line);background:var(--og-soft);color:var(--og-text);border-radius:999px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.cin-chip[aria-expanded=true]{border-color:var(--og-accent-read);color:var(--og-accent-read)}
+.cin-subrow td{background:color-mix(in srgb,var(--og-soft) 70%,transparent);padding:6px 10px 10px 28px}
+.cin-table-compact td,.cin-table-compact th{padding:5px 8px}
+.cin-grid-toggle{margin:0 0 8px}
+.cin-heat th,.cin-heat td{text-align:center}
+.cin-heat th:first-child,.cin-heat td:first-child{text-align:left;position:sticky;left:0;background:var(--og-paper);z-index:1;min-width:150px}
+.cin-cell{min-width:58px;border-left:1px solid var(--og-line)}
+.cin-cell small{display:block;font-size:9px;color:var(--og-muted)}
