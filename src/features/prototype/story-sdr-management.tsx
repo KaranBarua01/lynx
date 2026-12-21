@@ -148,7 +148,7 @@ export function SdrManagementStory({previewRole,actualRole,ownerManagement=false
  const activeAtl:AtlFilter=role==='TL'&&(pageAtl==='unassigned'||atlChoices.some(a=>a.id===pageAtl))?pageAtl:''
  const d=data&&activeAtl!==''?narrowToAtl(data,activeAtl):data,all=d?toRows(d.qbos):[],earned=d?earnedRows(all,range):[],metrics=d?qboMetrics(all,range,d.today,false):null
  const control=d&&data?.control?(activeAtl!==''?narrowControl(data.control,activeAtl,new Set(d.clients.map(c=>c.client_id))):data.control):undefined
- const centre:CentreInput|null=d&&control&&role==='TL'?{control,today:d.today,range,qbos:d.qbos,sdrs:d.scope.sdrs,clients:d.clients,name:id=>id===null?'Unassigned':nameOf(d,id),clientName:id=>d.clients.find(c=>c.client_id===id)?.client_name??(id===null?'Unlinked':'Client '+id),sdrAtl:id=>d.scope.sdrAtl[String(id)]??null,clientAtl:id=>d.assignments.find(a=>a.client_id===id&&a.responsibility==='ATL')?.user_id??null}:null
+ const centre:CentreInput|null=d&&control&&role==='TL'?{control:{...control,clientTargets:Object.fromEntries((d.targets??[]).map(t=>[String(t.client_id),typeof t.target_qbos==='number'?t.target_qbos:null]))},today:d.today,range,qbos:d.qbos,sdrs:d.scope.sdrs,clients:d.clients,name:id=>id===null?'Unassigned':nameOf(d,id),clientName:id=>d.clients.find(c=>c.client_id===id)?.client_name??(id===null?'Unlinked':'Client '+id),sdrAtl:id=>d.scope.sdrAtl[String(id)]??null,clientAtl:id=>d.assignments.find(a=>a.client_id===id&&a.responsibility==='ATL')?.user_id??null}:null
  const attention=centre?controlAttention(centre):[]
  const [focus,setFocus]=useState<Focus>({}),[sagiView,setSagiView]=useState<'day'|'month'>('day')
  const meetingAtl=atl??(role==='ATL'&&d?String(d.root.user_id):'')

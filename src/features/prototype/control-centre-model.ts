@@ -68,12 +68,16 @@ export function coachingHint(s:SdrStats):Hint{
 }
 
 /** Planned vs actual per SDR × client from the allocation as it stood each weekday; also calls outside any plan. */
+/** Outbound calls against the allocation as it stood each weekday; calls on a day with no
+ * plan for that SDR and client count as outside the plan, from the client's first recorded plan day. */
 export function planVsActual(c:ControlData){
- const pairs=new Map<string,{sdr:number;client:number;planned:number;plannedDays:number;actual:number;actualDays:number;outside:boolean}>()
- const get=(sdr:number,client:number)=>{const k=sdr+'|'+client;let x=pairs.get(k);if(!x){x={sdr,client,planned:0,plannedDays:0,actual:0,actualDays:0,outside:false};pairs.set(k,x)}return x}
- for(const p of c.planned){const x=get(p.sdr,p.client);x.planned+=p.calls;x.plannedDays++}
- for(const r of c.calls)if(r.client!==null){const x=get(r.sdr,r.client);x.actual+=r.calls;x.actualDays++}
- for(const x of pairs.values())x.outside=x.planned===0&&x.actual>0
+ const pairs=new Map<string,{sdr:number;client:number;planned:number;plannedDays:number;actual:number;outsideCalls:number;outside:boolean}>()
+ const get=(sdr:number,client:number)=>{const k=sdr+'|'+client;let x=pairs.get(k);if(!x){x={sdr,client,planned:0,plannedDays:0,actual:0,outsideCalls:0,outside:false};pairs.set(k,x)}return x}
+ const planDays=new Set<string>(),firstPlan=new Map<number,string>()
+ for(const p of c.planned){const x=get(p.sdr,p.client);x.planned+=p.calls;x.plannedDays++;planDays.add(p.sdr+'|'+p.client+'|'+p.day);if(!firstPlan.has(p.client)||p.day<firstPlan.get(p.client)!)firstPlan.set(p.client,p.day)}
+ for(const r of c.calls){const first=r.client===null?undefined:firstPlan.get(r.client);if(r.client===null||r.outbound<=0||first===undefined||r.day<first)continue
+  const x=get(r.sdr,r.client);if(planDays.has(r.sdr+'|'+r.client+'|'+r.day))x.actual+=r.outbound;else x.outsideCalls+=r.outbound}
+ for(const x of pairs.values())x.outside=x.planned===0&&x.outsideCalls>0
  return [...pairs.values()]
 }
 

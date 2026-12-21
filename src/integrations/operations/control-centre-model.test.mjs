@@ -34,12 +34,13 @@ test('SDR risk types and coaching hints use the preview thresholds; an SDR can c
 })
 
 test('planned vs actual uses the plan as it stood each day and flags calls outside any plan',()=>{
- const c={...base,planned:[{sdr:1,client:10,day:'2026-12-14',calls:100,atl:5},{sdr:1,client:10,day:'2026-12-15',calls:50,atl:5}],
+ const c={...base,planned:[{sdr:1,client:10,day:'2026-12-14',calls:100,atl:5},{sdr:1,client:10,day:'2026-12-15',calls:50,atl:5},{sdr:2,client:20,day:'2026-12-15',calls:30,atl:5}],
   calls:[{sdr:1,day:'2026-12-14',client:10,atl:5,calls:80,connected:30,conversations:5,talk:0,cost:0,outbound:80,first:null},{sdr:1,day:'2026-12-15',client:20,atl:5,calls:40,connected:10,conversations:1,talk:0,cost:0,outbound:40,first:null}]}
- const pairs=planVsActual(c)
- const planned=pairs.find(p=>p.client===10),outside=pairs.find(p=>p.client===20)
+ const pairs=planVsActual({...c,calls:[...c.calls,{sdr:1,day:'2026-12-08',client:10,atl:5,calls:70,connected:0,conversations:0,talk:0,cost:0,outbound:70,first:null}]})
+ const planned=pairs.find(p=>p.client===10),outside=pairs.find(p=>p.client===20&&p.sdr===1)
  assert.deepEqual([planned.planned,planned.plannedDays,planned.actual,planned.outside],[150,2,80,false])
- assert.deepEqual([outside.planned,outside.actual,outside.outside],[0,40,true])
+ assert.deepEqual([outside.planned,outside.actual,outside.outsideCalls,outside.outside],[0,0,40,true])
+ assert.equal(planned.outsideCalls,0,'calls before the client’s first recorded plan are not outside the plan')
 })
 
 test('meeting quality matches the Meeting register: resolved show rate, attendance, confirmation, lead time',()=>{

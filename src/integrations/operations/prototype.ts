@@ -455,7 +455,6 @@ export async function readControlCentre(env:Env,db:D1Database,c:ControlCtx){
   freshness:fresh?.[0]??null,
   planTargets:Object.fromEntries((allocRows??[]).map(a=>[String(a.client_id),a.target_calls==null?null:Number(a.target_calls)])),
   plansAvailable:allocRows!==null,planned,todayPlan,defaultCapacity:cfg?.default_sdr_capacity==null?null:Number(cfg.default_sdr_capacity),capacity:caps,
-  clientTargets:Object.fromEntries((allocRows??[]).map(a=>[String(a.client_id),a.target_calls==null?null:Number(a.target_calls)])),
   lastQbo:Object.fromEntries(lastQbo.map(r=>[String(r.client_id),String(r.last)])),
   campaigns:Object.fromEntries((campaigns??[]).map(r=>[String(r.client_id),{pending:Number(r.pending),overdue:Number(r.overdue),live:Number(r.live)}])),
   coeAvailable:analysis!==null&&analysis.research_available!==false,coe:Object.fromEntries([...coe].map(([id,v])=>[String(id),v])),unmappedWorkbooks:analysis?.unattributed_workbooks??null,
