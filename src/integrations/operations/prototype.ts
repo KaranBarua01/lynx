@@ -295,7 +295,8 @@ export async function readOrganizationIntelligence(env:Env,db:D1Database,from:st
  const roleNames=new Map(datedRoles.map(r=>[Number(r.user_id),String(r.display_name)]))
  const currentAtls=new Set(dated.on(to).people.filter(p=>p.role==='ATL').map(p=>p.user_id))
  const clusterIds=new Set<number>(currentAtls)
- for(const tag of [...people.map(p=>p.atl),...clients.map(c=>c.atl),...[...groups.qbo,...groups.booking,...groups.meeting].flatMap(r=>[r.sdrAtl,r.clientAtl])])if(tag)clusterIds.add(Number(tag.slice(1)))
+ // A former ATL gets a chip only when records inside the selected dates carry them.
+ for(const r of [...groups.qbo,...groups.booking,...groups.meeting])if(r.day>=from&&r.day<=to)for(const tag of [r.sdrAtl,r.clientAtl])if(tag)clusterIds.add(Number(tag.slice(1)))
  const clusters=[...clusterIds].map(id=>({id:'a'+id,name:clusterNames.get(id)??roleNames.get(id)??'ATL '+id,former:!currentAtls.has(id)})).sort((a,b)=>Number(a.former)-Number(b.former)||a.name.localeCompare(b.name))
  return {from,to,intelligence:{people,clients,clusters,qbos:included(groups.qbo),bookings:included(groups.booking),meetings:included(groups.meeting),researchAvailable:analysis.research_available,unattributedWorkbooks:analysis.unattributed_workbooks,mergedWorkbooks:analysis.merged_workbooks,coverage:{unattributedSdr:excluded(included(current),'person'),unattributedClient:excluded(current,'client'),priorUnattributedSdr:excluded(included(prior),'person'),priorUnattributedClient:excluded(prior,'client')},priorFrom,priorTo,comparison:selection?.comparison??'previous',comparisonFactor:selection?.comparisonFactor??1,scope:scope??'legacy',period:selection?.period??null}}
 }
@@ -411,7 +412,7 @@ async function managementProjection(request:Request,env:Env,db:D1Database,verifi
  const periodScope=dated.scopeForDays(periodDays,role,rootId)
  const periodSdrs=[...new Set([...scope.sdrs,...periodScope?.sdrs??[]])],periodAtls=[...new Set([...scope.atls,...periodScope?.atls??[]])]
  const periodPeople=dated.peopleForDays(periodDays)
- const former:Person[]=periodPeople.filter(p=>!people.some(x=>x.user_id===p.user_id)).map(p=>({user_id:p.user_id,display_name:p.display_name,role:p.role}))
+ const former:Person[]=periodPeople.filter(p=>!people.some(x=>x.user_id===p.user_id)).map(p=>({user_id:p.user_id,display_name:p.display_name,role:p.role,former:true}))
  const everyone=[...people,...former]
  const memberIds=[...new Set([...directory.filter(p=>sdrIds.has(Number(p.user_id))).map(p=>String(p.slack_member_id)),...periodPeople.filter(p=>periodSdrs.includes(p.user_id)&&p.slack_member_id).map(p=>String(p.slack_member_id))])]
  const sharedMeetings=role==='ATL'

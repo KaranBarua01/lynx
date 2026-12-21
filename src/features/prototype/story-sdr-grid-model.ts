@@ -38,7 +38,7 @@ function spec(label:string,value:Value|undefined,format:GridEditSpec['format'],p
 }
 const personRow=(d:GridContext,id:number)=>unique(d.controls?.people,'user_id',id)
 const memberId=(p:Raw|null)=>typeof p?.member_id==='string'&&p.member_id?p.member_id:null
-const personOptions=(d:GridContext,role:'ATL'|'SDR',exclude?:number,manager?:string|null)=>d.people.filter(p=>p.role===role&&p.user_id!==exclude).flatMap(p=>{
+const personOptions=(d:GridContext,role:'ATL'|'SDR',exclude?:number,manager?:string|null)=>d.people.filter(p=>p.role===role&&!p.former&&p.user_id!==exclude).flatMap(p=>{
  const row=personRow(d,p.user_id),id=memberId(row)
  return id&&(!manager||row?.manager_member_id===manager)?[{value:id,label:p.display_name}]:[]
 })

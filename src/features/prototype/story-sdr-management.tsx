@@ -63,7 +63,7 @@ function Attention({overdue,escalated,pending,unassigned}:{overdue:number|null;e
 function summarize(d:Payload,view:View):RegisterRow[]{
  const all=toRows(d.qbos),prev=toRows(d.prior),range={from:d.from,to:d.to},priorRange={from:d.prior_from,to:d.prior_to}
  const match=(id:number,kind:View,r:RegisterRow)=>kind==='client'?r.client_id===id:kind==='sdr'?r.sdr_user_id===id:Number(r.atl_user_id??d.scope.sdrAtl[String(r.sdr_user_id)])===id
- const groups=view==='client'?[...new Map([...d.clients.map(c=>[c.client_id,c.client_name] as const),...d.qbos.filter(q=>q.client_id!==null).map(q=>[Number(q.client_id),q.client_name] as const)]).entries()].map(([id,name])=>({id,name})):d.people.filter(p=>p.role===(view==='atl'?'ATL':'SDR')).map(p=>({id:p.user_id,name:p.display_name}))
+ const groups=view==='client'?[...new Map([...d.clients.map(c=>[c.client_id,c.client_name] as const),...d.qbos.filter(q=>q.client_id!==null).map(q=>[Number(q.client_id),q.client_name] as const)]).entries()].map(([id,name])=>({id,name})):d.people.filter(p=>p.role===(view==='atl'?'ATL':'SDR')&&(!p.former||[...all,...prev].some(r=>match(p.user_id,view,r))||d.performance_meetings.some(r=>match(p.user_id,view,r)))).map(p=>({id:p.user_id,name:p.display_name}))
  return groups.map(({id,name})=>{
   const rows=all.filter(r=>match(id,view,r)),before=prev.filter(r=>match(id,view,r)),earned=earnedRows(rows,range),m=qboMetrics(rows,range,d.today,false)!
   const ms=d.performance_meetings.filter(r=>match(id,view,r)),mm=meetingMetrics(ms,d.today,d.performance_meeting_truncated)

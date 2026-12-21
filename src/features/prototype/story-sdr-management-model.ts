@@ -1,6 +1,6 @@
 /** Verified current SDR management scope. Never resolve ambiguous reporting lines. */
 export type ManagementRole='ATL'|'TL'
-export type Person={user_id:number;display_name:string;role:string}
+export type Person={user_id:number;display_name:string;role:string;former?:boolean}
 export type Line={user_id:number;manager_user_id:number;relation_scope:string}
 export function managementScope(people:Person[],lines:Line[],role:ManagementRole,root:number){
  const directory=new Map(people.map(p=>[p.user_id,p]))
@@ -56,10 +56,10 @@ export function narrowToAtl<T extends Narrowable>(d:T,filter:AtlFilter):T{
   staff_plans:d.staff_plans?.filter(t=>personIds.has(Number(t.user_id)))??null,
   scope:{atls,sdrs,ids:[...new Set([d.root.user_id,...atls,...sdrs])],sdrAtl}} as T
 }
-/** ATL choices for a period: current ATLs plus any ATL stamped on the period's records (former ATLs). */
+/** ATL choices for a period: today's ATLs, plus a former ATL only when the period's records carry them. */
 export function atlFilterOptions(d:{people:Person[];scope:Scope;qbos:Rec[];meetings:Rec[];performance_meetings:Rec[]},nameOf:(id:number)=>string|null){
- const ids=new Set(d.scope.atls)
+ const current=new Set(d.people.filter(p=>p.role==='ATL'&&!p.former).map(p=>p.user_id).filter(id=>d.scope.atls.includes(id)))
+ const ids=new Set(current)
  for(const r of [...d.qbos,...d.meetings,...d.performance_meetings]){const a=recordAtl(r,d.scope);if(a!==null)ids.add(a)}
- const current=new Set(d.scope.atls)
  return [...ids].map(id=>({id,name:(nameOf(id)??'ATL '+id)+(current.has(id)?'':' (former)')})).sort((a,b)=>a.name.localeCompare(b.name))
 }

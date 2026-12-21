@@ -135,3 +135,18 @@ test('page ATL filter narrows by each record’s dated ATL: movers split, former
  assert.deepEqual(atlFilterOptions(d,id=>people.find(p=>p.user_id===id)?.display_name??null).map(o=>o.name),['ATL A','ATL B','Former ATL (former)'])
  assert.equal(parseAtlFilter('unassigned'),'unassigned');assert.equal(parseAtlFilter('7'),7);assert.equal(parseAtlFilter('x'),'');assert.equal(parseAtlFilter(null),'')
 })
+
+test('former ATLs appear in the ATL filter only when the period’s records carry them (Hitesh, Dec 2026)',async()=>{
+ const {atlFilterOptions}=await import('../../features/prototype/story-sdr-management-model.ts')
+ const people=[{user_id:1002,display_name:'Pranil P',role:'TL'},{user_id:1020,display_name:'Karan H',role:'ATL'},{user_id:1004,display_name:'Hitesh M',role:'ATL',former:true}]
+ const base={people,scope:{atls:[1020,1004],sdrs:[1022],ids:[1002,1020,1004,1022],sdrAtl:{'1022':1020}},meetings:[],performance_meetings:[]}
+ const nameOf=id=>people.find(p=>p.user_id===id)?.display_name??null
+ const december=atlFilterOptions({...base,qbos:[{response_id:1,sdr_user_id:1022,atl_user_id:1020}]},nameOf)
+ assert.deepEqual(december.map(o=>o.name),['Karan H'],'no December records: the former ATL is not offered')
+ const july=atlFilterOptions({...base,qbos:[{response_id:2,sdr_user_id:1024,atl_user_id:1004}]},nameOf)
+ assert.deepEqual(july.map(o=>o.name),['Hitesh M (former)','Karan H'],'his past records keep him selectable for that period')
+ const src=readFileSync(new URL('./prototype.ts',import.meta.url),'utf8')
+ assert.match(src,/if\(r\.day>=from&&r\.day<=to\)for\(const tag of \[r\.sdrAtl,r\.clientAtl\]\)/,'Today’s Story chips: former ATLs only from records inside the selected dates')
+ const grid=readFileSync(new URL('../../features/prototype/story-sdr-grid-model.ts',import.meta.url),'utf8')
+ assert.match(grid,/p\.role===role&&!p\.former/,'edit pickers offer current people only')
+})
