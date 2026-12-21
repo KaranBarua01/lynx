@@ -60,16 +60,17 @@ function inverse(plan:Plan,patch:Change):Change{
  if(patch.standard!==undefined)old.standard=plan.standard
  return old
 }
-export function CallAllocation({ownerManager,onPendingChange}:{ownerManager?:number;onPendingChange?:(pending:boolean)=>void}){
+export function CallAllocation({ownerManager,onPendingChange,focusCluster=null}:{ownerManager?:number;onPendingChange?:(pending:boolean)=>void;focusCluster?:number|null}){
  const [mode,setMode]=useState<'standard'|'daily'>('standard'),[pending,setPending]=useState(false),[initialDay,setInitialDay]=useState('')
  const update=useCallback((value:boolean)=>{setPending(value);onPendingChange?.(value)},[onPendingChange])
  const select=(next:typeof mode,day='')=>{if(next===mode||pending&&!window.confirm('Leave with unsaved allocation changes?'))return;setInitialDay(day);setMode(next)}
- return <div><nav className="ss-period" aria-label="Allocation plan mode"><button type="button" aria-pressed={mode==='standard'} onClick={()=>select('standard')}>Standard Plan</button><button type="button" aria-pressed={mode==='daily'} onClick={()=>select('daily')}>Availability &amp; Leave</button></nav>{mode==='standard'?<StandardCallAllocation ownerManager={ownerManager} onPendingChange={update} onDailyPlan={day=>select('daily',day)}/>:<DailyAllocationView ownerManager={ownerManager} onPendingChange={update} initialDay={initialDay}/>}</div>
+ return <div><nav className="ss-period" aria-label="Allocation plan mode"><button type="button" aria-pressed={mode==='standard'} onClick={()=>select('standard')}>Standard Plan</button><button type="button" aria-pressed={mode==='daily'} onClick={()=>select('daily')}>Availability &amp; Leave</button></nav>{mode==='standard'?<StandardCallAllocation ownerManager={ownerManager} onPendingChange={update} onDailyPlan={day=>select('daily',day)} focusCluster={focusCluster}/>:<DailyAllocationView ownerManager={ownerManager} onPendingChange={update} initialDay={initialDay}/>}</div>
 }
-function StandardCallAllocation({ownerManager,onPendingChange,onDailyPlan}:{ownerManager?:number;onPendingChange?:(pending:boolean)=>void;onDailyPlan:(day:string)=>void}){
+function StandardCallAllocation({ownerManager,onPendingChange,onDailyPlan,focusCluster}:{ownerManager?:number;onPendingChange?:(pending:boolean)=>void;onDailyPlan:(day:string)=>void;focusCluster:number|null}){
  const params=ownerManager?new URLSearchParams({ownerManage:'1',manager:String(ownerManager)}):new URLSearchParams()
  const scope=params.toString(),path=scope?'?'+scope:'',withQuery=(p:Record<string,string>)=>'?'+new URLSearchParams({...Object.fromEntries(params),...p})
  const [plan,setPlan]=useState<Plan|null>(null),[baseline,setBaseline]=useState<Plan|null>(null),[selected,setSelected]=useState<number|null>(null),[tab,setTab]=useState<Tab>('accounts'),[gapsOnly,setGapsOnly]=useState(false),[drawer,setDrawer]=useState<Drawer|null>(null)
+ useEffect(()=>{if(focusCluster!==null&&plan?.clusters.some(c=>c.id===focusCluster))setSelected(focusCluster)},[focusCluster,plan])
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[history,setHistory]=useState<Plan[]>([]),[savedUndo,setSavedUndo]=useState<{patch:Change;version:number}|null>(null),[reload,setReload]=useState(0)
  const [conflict,setConflict]=useState(false),[uncertain,setUncertain]=useState(false),[retryUntil,setRetryUntil]=useState(0)
  const [period,setPeriod]=useState({from:chicagoDay().slice(0,7)+'-01',to:chicagoDay()}),[performance,setPerformance]=useState<Performance|null>(null),[perfError,setPerfError]=useState(''),[perfMode,setPerfMode]=useState<'clients'|'people'>('clients'),[perfReload,setPerfReload]=useState(0)
@@ -100,7 +101,7 @@ function StandardCallAllocation({ownerManager,onPendingChange,onDailyPlan}:{owne
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setError('');setNotice('');setConflict(false);setUncertain(false);setRetryUntil(0)
   installDraft(null);installBase(null);setDrawer(null);setHistory([]);setSavedUndo(null);perfCache.current.clear()
-  request<Plan>(path,undefined,c.signal).then(p=>{if(!c.signal.aborted){installBase(p);installDraft(p);setSelected(p.clusters[0]?.id??null)}}).catch(e=>{if(!c.signal.aborted)setError(String(e.message??e))}).finally(()=>{if(!c.signal.aborted)setLoading(false)})
+  request<Plan>(path,undefined,c.signal).then(p=>{if(!c.signal.aborted){installBase(p);installDraft(p);setSelected(focusCluster!==null&&p.clusters.some(c=>c.id===focusCluster)?focusCluster:p.clusters[0]?.id??null)}}).catch(e=>{if(!c.signal.aborted)setError(String(e.message??e))}).finally(()=>{if(!c.signal.aborted)setLoading(false)})
   return()=>c.abort()
  },[scope,reload])
  useEffect(()=>{

@@ -88,9 +88,10 @@ function FocusPicker({role,options,value,onChange,disabled}:{role:ManagementRole
  </div>
 }
 
-export function CallInsights({role,preview}:{role:ManagementRole;preview?:{role:ManagementRole;manager:number}}){
+export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;preview?:{role:ManagementRole;manager:number};atlFocus?:''|'unassigned'|number}){
  const today=chicagoDay(),[day,setDay]=useState(today),[data,setData]=useState<Payload|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
- const [focus,setFocus]=useState(''),[options,setOptions]=useState<Options|null>(null)
+ const [focus,setFocus]=useState(()=>typeof atlFocus==='number'?'atl:'+atlFocus:''),[options,setOptions]=useState<Options|null>(null)
+ useEffect(()=>{setFocus(typeof atlFocus==='number'?'atl:'+atlFocus:'')},[atlFocus])
  const query=new URLSearchParams({day,...(focus?{focus}:{}),...(preview?{preview:preview.role,manager:String(preview.manager)}:{})}).toString()
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setError('')

@@ -107,3 +107,31 @@ test('owner management unlocks only the TL view with server-verified owner mode 
  assert.match(gateway,/await grantedFullAdmin\(db,visitor\.row\.public_id/)
  assert.match(gateway,/if\(!ownerOrgRoute\)return reply/)
 })
+
+test('page ATL filter narrows by each record’s dated ATL: movers split, former ATLs keep past work, Unassigned works',async()=>{
+ const {narrowToAtl,parseAtlFilter,atlFilterOptions,recordAtl}=await import('../../features/prototype/story-sdr-management-model.ts')
+ const people=[{user_id:1,display_name:'TL',role:'TL'},{user_id:2,display_name:'ATL A',role:'ATL'},{user_id:3,display_name:'ATL B',role:'ATL'},{user_id:4,display_name:'Former ATL',role:'ATL'},{user_id:10,display_name:'Mover',role:'SDR'},{user_id:11,display_name:'Stayer',role:'SDR'}]
+ const scope={atls:[2,3],sdrs:[10,11],ids:[1,2,3,10,11],sdrAtl:{'10':3,'11':2}}
+ const d={root:people[0],people,scope,
+  clients:[{client_id:100},{client_id:200},{client_id:300}],
+  assignments:[{client_id:100,user_id:2,responsibility:'ATL'},{client_id:200,user_id:3,responsibility:'ATL'}],
+  qbos:[{response_id:1,sdr_user_id:10,atl_user_id:2,client_id:100},{response_id:2,sdr_user_id:10,atl_user_id:3,client_id:200},{response_id:3,sdr_user_id:11,client_id:100},{response_id:4,sdr_user_id:12,atl_user_id:4,client_id:300},{response_id:5,sdr_user_id:99,client_id:300}],
+  prior:[],meetings:[{id:'m1',sdr_user_id:10,atl_user_id:2,client_id:100}],performance_meetings:[],targets:[{client_id:100,target_qbos:8},{client_id:300,target_qbos:8}],client_plans:null,staff_plans:[{user_id:10},{user_id:11}]}
+ assert.equal(recordAtl(d.qbos[2],scope),2,'no stamp falls back to the SDR’s current ATL')
+ assert.equal(narrowToAtl(d,''),d)
+ const a=narrowToAtl(d,2)
+ assert.deepEqual(a.qbos.map(q=>q.response_id),[1,3],'mover’s record under ATL A on its date, stayer’s record')
+ assert.deepEqual(a.meetings.map(m=>m.id),['m1'])
+ assert.deepEqual(a.scope.atls,[2]);assert.deepEqual(a.scope.sdrs,[11])
+ assert.ok(a.people.some(p=>p.user_id===10),'mover kept for their past work under ATL A')
+ assert.ok(!a.people.some(p=>p.user_id===3))
+ assert.deepEqual(a.clients.map(c=>c.client_id),[100]);assert.deepEqual(a.targets.map(t=>t.client_id),[100])
+ const b=narrowToAtl(d,3)
+ assert.deepEqual(b.qbos.map(q=>q.response_id),[2])
+ const former=narrowToAtl(d,4)
+ assert.deepEqual(former.qbos.map(q=>q.response_id),[4],'a former ATL’s past records')
+ const none=narrowToAtl(d,'unassigned')
+ assert.deepEqual(none.qbos.map(q=>q.response_id),[5]);assert.deepEqual(none.clients.map(c=>c.client_id),[300])
+ assert.deepEqual(atlFilterOptions(d,id=>people.find(p=>p.user_id===id)?.display_name??null).map(o=>o.name),['ATL A','ATL B','Former ATL (former)'])
+ assert.equal(parseAtlFilter('unassigned'),'unassigned');assert.equal(parseAtlFilter('7'),7);assert.equal(parseAtlFilter('x'),'');assert.equal(parseAtlFilter(null),'')
+})
