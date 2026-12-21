@@ -9,6 +9,7 @@ import {datedMembership,toDatedRoles,toDatedLines,daysBetween,scopeRecordsByDate
 import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import {readStoryManagementMeetings,readStoryAtlMeetings,approvedMeetingRegisterSql} from './story-sdr-workbench.ts'
 import {authorizeSdrtl} from '../lynx-otp/sdrtl-management.ts'
+import {allocationAsOf} from '../../features/prototype/call-allocation-model.ts'
 import {resolveStorySelection,validStoryRange,MAX_STORY_DAYS,type StorySelection,type StoryClientScope} from '../../lib/story-reporting-period.ts'
 type Env=OtpEnv&OperationsPilotEnv
 type Row=Record<string,unknown>
@@ -50,7 +51,7 @@ const ownerConflict="(e.historically_recorded_sdr_user_id IS NOT NULL AND q.work
 // A unique email of a now-inactive person who has held an SDR role is theirs; dated scopes
 // then credit it only to the team they were in on the record's date.
 const formerEmailJoin=" LEFT JOIN (SELECT lower(trim(u.employee_email)) normalized_email,MIN(u.user_id) user_id FROM user_registry u WHERE length(trim(coalesce(u.employee_email,'')))>0 AND coalesce(u.operational_active,0)<>1 AND EXISTS(SELECT 1 FROM user_role_assignments r WHERE r.user_id=u.user_id AND r.role_code='SDR') GROUP BY 1 HAVING COUNT(*)=1) fe ON fe.normalized_email=lower(trim(q.email)) AND e.sdr_evidence='UNRESOLVED_CURRENT_EMAIL' AND NOT EXISTS(SELECT 1 FROM user_registry x WHERE x.operational_active=1 AND lower(trim(x.employee_email))=lower(trim(q.email)))"
-export const roleQbosSql="SELECT q.id response_id,q.client_id,coalesce(nullif(c.display_name,''),q.account) client_name,q.company_name company,q.qbo,q.booked_date,q.achievement_date,CASE WHEN q.achievement_date BETWEEN ? AND ? AND ((q.record_type='NonMeeting' AND q.qbo IN ('NDA','RFQ')) OR (q.record_type='Meeting' AND q.qbo='Meeting' AND q.is_approved=1)) THEN 1 ELSE 0 END eligible,"+approval+" approval,coalesce(a.approval_status,'UNVERIFIED') approval_status,CASE WHEN "+ownerConflict+" THEN NULL WHEN e.historically_recorded_sdr_user_id IS NOT NULL THEN e.historically_recorded_sdr_user_id WHEN q.workflow_sdr_member_id IS NOT NULL THEN w.user_id ELSE coalesce(e.current_email_candidate_user_id,fe.user_id) END sdr_user_id,CASE WHEN "+ownerConflict+" THEN 'CONFLICT' WHEN e.historically_recorded_sdr_user_id IS NOT NULL OR w.user_id IS NOT NULL THEN 'RECORDED' WHEN q.workflow_sdr_member_id IS NOT NULL THEN 'UNRESOLVED' WHEN e.current_email_candidate_user_id IS NOT NULL OR fe.user_id IS NOT NULL THEN 'CURRENT_DIRECTORY' ELSE 'UNRESOLVED' END sdr_evidence FROM qbo_records q LEFT JOIN client_registry c USING(client_id) LEFT JOIN v_canonical_qbo_evidence e ON e.response_id=q.id LEFT JOIN user_registry w ON w.slack_member_id=q.workflow_sdr_member_id"+formerEmailJoin+" LEFT JOIN qbo_activity a ON a.response_id=q.id WHERE "+qboSafe+" AND (q.booked_date BETWEEN ? AND ? OR q.achievement_date BETWEEN ? AND ?) ORDER BY coalesce(q.booked_date,q.achievement_date) DESC,q.id DESC LIMIT 4001"
+export const roleQbosSql="SELECT q.id response_id,q.client_id,coalesce(nullif(c.display_name,''),q.account) client_name,q.company_name company,q.qbo,q.booked_date,q.achievement_date,q.source channel,CASE WHEN q.achievement_date BETWEEN ? AND ? AND ((q.record_type='NonMeeting' AND q.qbo IN ('NDA','RFQ')) OR (q.record_type='Meeting' AND q.qbo='Meeting' AND q.is_approved=1)) THEN 1 ELSE 0 END eligible,"+approval+" approval,coalesce(a.approval_status,'UNVERIFIED') approval_status,CASE WHEN "+ownerConflict+" THEN NULL WHEN e.historically_recorded_sdr_user_id IS NOT NULL THEN e.historically_recorded_sdr_user_id WHEN q.workflow_sdr_member_id IS NOT NULL THEN w.user_id ELSE coalesce(e.current_email_candidate_user_id,fe.user_id) END sdr_user_id,CASE WHEN "+ownerConflict+" THEN 'CONFLICT' WHEN e.historically_recorded_sdr_user_id IS NOT NULL OR w.user_id IS NOT NULL THEN 'RECORDED' WHEN q.workflow_sdr_member_id IS NOT NULL THEN 'UNRESOLVED' WHEN e.current_email_candidate_user_id IS NOT NULL OR fe.user_id IS NOT NULL THEN 'CURRENT_DIRECTORY' ELSE 'UNRESOLVED' END sdr_evidence FROM qbo_records q LEFT JOIN client_registry c USING(client_id) LEFT JOIN v_canonical_qbo_evidence e ON e.response_id=q.id LEFT JOIN user_registry w ON w.slack_member_id=q.workflow_sdr_member_id"+formerEmailJoin+" LEFT JOIN qbo_activity a ON a.response_id=q.id WHERE "+qboSafe+" AND (q.booked_date BETWEEN ? AND ? OR q.achievement_date BETWEEN ? AND ?) ORDER BY coalesce(q.booked_date,q.achievement_date) DESC,q.id DESC LIMIT 4001"
 const roleFollowupsSql="SELECT q.id response_id,q.client_id,coalesce(nullif(c.display_name,''),q.account) client_name,q.company_name company,u.user_id owner_user_id,a.next_sdr_followup_due_at_utc due_at FROM qbo_activity a JOIN qbo_records q ON q.id=a.response_id LEFT JOIN client_registry c USING(client_id) JOIN user_registry u ON u.slack_member_id=a.next_sdr_followup_owner_member_id WHERE "+qboSafe+" AND a.next_sdr_followup_status='PENDING' AND a.next_sdr_followup_due_at_utc IS NOT NULL AND u.operational_active=1 ORDER BY a.next_sdr_followup_due_at_utc,q.id LIMIT 1001"
 async function roleProjection(request:Request,env:Env,db:D1Database,from:string,to:string,today:string,clients:Row[]){
  const hash=await currentLynxInsightsSession(request,env)
@@ -385,14 +386,91 @@ export async function readAuthorizedMeetingRegister(db:D1Database,authorized:rea
 
 /** Only the authenticated manager or verified owner may select a management scope.
  * The selected manager is never used as a session, write actor or permission grant. */
+/** Control Centre aggregates for the SDR TL tabs (TL department or ATL cluster). Aggregates only:
+ * no prospect contact details, recordings or call notes. SDR records are kept only for days the SDR
+ * was in the viewer's dated scope and carry that day's ATL, so the page ATL filter can narrow them.
+ * SAGI data starts 1 Dec 2026; SuperAGI reports cost_incurred in SuperAGI credits. */
+type ControlCtx={from:string;to:string;today:string;priorFrom:string;priorTo:string;role:ManagementRole;rootId:number;dated:ReturnType<typeof datedMembership>;sdrs:number[];clients:number[]}
+export const SAGI_DATA_FROM='2026-12-01'
+export async function readControlCentre(env:Env,db:D1Database,c:ControlCtx){
+ const sagiFrom=c.from<SAGI_DATA_FROM?SAGI_DATA_FROM:c.from,sagiTo=c.to,hasSagi=sagiTo>=SAGI_DATA_FROM
+ const sdrJson=JSON.stringify(c.sdrs),clientJson=JSON.stringify(c.clients)
+ const inScope=(sdr:number,day:string)=>!!c.dated.scopeOn(day,c.role,c.rootId)?.sdrs.includes(sdr)
+ const atlOn=(sdr:number,day:string)=>c.dated.managerOn(sdr,'SDR_ATL','ATL',day)
+ const safe=<T,>(p:Promise<T>,fallback:T)=>p.catch(()=>fallback)
+ const owner="coalesce(e.historically_recorded_sdr_user_id,w.user_id,e.current_email_candidate_user_id)"
+ // Meetings run to the end of the current week so "this week" includes upcoming ones.
+ const weekEnd=new Date(Date.parse(c.today+'T00:00:00Z')+((7-new Date(c.today+'T00:00:00Z').getUTCDay())%7)*86400000).toISOString().slice(0,10)
+ const [calls,lastCalls,hours,missed,unattributed,dispositions,fresh,allocRows,cfgRows,lastQbo,campaigns,meetings]=await Promise.all([
+  hasSagi?safe(rows(db,"SELECT sdr_user_id s,call_date_local d,client_id c,count(*) k,sum(call_status='completed') cn,sum(call_status='completed' AND duration_seconds>=30) cv,sum(CASE WHEN call_status='completed' THEN coalesce(duration_seconds,0) ELSE 0 END) talk,round(sum(CASE WHEN direction='outbound' THEN coalesce(cost_incurred,0) ELSE 0 END),2) cost,sum(direction='outbound') outbound,min(started_at_utc) first FROM sagi_call_logs WHERE call_date_local BETWEEN ? AND ? AND sdr_user_id IN (SELECT value FROM json_each(?)) GROUP BY 1,2,3",sagiFrom,sagiTo,sdrJson),null):Promise.resolve([] as Row[]),
+  safe(rows(db,"SELECT sdr_user_id s,max(call_date_local) d FROM sagi_call_logs WHERE call_date_local>=? AND call_date_local<=? AND sdr_user_id IN (SELECT value FROM json_each(?)) GROUP BY 1",SAGI_DATA_FROM,c.today,sdrJson),null),
+  hasSagi?safe(rows(db,"SELECT call_hour_local h,CAST(strftime('%w',call_date_local) AS INTEGER) w,sdr_user_id s,count(*) k,sum(call_status='completed') cn FROM sagi_call_logs WHERE call_date_local BETWEEN ? AND ? AND direction='outbound' AND sdr_user_id IN (SELECT value FROM json_each(?)) GROUP BY 1,2,3",sagiFrom,sagiTo,sdrJson),null):Promise.resolve([] as Row[]),
+  hasSagi?safe(rows(db,"SELECT client_id c,contact_number n,started_at_utc t FROM sagi_call_logs WHERE direction='inbound' AND coalesce(call_status,'')<>'completed' AND call_date_local BETWEEN ? AND ? AND client_id IN (SELECT value FROM json_each(?)) LIMIT 5000",sagiFrom,sagiTo,clientJson),null):Promise.resolve([] as Row[]),
+  hasSagi?safe(rows(db,"SELECT coalesce(nullif(trim(sdr_name),''),'(blank)') name,count(*) k FROM sagi_call_logs WHERE sdr_user_id IS NULL AND call_date_local BETWEEN ? AND ? AND client_id IN (SELECT value FROM json_each(?)) GROUP BY 1 ORDER BY 2 DESC LIMIT 12",sagiFrom,sagiTo,clientJson),null):Promise.resolve([] as Row[]),
+  hasSagi?safe(rows(db,"SELECT CASE lower(trim(coalesce(disposition,''))) WHEN '' THEN 'Unknown' WHEN 'no answer' THEN 'No answer' WHEN 'voicemail' THEN 'Voicemail' ELSE disposition END d,count(*) k FROM sagi_call_logs WHERE direction='outbound' AND call_date_local BETWEEN ? AND ? AND sdr_user_id IN (SELECT value FROM json_each(?)) GROUP BY 1 ORDER BY 2 DESC LIMIT 8",sagiFrom,sagiTo,sdrJson),null):Promise.resolve([] as Row[]),
+  safe(rows(db,"SELECT max(last_success_at_utc) last_sync,max(last_attempt_at_utc) last_attempt,sum(status='success') ok,sum(status='running') running,sum(consecutive_failures>0) failing,count(*) workspaces FROM sagi_sync_state"),null),
+  safe(rows(db,"SELECT id client_id,atl_id,target_calls,current_allocation,allocation_history FROM sdr_call_allocation WHERE id IN (SELECT value FROM json_each(?))",clientJson),null),
+  safe(rows(db,"SELECT default_sdr_capacity,sdr_capacity FROM sdr_call_allocation WHERE id=0"),null),
+  rows(db,"SELECT q.client_id,max(q.achievement_date) last FROM qbo_records q WHERE "+qboSafe+" AND "+organizationEligible+" AND q.achievement_date<=? AND q.client_id IN (SELECT value FROM json_each(?)) GROUP BY q.client_id",c.today,clientJson),
+  safe(rows(db,"SELECT r.client_id,sum(r.record_type='TASK' AND r.status IN ('PENDING','IN_PROGRESS','BLOCKED')) pending,sum(r.record_type='TASK' AND r.status IN ('PENDING','IN_PROGRESS','BLOCKED') AND r.due_date<?) overdue,sum(r.record_type='CAMPAIGN' AND r.status='LIVE') live FROM campaign_records r JOIN campaign_records p ON p.record_id=r.campaign_id AND p.record_type='CAMPAIGN' WHERE p.status<>'ARCHIVED' AND coalesce(json_extract(p.payload_json,'$.simulation'),0)=0 AND r.client_id IN (SELECT value FROM json_each(?)) GROUP BY r.client_id",c.today,clientJson),null),
+  rows(db,"SELECT "+dateCt+" day,q.client_id,"+owner+" sdr_user_id,"+outcome+" outcome,q.is_confirmed confirmed,q.booked_date booked,q.tl_rating tl_rating,a.pm_rating am_rating,a.scheduled_actions_json actions FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id LEFT JOIN v_canonical_qbo_evidence e ON e.response_id=q.id LEFT JOIN user_registry w ON w.slack_member_id=q.workflow_sdr_member_id WHERE "+qboSafe+" AND q.record_type='Meeting' AND q.qbo='Meeting' AND "+approved+" AND "+dateCt+" BETWEEN ? AND ?",c.priorFrom<c.from?c.priorFrom:c.from,weekEnd>c.to?weekEnd:c.to)
+ ])
+ // Callbacks: an outbound call to the same number within 24 hours. Two date-indexed reads; numbers never leave the server.
+ const missedNumbers=[...new Set((missed??[]).map(r=>String(r.n??'')).filter(n=>n.length>0))]
+ const callbacks=missedNumbers.length?await safe(rows(db,"SELECT contact_number n,started_at_utc t FROM sagi_call_logs WHERE direction='outbound' AND call_date_local BETWEEN ? AND ? AND contact_number IN (SELECT value FROM json_each(?))",sagiFrom,shift(sagiTo,1),JSON.stringify(missedNumbers)),null):[]
+ const outboundBy=new Map<string,string[]>()
+ for(const r of callbacks??[]){const n=String(r.n);const list=outboundBy.get(n)??[];list.push(String(r.t));outboundBy.set(n,list)}
+ const missedByClient=new Map<number,{missed:number;calledBack:number}>()
+ for(const r of missed??[]){const c=Number(r.c),t=String(r.t??''),end=new Date(Date.parse(t)+86400000).toISOString(),x=missedByClient.get(c)??{missed:0,calledBack:0};x.missed++;if(callbacks!==null&&(outboundBy.get(String(r.n??''))??[]).some(o=>o>t&&o<end))x.calledBack++;missedByClient.set(c,x)}
+ const keepSdr=(sdr:number,day:string)=>Number.isSafeInteger(sdr)&&sdr>0&&inScope(sdr,day)
+ const callRows=(calls??[]).filter(r=>typeof r.d==='string'&&keepSdr(Number(r.s),r.d)).map(r=>({sdr:Number(r.s),day:String(r.d),client:r.c==null?null:Number(r.c),atl:atlOn(Number(r.s),String(r.d)),calls:Number(r.k),connected:Number(r.cn),conversations:Number(r.cv),talk:Number(r.talk),cost:Number(r.cost),outbound:Number(r.outbound),first:typeof r.first==='string'?r.first:null}))
+ // Planned calls per SDR and client per weekday, from the allocation as it stood that day.
+ const days=hasSagi?daysBetween(sagiFrom,sagiTo).filter(d=>{const w=new Date(d+'T00:00:00Z').getUTCDay();return w!==0&&w!==6}):[]
+ const planned:{sdr:number;client:number;day:string;calls:number;atl:number|null}[]=[]
+ const todayPlan:{sdr:number;client:number;calls:number}[]=[]
+ for(const a of allocRows??[]){
+  let history:unknown[]=[];try{const h=JSON.parse(String(a.allocation_history??'[]'));if(Array.isArray(h))history=h}catch{history=[]}
+  let current:Record<string,number>={};try{const x=JSON.parse(String(a.current_allocation??'{}'));if(x&&typeof x==='object')current=x}catch{current={}}
+  const state={atlId:a.atl_id==null?null:Number(a.atl_id),target:a.target_calls==null?null:Number(a.target_calls),alloc:current}
+  const client=Number(a.client_id)
+  for(const day of days){const asOf=allocationAsOf(history as {at:string}[],state,dayEndUtc(day));for(const [sdr,n] of Object.entries(asOf?.alloc??{})){const id=Number(sdr);if(keepSdr(id,day)&&Number(n)>0)planned.push({sdr:id,client,day,calls:Number(n),atl:atlOn(id,day)})}}
+  for(const [sdr,n] of Object.entries(current))if(Number(n)>0)todayPlan.push({sdr:Number(sdr),client,calls:Number(n)})
+ }
+ const cfg=cfgRows?.[0]
+ let caps:Record<string,number>={};try{const x=JSON.parse(String(cfg?.sdr_capacity??'{}'));if(x&&typeof x==='object')caps=x}catch{caps={}}
+ const meetingRows=meetings.flatMap(m=>{const day=String(m.day??''),sdr=Number(m.sdr_user_id);if(!validDate(day)||!keepSdr(sdr,day))return []
+  let tasks:{task_status?:string}[]=[];try{const x=JSON.parse(String(m.actions??'[]'));if(Array.isArray(x))tasks=x.map(t=>t&&typeof t==='object'&&'data' in t?(t as {data:{task_status?:string}}).data:{})}catch{tasks=[]}
+  const lead=typeof m.booked==='string'&&validDate(m.booked)?Math.round((Date.parse(day)-Date.parse(m.booked))/86400000):null
+  return [{day,sdr,atl:atlOn(sdr,day),client:m.client_id==null?null:Number(m.client_id),outcome:String(m.outcome),confirmed:Number(m.confirmed)===1,lead:lead!==null&&lead>=0&&lead<=180?lead:null,tasksDone:tasks.filter(t=>t.task_status==='COMPLETED').length,tasksSkipped:tasks.filter(t=>t.task_status==='SKIPPED').length,tasksPlanned:tasks.filter(t=>t.task_status==='PLANNED').length,tlRating:typeof m.tl_rating==='number'?m.tl_rating:null,amRating:typeof m.am_rating==='number'?m.am_rating:null}]})
+ const books=await opsRead(env,'/api/operations/sheets','sheets').catch(()=>null)
+ const periodBooks=books?.filter(w=>{const d=String(w.processed_at??'').slice(0,10);return validDate(d)&&d>=c.from&&d<=c.to})??null
+ const analysis=await readOrganizationClientAnalysis(db,c.from,c.to,null,null,c.today,periodBooks,'active').catch(()=>null)
+ const coe=new Map((analysis?.rows??[]).map(r=>[Number(r.client_id),{workbooks:r.workbooks,prepared:r.prepared_rows}]))
+ return {sagiFrom:SAGI_DATA_FROM,costUnit:'SuperAGI credits',callsAvailable:calls!==null,calls:callRows,
+  lastCall:Object.fromEntries((lastCalls??[]).map(r=>[String(r.s),String(r.d)])),
+  hours:(hours??[]).filter(r=>c.sdrs.includes(Number(r.s))).map(r=>({hour:Number(r.h),weekday:Number(r.w),sdr:Number(r.s),atl:atlOn(Number(r.s),sagiTo),calls:Number(r.k),connected:Number(r.cn)})),
+  missedInbound:callbacks===null?[]:[...missedByClient.entries()].map(([client,x])=>({client,...x})),
+  unattributed:(unattributed??[]).map(r=>({name:String(r.name),calls:Number(r.k)})),
+  dispositions:(dispositions??[]).map(r=>({name:String(r.d),calls:Number(r.k)})),
+  freshness:fresh?.[0]??null,
+  planTargets:Object.fromEntries((allocRows??[]).map(a=>[String(a.client_id),a.target_calls==null?null:Number(a.target_calls)])),
+  plansAvailable:allocRows!==null,planned,todayPlan,defaultCapacity:cfg?.default_sdr_capacity==null?null:Number(cfg.default_sdr_capacity),capacity:caps,
+  clientTargets:Object.fromEntries((allocRows??[]).map(a=>[String(a.client_id),a.target_calls==null?null:Number(a.target_calls)])),
+  lastQbo:Object.fromEntries(lastQbo.map(r=>[String(r.client_id),String(r.last)])),
+  campaigns:Object.fromEntries((campaigns??[]).map(r=>[String(r.client_id),{pending:Number(r.pending),overdue:Number(r.overdue),live:Number(r.live)}])),
+  coeAvailable:analysis!==null&&analysis.research_available!==false,coe:Object.fromEntries([...coe].map(([id,v])=>[String(id),v])),unmappedWorkbooks:analysis?.unattributed_workbooks??null,
+  meetings:meetingRows}
+}
 async function managementProjection(request:Request,env:Env,db:D1Database,verifiedRole:string,from:string,to:string,today:string,base:Row){
  const params=new URL(request.url).searchParams
- if(to>today||[...params.keys()].some(k=>!['view','from','to','meetingFrom','meetingTo','preview','manager','ownerManage'].includes(k)||params.getAll(k).length!==1))return fail('Invalid management parameters',400)
+ if(to>today||[...params.keys()].some(k=>!['view','from','to','meetingFrom','meetingTo','preview','manager','ownerManage','control'].includes(k)||params.getAll(k).length!==1))return fail('Invalid management parameters',400)
  const mf=params.get('meetingFrom')||today,mt=params.get('meetingTo')||today
  if(!validDate(mf)||!validDate(mt)||mf>mt||Date.parse(mt)-Date.parse(mf)>365*86400000)return fail('Invalid meeting period',400)
  const preview=params.get('preview'),selected=params.get('manager'),ownerMode=params.get('ownerManage')
  if(ownerMode!==null&&(ownerMode!=='1'||preview!=='TL'))return fail('Invalid live owner management mode',400)
  const ownerManagement=ownerMode==='1'
+ const controlRequested=params.get('control')
+ if(controlRequested!==null&&controlRequested!=='1')return fail('Invalid control parameter',400)
  if(preview!==null&&preview!=='ATL'&&preview!=='TL'||preview===null&&selected!==null||selected!==null&&positiveId(selected)===null)return fail('Invalid preview selection',400)
  if(preview===null&&!['atl','tl'].includes(verifiedRole))return fail('Active SDR manager required',403)
  if(preview!==null&&!await currentLynxPreviewOwner(request,env))return fail('Verified Super Admin required for preview',403)
@@ -453,7 +531,7 @@ async function managementProjection(request:Request,env:Env,db:D1Database,verifi
   controlRead?rows(db,"SELECT u.user_id,p.member_id,p.name,p.email,p.role,p.manager_member_id,p.updated_at FROM org_people p JOIN user_registry u ON u.slack_member_id=p.member_id AND u.operational_active=1 WHERE p.active=1 AND p.team='SDR' AND p.role=u.primary_role_code AND p.role IN ('SDR','ATL','TL')").catch(()=>null):Promise.resolve(null),
   controlRead?rows(db,"SELECT c.client_id,c.account_key,m.sdr_member_id,m.atl_member_id,m.updated_at,EXISTS(SELECT 1 FROM v_client_team_assignment_rows x WHERE x.client_id=c.client_id AND x.responsibility IN ('ATL','SDR') AND x.effective_to_utc IS NULL AND x.evidence_status='CONFLICT_REVIEW') canonical_conflict FROM client_registry c JOIN account_team_mapping m ON m.account=c.account_key AND m.active=1 WHERE "+active).catch(()=>null):Promise.resolve(null),
   controlRead&&rootMember?rows(db,"SELECT u.user_id,p.member_id,p.name,p.email,p.role,p.manager_member_id,p.updated_at FROM org_people p LEFT JOIN user_registry u ON u.slack_member_id=p.member_id WHERE p.active=0 AND p.team='SDR' AND ((p.role='ATL' AND p.manager_member_id=?) OR (p.role='SDR' AND p.manager_member_id IN ("+departmentAtls+"))) ORDER BY p.name LIMIT 300",rootMember,rootMember).catch(()=>null):Promise.resolve(null),
-  controlRead&&rootMember?rows(db,"SELECT c.client_id,m.account account_key,m.sdr_member_id,m.atl_member_id,m.updated_at FROM account_team_mapping m LEFT JOIN client_registry c ON c.account_key=m.account WHERE m.active=0 AND (m.atl_member_id IN ("+departmentAtls+") OR m.sdr_member_id IN ("+departmentSdrs+")) ORDER BY m.account LIMIT 300",rootMember,rootMember,rootMember).catch(()=>null):Promise.resolve(null)
+  controlRead&&rootMember?rows(db,"SELECT c.client_id,m.account account_key,m.sdr_member_id,m.atl_member_id,m.updated_at FROM account_team_mapping m LEFT JOIN client_registry c ON c.account_key=m.account WHERE m.active=0 AND (m.atl_member_id IN ("+departmentAtls+") OR m.sdr_member_id IN ("+departmentSdrs+")) ORDER BY m.account LIMIT 300",rootMember,rootMember).catch(()=>null):Promise.resolve(null)
  ])
  if(qbos.length>4000||prior.length>4000)return fail('Management evidence exceeds coverage limit; narrow the period',422)
  const unique=(list:Row[])=>[...new Map(list.map(q=>[String(q.response_id),q])).values()]
@@ -479,7 +557,8 @@ async function managementProjection(request:Request,env:Env,db:D1Database,verifi
  const meetingPeople=sharedMeetings?everyone.filter(p=>p.role==='ATL'||p.role==='SDR'):everyone.filter(p=>responseIds.has(p.user_id))
  const meetingClients=sharedMeetings?[...new Map(sharedRows.filter(r=>Number.isSafeInteger(Number(r.client_id))&&Number(r.client_id)>0).map(r=>[Number(r.client_id),{client_id:Number(r.client_id),client_name:String(r.client??'Unresolved client')}])).values()].sort((a,b)=>a.client_name.localeCompare(b.client_name)):clients.filter(c=>clientIds.has(Number(c.client_id)))
  const metricMeetings=actualMeetings.meetings.map(r=>({id:r.id,sdr_user_id:r.sdr_user_id,atl_user_id:r.atl_user_id??datedAtl(r),client_id:r.client_id,approval:r.approval,outcome:r.outcome,meeting_date:r.meeting_date,overdue:r.overdue,followup_exhausted:r.followup_exhausted}))
- return reply({...base,role,preview:preview!==null,owner_management:ownerManagement,root:people.find(p=>p.user_id===rootId),managers,people:everyone.filter(p=>responseIds.has(p.user_id)),scope:{...scope,atls:periodAtls,sdrs:periodSdrs,ids:[...responseIds],sdrAtl:{...periodScope?.sdrAtl,...scope.sdrAtl}},assignments:scopedAssignments,clients:clients.filter(c=>clientIds.has(Number(c.client_id))),qbos:current,prior:previous,prior_from:priorFrom,prior_to:priorTo,meetingFrom:mf,meetingTo:mt,...meetingData,meetings:sharedRows,meeting_people:meetingPeople,meeting_clients:meetingClients,meeting_sdr_atl:{...periodScope?.sdrAtl,...meetingAtlBySdr},performance_meetings:metricMeetings,performance_meeting_truncated:actualMeetings.meeting_truncated,target_month:month,targets:targetRows,staff_plans:planStaff,client_plans:planClients,controls})
+ const control=controlRequested==='1'?await readControlCentre(env,db,{from,to,today,priorFrom,priorTo,role:role as ManagementRole,rootId,dated,sdrs:periodSdrs,clients:[...visibleActiveIds]}):undefined
+ return reply({...base,...(control?{control}:{}),role,preview:preview!==null,owner_management:ownerManagement,root:people.find(p=>p.user_id===rootId),managers,people:everyone.filter(p=>responseIds.has(p.user_id)),scope:{...scope,atls:periodAtls,sdrs:periodSdrs,ids:[...responseIds],sdrAtl:{...periodScope?.sdrAtl,...scope.sdrAtl}},assignments:scopedAssignments,clients:clients.filter(c=>clientIds.has(Number(c.client_id))),qbos:current,prior:previous,prior_from:priorFrom,prior_to:priorTo,meetingFrom:mf,meetingTo:mt,...meetingData,meetings:sharedRows,meeting_people:meetingPeople,meeting_clients:meetingClients,meeting_sdr_atl:{...periodScope?.sdrAtl,...meetingAtlBySdr},performance_meetings:metricMeetings,performance_meeting_truncated:actualMeetings.meeting_truncated,target_month:month,targets:targetRows,staff_plans:planStaff,client_plans:planClients,controls})
 }
 
 /** Allocation workload performance reuses the canonical Story evidence projection. */

@@ -8,6 +8,7 @@ const errors=[],base='https://lynx-role-preview.test:4173'
 let mockSuperAdmin=false,researchStatus='PENDING',researchVersion=0,researchOwner=4,researchNotes=[],researchBook=null,researchAdminWrites=0;
 let signedIn=false,otpStarts=0,otpVerifies=0,sessionRole='sdr',targetQbos=8,targetVersion=1,targetWriteCalls=0,storyReschedules=0,storyFollowups=0,organizationReads=0,roleReads=0,lastRegisterQuery=null
 const pmQueries=[]
+const controlFixture=()=>({sagiFrom:'2026-12-01',costUnit:'SuperAGI credits',callsAvailable:true,calls:[{sdr:1,day:today,client:2001,atl:2,calls:2500,connected:500,conversations:40,talk:9000,cost:1200,outbound:2400,first:today+'T13:05:00.000Z'}],lastCall:{'1':today},hours:[{hour:15,weekday:1,sdr:1,atl:2,calls:400,connected:120}],missedInbound:[{client:2001,missed:3,calledBack:1}],unattributed:[{name:'Unknown caller',calls:4}],dispositions:[{name:'No answer',calls:1500}],freshness:{last_sync:new Date().toISOString(),failing:0},planTargets:{'2001':300},plansAvailable:true,planned:[],todayPlan:[],defaultCapacity:350,capacity:{},clientTargets:{'2001':8},lastQbo:{'2001':today},campaigns:{'2001':{pending:2,overdue:1,live:1}},coeAvailable:true,coe:{'2001':{workbooks:2,prepared:400}},unmappedWorkbooks:1,meetings:[{day:today,sdr:1,atl:2,client:2001,outcome:'Show',confirmed:true,lead:3,tasksDone:1,tasksSkipped:0,tasksPlanned:0,tlRating:4,amRating:4}]})
 let bulkScenario=false
 const bulkWrites=[],bulkSaved=new Set()
 const bulkStamp='2026-12-02T10:00:00Z'
@@ -219,7 +220,7 @@ await page.route(base+'/**',async route=>{
  }
  if(url.pathname==='/api/prototype/data'&&url.searchParams.get('view')==='sdr-management'){
   assert.ok(['atl','tl'].includes(sessionRole));const from=url.searchParams.get('from'),to=url.searchParams.get('to'),p=priorPeriod(from,to),role=sessionRole.toUpperCase(),root=people.find(x=>x.role===role)
-  return respond({...data,role,preview:false,owner_management:false,root,managers:[root],people:people.slice(0,3),scope:{atls:[2],sdrs:[1],ids:[1,2,3],sdrAtl:{'1':2}},from,to,prior_from:p.from,prior_to:p.to,prior:[{...q,achievement_date:p.from,booked_date:p.from}],meetingFrom:url.searchParams.get('meetingFrom'),meetingTo:url.searchParams.get('meetingTo'),meetings:[{...storyMeetingFixture(),...sdrRow(),response_id:101,atl_user_id:2,atl:'Example ATL'}],performance_meetings:[sdrRow()],meeting_truncated:false,performance_meeting_truncated:false,target_month:today.slice(0,7),targets:[{client_id:2001,target_qbos:8,actual:1,version:1}],staff_plans:null,client_plans:null,controls:null})
+  return respond({...data,role,preview:false,owner_management:false,root,managers:[root],people:people.slice(0,3),scope:{atls:[2],sdrs:[1],ids:[1,2,3],sdrAtl:{'1':2}},from,to,prior_from:p.from,prior_to:p.to,prior:[{...q,achievement_date:p.from,booked_date:p.from}],meetingFrom:url.searchParams.get('meetingFrom'),meetingTo:url.searchParams.get('meetingTo'),meetings:[{...storyMeetingFixture(),...sdrRow(),response_id:101,atl_user_id:2,atl:'Example ATL'}],performance_meetings:[sdrRow()],meeting_truncated:false,performance_meeting_truncated:false,target_month:today.slice(0,7),targets:[{client_id:2001,target_qbos:8,actual:1,version:1}],staff_plans:null,client_plans:null,controls:null,...(url.searchParams.get('control')==='1'?{control:controlFixture()}:{})})
  }
  if(url.pathname==='/api/prototype/data'&&url.searchParams.get('view')==='pm-story'){
   assert.ok(['pm','atl','tl'].includes(sessionRole));assert.equal(route.request().method(),'GET')
@@ -1295,6 +1296,33 @@ try{
  assert.doesNotMatch(page.url(),/[?&]atl=/)
  await tlWorkspaces.getByRole('button',{name:/Today$/}).click()
  await page.getByRole('region',{name:'Department daily briefing'}).waitFor()
+ // Control Centre: Today attention items and cards open the matching tab with the filter applied.
+ await page.getByRole('group',{name:'Today summary'}).getByText('Calls today vs plan').waitFor()
+ await page.locator('[data-attention="no-plan"]').getByText('1 active client without a call plan').waitFor()
+ await page.locator('[data-attention="missed"]').getByText('2 missed inbound calls not called back').waitFor()
+ await page.locator('[data-attention="critical"]').getByRole('button',{name:'Open accounts'}).click()
+ await page.getByRole('heading',{name:'Client portfolio'}).waitFor()
+ const priority=page.getByRole('group',{name:'Account priority'})
+ assert.equal(await priority.getByRole('button',{name:/Critical/}).getAttribute('aria-pressed'),'true')
+ await page.getByRole('region',{name:'Client targets — Critical'}).waitFor()
+ await priority.getByRole('button',{name:/All clients/}).click()
+ await page.getByRole('region',{name:'Client targets',exact:true}).waitFor()
+ await page.getByRole('group',{name:'Client summary'}).getByText('COE workbooks unmapped').waitFor()
+ await tlWorkspaces.getByRole('button',{name:/People$/}).click()
+ const risk=page.getByRole('group',{name:'SDR risk'})
+ await risk.getByRole('button',{name:/Low connect rate/}).click()
+ await page.getByRole('region',{name:'SDR coaching funnel — Low connect rate'}).getByText('Example SDR').waitFor()
+ await tlWorkspaces.getByRole('button',{name:/Operations$/}).click()
+ await page.getByRole('button',{name:'Meeting register',exact:true}).click()
+ await page.getByRole('group',{name:'Meeting summary'}).getByText('Meetings this week').waitFor()
+ await tlWorkspaces.getByRole('button',{name:/SAGI Calls$/}).click()
+ await page.getByRole('group',{name:'SAGI view'}).getByRole('button',{name:'Month to date'}).click()
+ const sagiMonth=page.getByRole('region',{name:'SAGI month to date'})
+ await sagiMonth.getByText('1,200 SuperAGI credits').waitFor()
+ await sagiMonth.getByRole('table',{name:'Connect rate by weekday and hour'}).waitFor()
+ await page.getByRole('group',{name:'SAGI view'}).getByRole('button',{name:'Day view'}).click()
+ await tlWorkspaces.getByRole('button',{name:/Today$/}).click()
+ console.log('PASS Control Centre attention, risk strips, meeting cards and SAGI month view')
  assert.equal(await page.getByRole('button',{name:'Quick actions'}).count(),0,'No duplicate quick-actions drawer')
  await tlWorkspaces.getByRole('button',{name:/People$/}).click()
  await page.getByRole('heading',{name:'Team management'}).waitFor()
