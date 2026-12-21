@@ -6,6 +6,7 @@ import type {OperationsPilotEnv} from './private-gateway.ts';
 import {numericId,validDate,isPortfolioManager} from './campaign-core.ts';
 import {isSimulation} from './campaign-admin.ts';
 import {isResearchRole,researchClientScope,researchScopeIncludes} from './campaign-research.ts';
+import {meetingOutcomeSql} from './meeting-outcome-sql.ts'
 export type EvidenceKind='QBO'|'WORKBOOK';
 export type EvidenceActor={user_id:number;role:string};
 export type EvidenceRoot={campaign_id:string;client_id:number;status:string;payload_json?:string};
@@ -22,8 +23,7 @@ const linkFrom=" FROM campaign_records r LEFT JOIN user_registry u ON u.user_id=
 const qboSafe="q.qbo IN ('Meeting','NDA','RFQ') AND lower(trim(coalesce(q.account,'')))<>'test manufacturing' AND lower(trim(coalesce(q.company_name,'')))<>'test' AND NOT (coalesce(q.refresh_run_id,'')='CHUCK_SLACK' AND coalesce(q.workflow_source_channel_id,'')='C0CGFMA9E4E')";
 const approved="q.is_approved=1 AND a.approval_status='APPROVED'";
 const eligible="((q.record_type='NonMeeting' AND q.qbo IN ('NDA','RFQ')) OR (q.record_type='Meeting' AND q.qbo='Meeting' AND q.is_approved=1))";
-const currentOutcome="(a.pm_prospect_showed IN (0,1) AND a.pm_client_showed IN (0,1) AND (q.refresh_run_id='CHUCK_SLACK' OR a.pm_attempt_key='qfr|'||trim(coalesce(q.actual_date,''))||'|'||trim(coalesce(q.meeting_time,''))||'|'||trim(coalesce(q.time_zone,''))))";
-const outcome="CASE WHEN coalesce(q.is_cancelled,0)=1 THEN 'Cancelled' WHEN "+currentOutcome+" THEN CASE WHEN a.pm_prospect_showed=1 AND a.pm_client_showed=1 THEN 'Show' ELSE 'No Show' END WHEN lower(trim(coalesce(nullif(q.verdict,''),q.canonical_status,''))) IN ('show','showed','attended','completed') THEN 'Show' WHEN lower(trim(coalesce(nullif(q.verdict,''),q.canonical_status,''))) IN ('no show','no-show','noshow') THEN 'No Show' WHEN coalesce(q.is_rescheduled,0)=1 OR lower(coalesce(q.canonical_status,'')) LIKE '%reschedul%' OR lower(coalesce(q.verdict,'')) LIKE '%reschedul%' THEN 'Rescheduled' ELSE 'Pending / other' END";
+const outcome=meetingOutcomeSql
 const qboOwnerId="CASE WHEN q.workflow_sdr_member_id IS NOT NULL AND (w.user_id IS NULL OR (e.historically_recorded_sdr_user_id IS NOT NULL AND w.user_id<>e.historically_recorded_sdr_user_id)) THEN NULL ELSE coalesce(h.user_id,w.user_id) END";
 const qboFields="q.id id,q.client_id clientId,coalesce(nullif(c.display_name,''),nullif(c.account_key,''),'Client #'||q.client_id) clientName,q.booked_date bookedDate,"+qboOwnerId+" ownerId,coalesce(nullif(q.company_name,''),'Company not recorded') label,q.achievement_date date,CASE WHEN q.workflow_sdr_member_id IS NOT NULL AND (w.user_id IS NULL OR (e.historically_recorded_sdr_user_id IS NOT NULL AND w.user_id<>e.historically_recorded_sdr_user_id)) THEN NULL ELSE coalesce(h.display_name,w.display_name) END owner,'QBO' kind,q.qbo qboType,CASE WHEN "+approved+" THEN 'Approved' WHEN a.approval_status='REJECTED' THEN 'Rejected' ELSE 'Pending / unverified' END approval,CASE WHEN q.qbo='Meeting' THEN "+outcome+" ELSE NULL END outcome,CASE WHEN "+eligible+" THEN 1 ELSE 0 END eligible";
 const qboFrom=" FROM qbo_records q JOIN client_registry c ON c.client_id=q.client_id LEFT JOIN qbo_activity a ON a.response_id=q.id LEFT JOIN v_canonical_qbo_evidence e ON e.response_id=q.id LEFT JOIN user_registry h ON h.user_id=e.historically_recorded_sdr_user_id LEFT JOIN user_registry w ON w.slack_member_id=q.workflow_sdr_member_id WHERE "+qboSafe;

@@ -23,7 +23,7 @@ type Meeting={
  inviteAcceptedUpdatedBy:string;inviteAcceptedReason:string
  meetingDateCt:string;meetingDateLocal:string;meetingTimeCt:string
  meetingTimeLocal:string;meetingTimezone:string;meetingDatetimeIst:string
- approved:boolean;approval:string;status:string;origin:'CHUCK'|'QFR'
+ approved:boolean;approval:string;status:string;clientNoShow?:boolean;rebookingNeeded?:boolean;origin:'CHUCK'|'QFR'
  writable:boolean;rescheduleAllowed:boolean;cancellationAllowed?:boolean;pmUpdateRequired?:boolean;dispositionSource?:string;proposal:Proposal|null
  sourceSync?:{workbookSyncRequired:boolean;sourceDiffers:boolean;observedAt:string;
   sourceDate:string;sourceTime:string;sourceTimezone:string}
@@ -91,6 +91,7 @@ const clock=(time:string)=>formatMeetingClock(time)||'Time unavailable'
 const tone=(value:string)=>{
  const text=value.toLowerCase()
  if(text==='show')return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+ if(text==='client no show')return 'border-amber-200 bg-amber-50 text-amber-800'
  if(text.includes('no show')||text.includes('cancel')||text.includes('declin'))return 'border-rose-200 bg-rose-50 text-rose-800'
  if(text.includes('resched'))return 'border-amber-200 bg-amber-50 text-amber-800'
  return 'border-slate-200 bg-slate-100 text-slate-600'
@@ -418,8 +419,9 @@ export function PmWorkspacePage({embeddedMeeting}:{embeddedMeeting?:EmbeddedMeet
  const pageCounts=useMemo(()=>({
   shown:rows.filter(x=>x.status.toLowerCase()==='show').length,
   noShow:rows.filter(x=>x.status.toLowerCase()==='no show').length,
+  clientNoShow:rows.filter(x=>x.status.toLowerCase()==='client no show').length,
   closed:rows.filter(x=>['declined','cancelled'].includes(x.status.toLowerCase())).length,
-   pending:rows.filter(x=>!['show','no show','declined','cancelled'].includes(x.status.toLowerCase())).length
+   pending:rows.filter(x=>!['show','no show','client no show','declined','cancelled'].includes(x.status.toLowerCase())).length
  }),[rows])
  const filterFor=(key:ColumnKey):ReactNode=>{
   if(key==='client')return <input aria-label="Filter client or company" className={input}
@@ -445,7 +447,7 @@ export function PmWorkspacePage({embeddedMeeting}:{embeddedMeeting?:EmbeddedMeet
   if(key==='outcome')return <select aria-label="Filter meeting outcome" className={input}
    value={outcomeFilter} onChange={e=>{setOutcomeFilter(e.target.value);setOffset(0)}}>
    <option value="">All outcomes</option><option value="show">Show</option>
-   <option value="no_show">No Show</option><option value="rescheduled">Rescheduled</option>
+   <option value="client_no_show">Client No Show</option><option value="no_show">No Show</option><option value="rescheduled">Rescheduled</option>
    <option value="declined">Declined</option><option value="cancelled">Cancelled</option><option value="pending">Pending</option></select>
   if(key==='origin')return <select aria-label="Filter QBO source" className={input}
    value={originFilter} onChange={e=>{setOriginFilter(e.target.value);setOffset(0)}}>
@@ -514,6 +516,7 @@ export function PmWorkspacePage({embeddedMeeting}:{embeddedMeeting?:EmbeddedMeet
       <span className="rounded-lg border border-slate-200 px-3 py-2 font-semibold">{total} matching</span>
       <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800">{pageCounts.shown} Show</span>
       <span className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">{pageCounts.noShow} No Show</span>
+      <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">{pageCounts.clientNoShow} Client No Show (rebook)</span>
       <span className="rounded-lg border border-slate-200 px-3 py-2 text-slate-600">{pageCounts.pending} other on page</span><span className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-600">{pageCounts.closed} declined / cancelled</span>
       <button type="button" className={control+' flex items-center gap-2'} onClick={()=>void load()}><RefreshCcw className="size-4"/> Refresh</button>
      </div>
@@ -656,7 +659,7 @@ export function PmWorkspacePage({embeddedMeeting}:{embeddedMeeting?:EmbeddedMeet
     <div className="space-y-3 p-4 sm:p-5">
      {(!canAtlPanel||atlTab==='overview')&&<section className={card+' p-4'}>
       <div className="flex flex-wrap items-center gap-2">
-       <span className={badge+' '+tone(selected.meeting.status)}>{selected.meeting.status}</span>
+       <span className={badge+' '+tone(selected.meeting.status)}>{selected.meeting.status}</span>{selected.meeting.rebookingNeeded&&<span className="ml-2 text-xs font-semibold text-amber-800">Prospect attended, client absent: rebooking needed. Counts as a Show for the SDR.</span>}
        <span className={badge+' border-slate-200 bg-slate-50 text-slate-600'}>{selected.meeting.origin}</span>
        {!selected.meeting.approved&&<span className={badge+' border-amber-200 bg-amber-50 text-amber-700'}>{selected.meeting.approval}</span>}
       </div>

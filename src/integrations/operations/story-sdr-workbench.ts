@@ -5,6 +5,7 @@ import {chicagoDay,dayOffset} from '../../features/prototype/story-simple-model.
 import {datedMembership,toDatedRoles,toDatedLines,recordDay} from '../../features/prototype/dated-membership.ts'
 import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import type {OtpEnv} from '../lynx-otp/gateway.ts'
+import {meetingOutcomeSql} from './meeting-outcome-sql.ts'
 type Row=Record<string,unknown>
 const clean=(x:unknown)=>String(x??'').trim()
 const fail=(status:number,error:string)=>({status,body:{ok:false,error}})
@@ -12,8 +13,7 @@ const ok=(body:Row)=>({status:200,body:{ok:true,...body}})
 const date=(x:string)=>/^20\d{2}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x
 const idPattern=/^[1-9]\d{0,14}$/
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const currentOutcome="(a.pm_prospect_showed IN (0,1) AND a.pm_client_showed IN (0,1) AND (q.refresh_run_id='CHUCK_SLACK' OR a.pm_attempt_key='qfr|'||trim(coalesce(q.actual_date,''))||'|'||trim(coalesce(q.meeting_time,''))||'|'||trim(coalesce(q.time_zone,''))))"
-const outcome="CASE WHEN coalesce(q.is_cancelled,0)=1 OR lower(trim(coalesce(q.verdict,''))) IN ('cancelled','canceled') OR lower(trim(coalesce(q.canonical_status,''))) IN ('cancelled','canceled') THEN 'Cancelled' WHEN lower(trim(coalesce(q.verdict,'')))='declined' OR lower(trim(coalesce(q.canonical_status,'')))='declined' THEN 'Declined' WHEN "+currentOutcome+" THEN CASE WHEN a.pm_prospect_showed=1 AND a.pm_client_showed=1 THEN 'Show' ELSE 'No Show' END WHEN lower(trim(coalesce(nullif(q.verdict,''),q.canonical_status,''))) IN ('show','showed','attended','completed') THEN 'Show' WHEN lower(trim(coalesce(nullif(q.verdict,''),q.canonical_status,''))) IN ('no show','no-show','noshow') THEN 'No Show' WHEN coalesce(q.is_cancelled,0)=1 THEN 'Cancelled' WHEN coalesce(q.is_rescheduled,0)=1 OR lower(coalesce(q.canonical_status,'')) LIKE '%reschedul%' THEN 'Rescheduled' ELSE 'Pending / other' END"
+const outcome=meetingOutcomeSql
 const meetingDate="substr(coalesce(nullif(q.meeting_datetime_ct,''),q.actual_date),1,10)"
 const approved="q.is_approved=1 AND a.approval_status='APPROVED'"
 // Register visibility requires the canonical yes flag and consistent workflow approval.
