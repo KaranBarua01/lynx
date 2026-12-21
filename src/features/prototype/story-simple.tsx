@@ -50,6 +50,9 @@ function Header({title,eyebrow,description,home=false}:{title:string;eyebrow:str
  * separate from the authenticated native shell. The parent is the only
  * network client. Only validated aggregate reporting data crosses the bridge.
  */
+/** Today's Story cluster buttons: '' (all clusters), 'a<ATL user id>' or 'unassigned'. Same data, filtered. */
+const STORY_CLUSTER=/^(?:a[1-9][0-9]*|unassigned)?$/
+const storyCluster=()=>{const v=new URLSearchParams(window.location.search).get('cluster')??'';return STORY_CLUSTER.test(v)?v:''}
 export function OrganizationStory(){
  const frame=useRef<HTMLIFrameElement>(null),{prefs}=useOgAppearance()
  const appearance=useMemo(()=>storyAppearanceMessage(prefs),[prefs])
@@ -59,9 +62,12 @@ export function OrganizationStory(){
  useEffect(()=>{latestAppearance.current=appearance;frame.current?.contentWindow?.postMessage(appearance,'*')},[appearance])
  useEffect(()=>{
   let active=true,controller:AbortController|null=null,latest=0;
-  const init=()=>{const child=frame.current?.contentWindow;if(child){const today=chicagoDay();child.postMessage(latestAppearance.current,'*');child.postMessage({type:'lynx-story-intelligence-init',today,periods:Object.fromEntries(STORY_PERIODS.flatMap(p=>{const r=storyPeriodRange(p,today);return r?[[p,[r.from,r.to]]]:[]}))},'*')}}
+  const init=()=>{const child=frame.current?.contentWindow;if(child){const today=chicagoDay();child.postMessage(latestAppearance.current,'*');child.postMessage({type:'lynx-story-intelligence-init',today,cluster:storyCluster(),periods:Object.fromEntries(STORY_PERIODS.flatMap(p=>{const r=storyPeriodRange(p,today);return r?[[p,[r.from,r.to]]]:[]}))},'*')}}
   const receive=(event:MessageEvent)=>{
    const child=frame.current?.contentWindow,d=event.data;
+   if(active&&child&&event.source===child&&event.origin==='null'&&d&&typeof d==='object'&&d.type==='lynx-story-cluster'&&typeof d.cluster==='string'&&STORY_CLUSTER.test(d.cluster)){
+    const u=new URL(window.location.href);if(d.cluster)u.searchParams.set('cluster',d.cluster);else u.searchParams.delete('cluster');window.history.replaceState(window.history.state,'',u);return
+   }
    if(!active||!child||event.source!==child||event.origin!=='null'||!d||typeof d!=='object'||d.type!=='lynx-story-intelligence-request'||!STORY_PERIODS.includes(d.period)||!Number.isSafeInteger(d.sequence)||d.sequence<=latest)return;
    latest=d.sequence;controller?.abort();const ctrl=new AbortController();controller=ctrl;
    const today=chicagoDay(),selection=resolveStorySelection(today,d);

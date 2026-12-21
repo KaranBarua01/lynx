@@ -5,7 +5,7 @@ import {readStoryTargets} from './story-targets.ts'
 import {projectUniversalMeetingRegister,restrictMeetingRegisterNotes} from './pm-meeting-register.ts'
 import {organizationLeaderboard} from '../../features/prototype/story-simple-model.ts'
 import {managementScope,type Person,type Line,type ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
-import {datedMembership,toDatedRoles,toDatedLines,daysBetween,scopeRecordsByDate,recordDay} from '../../features/prototype/dated-membership.ts'
+import {datedMembership,toDatedRoles,toDatedLines,daysBetween,scopeRecordsByDate,recordDay,dayEndUtc} from '../../features/prototype/dated-membership.ts'
 import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import {readStoryManagementMeetings,readStoryAtlMeetings,approvedMeetingRegisterSql} from './story-sdr-workbench.ts'
 import {authorizeSdrtl} from '../lynx-otp/sdrtl-management.ts'
@@ -253,24 +253,34 @@ export async function readOrganizationIntelligence(env:Env,db:D1Database,from:st
  void directory;void lines
  // People and clusters follow dated history: an SDR counts on the days they held the role.
  const windowFrom=priorFrom&&priorFrom<from?priorFrom:from
- const [datedRoles,datedLines]=await Promise.all([strict(datedRolesSql,...periodBinds(windowFrom,to)),strict(datedLinesSql,...periodBinds(windowFrom,to))])
+ const [datedRoles,datedLines,clientAtlRows]=await Promise.all([strict(datedRolesSql,...periodBinds(windowFrom,to)),strict(datedLinesSql,...periodBinds(windowFrom,to)),
+  strict("SELECT client_id,user_id,effective_from_utc f,effective_to_utc t FROM v_client_team_assignment_rows WHERE responsibility='ATL' AND coalesce(evidence_status,'')<>'CONFLICT_REVIEW' AND (effective_to_utc IS NULL OR effective_to_utc>=?)",dayEndUtc(windowFrom))])
  const dated=datedMembership(toDatedRoles(datedRoles),toDatedLines(datedLines),['SDR'])
  const lastSdrDay=new Map<number,{name:string;day:string}>()
  for(const day of daysBetween(windowFrom,to))for(const p of dated.on(day).people)if(p.role==='SDR')lastSdrDay.set(p.user_id,{name:p.display_name,day})
  const people=[...lastSdrDay].map(([id,p])=>{
   const atl=dated.managerOn(id,'SDR_ATL','ATL',p.day),manager=atl===null?null:dated.on(p.day).byId.get(atl)
-  return {id:'s'+id,name:p.name,cluster:manager?String(manager.display_name):'Unresolved reporting line'}
+  return {id:'s'+id,name:p.name,cluster:manager?String(manager.display_name):'Unresolved reporting line',atl:atl===null?null:'a'+atl}
  }).sort((a,b)=>a.name.localeCompare(b.name))
+ // Cluster buttons (Karan, 21 Dec 2026): SDR records carry their SDR's ATL on the record's
+ // date; client records carry the client's ATL on that date. 'All clusters' ignores both.
+ const clusterNames=new Map<number,string>()
+ const sdrAtlCache=new Map<string,string|null>()
+ const sdrAtlOn=(id:number,day:string)=>{const k=id+'|'+day;if(!sdrAtlCache.has(k)){const atl=dated.managerOn(id,'SDR_ATL','ATL',day),person=atl===null?null:dated.on(day).byId.get(atl);if(atl!==null&&person)clusterNames.set(atl,String(person.display_name));sdrAtlCache.set(k,atl===null?null:'a'+atl)}return sdrAtlCache.get(k)??null}
+ const clientAtlHistory=new Map<number,{atl:number;f:string|null;t:string|null}[]>()
+ for(const r of clientAtlRows){const c=Number(r.client_id),u=Number(r.user_id);if(!Number.isSafeInteger(c)||!Number.isSafeInteger(u))continue;const list=clientAtlHistory.get(c)??[];list.push({atl:u,f:typeof r.f==='string'?r.f:null,t:typeof r.t==='string'?r.t:null});clientAtlHistory.set(c,list)}
+ for(const list of clientAtlHistory.values()){list.sort((a,b)=>(a.f?Date.parse(a.f):-Infinity)-(b.f?Date.parse(b.f):-Infinity));list[0].f=null}
+ const clientAtlOn=(client:number,day:string)=>{const end=dayEndUtc(day),held=[...new Set((clientAtlHistory.get(client)??[]).filter(x=>(!x.f||x.f<end)&&(!x.t||x.t>=end)).map(x=>x.atl))];return held.length===1?'a'+held[0]:null}
  const sdrOn=(id:number,day:string)=>dated.on(day).byId.get(id)?.role==='SDR'
- const clients=analysis.rows.map(c=>({id:'c'+c.client_id,name:c.client_name,industry:scope?(c.active?'Active client':'Inactive client'):'Canonical client',last:lastDates.find(d=>d.client_id===c.client_id&&typeof d.last==='string'&&validDate(d.last))?.last??null,workbooks:c.workbooks,prepared:c.prepared_rows,live:c.live_campaigns,blocked:c.blocked_tasks,overdue:c.overdue_tasks}))
+ const clients=analysis.rows.map(c=>({id:'c'+c.client_id,atl:clientAtlOn(Number(c.client_id),to),name:c.client_name,industry:scope?(c.active?'Active client':'Inactive client'):'Canonical client',last:lastDates.find(d=>d.client_id===c.client_id&&typeof d.last==='string'&&validDate(d.last))?.last??null,workbooks:c.workbooks,prepared:c.prepared_rows,live:c.live_campaigns,blocked:c.blocked_tasks,overdue:c.overdue_tasks}))
  const pids=new Set(people.map(p=>p.id)),cids=new Set(clients.map(c=>c.id))
- type CountRow={day:string;person:string|null;client:string|null;type:string;count:number}
+ type CountRow={day:string;person:string|null;client:string|null;type:string;count:number;sdrAtl:string|null;clientAtl:string|null}
  const groups={qbo:[] as CountRow[],booking:[] as CountRow[],meeting:[] as CountRow[]}
  for(const e of evidence){
   const kind=e.kind,day=e.day,count=e.n
   if(kind!=='qbo'&&kind!=='booking'&&kind!=='meeting'||typeof day!=='string'||!validDate(day)||typeof count!=='number'||!Number.isSafeInteger(count)||count<1)throw Error('Invalid grouped intelligence evidence')
   const rawPerson='s'+Number(e.sdr_user_id),rawClient='c'+Number(e.client_id),person=pids.has(rawPerson)&&sdrOn(Number(e.sdr_user_id),day)?rawPerson:null,client=cids.has(rawClient)?rawClient:null
-  groups[kind].push({day,person,client,type:String(e.type),count})
+  groups[kind].push({day,person,client,type:String(e.type),count,sdrAtl:person===null?null:sdrAtlOn(Number(e.sdr_user_id),day),clientAtl:client===null?null:clientAtlOn(Number(e.client_id),day)})
  }
  const current=groups.qbo.filter(r=>r.day>=from&&r.day<=to),prior=priorFrom&&priorTo?groups.qbo.filter(r=>r.day>=priorFrom&&r.day<=priorTo):[]
  const count=(list:CountRow[],client:string,kind?:string)=>list.filter(r=>r.client===client&&(!kind||r.type===kind)).reduce((n,r)=>n+r.count,0)
@@ -282,7 +292,12 @@ export async function readOrganizationIntelligence(env:Env,db:D1Database,from:st
  // The legacy four-button API remains compatible; explicit portfolio
  // selections filter both SDR and Client lenses identically.
  const included=(list:CountRow[])=>scope?list.filter(r=>r.client!==null):list
- return {from,to,intelligence:{people,clients,qbos:included(groups.qbo),bookings:included(groups.booking),meetings:included(groups.meeting),researchAvailable:analysis.research_available,unattributedWorkbooks:analysis.unattributed_workbooks,mergedWorkbooks:analysis.merged_workbooks,coverage:{unattributedSdr:excluded(included(current),'person'),unattributedClient:excluded(current,'client'),priorUnattributedSdr:excluded(included(prior),'person'),priorUnattributedClient:excluded(prior,'client')},priorFrom,priorTo,comparison:selection?.comparison??'previous',comparisonFactor:selection?.comparisonFactor??1,scope:scope??'legacy',period:selection?.period??null}}
+ const roleNames=new Map(datedRoles.map(r=>[Number(r.user_id),String(r.display_name)]))
+ const currentAtls=new Set(dated.on(to).people.filter(p=>p.role==='ATL').map(p=>p.user_id))
+ const clusterIds=new Set<number>(currentAtls)
+ for(const tag of [...people.map(p=>p.atl),...clients.map(c=>c.atl),...[...groups.qbo,...groups.booking,...groups.meeting].flatMap(r=>[r.sdrAtl,r.clientAtl])])if(tag)clusterIds.add(Number(tag.slice(1)))
+ const clusters=[...clusterIds].map(id=>({id:'a'+id,name:clusterNames.get(id)??roleNames.get(id)??'ATL '+id,former:!currentAtls.has(id)})).sort((a,b)=>Number(a.former)-Number(b.former)||a.name.localeCompare(b.name))
+ return {from,to,intelligence:{people,clients,clusters,qbos:included(groups.qbo),bookings:included(groups.booking),meetings:included(groups.meeting),researchAvailable:analysis.research_available,unattributedWorkbooks:analysis.unattributed_workbooks,mergedWorkbooks:analysis.merged_workbooks,coverage:{unattributedSdr:excluded(included(current),'person'),unattributedClient:excluded(current,'client'),priorUnattributedSdr:excluded(included(prior),'person'),priorUnattributedClient:excluded(prior,'client')},priorFrom,priorTo,comparison:selection?.comparison??'previous',comparisonFactor:selection?.comparisonFactor??1,scope:scope??'legacy',period:selection?.period??null}}
 }
 /** Organization briefing with named aggregate production. No underlying QBO rows, prospect details or HR assessments are returned. */
 export async function readOrganizationStory(env:Env,db:D1Database,from:string,to:string,today:string){

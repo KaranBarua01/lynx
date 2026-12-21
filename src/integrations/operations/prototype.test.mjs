@@ -137,7 +137,7 @@ test('Today client analysis uses exact active IDs, independent date cohorts and 
   assert.equal(result.unattributed_workbooks,2);assert.equal(result.merged_workbooks,1)
   assert.equal(JSON.stringify(result).includes('private-name'),false)
   const unavailable=await get(null);assert.equal(unavailable.research_available,false);assert.ok(unavailable.rows.every(r=>r.workbooks===null&&r.prepared_rows===null))
-  db.exec("ALTER TABLE qbo_records ADD COLUMN workflow_sdr_member_id TEXT; CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,slack_member_id TEXT,display_name TEXT,primary_role_code TEXT,operational_team TEXT,operational_active INTEGER); CREATE TABLE user_reporting_lines(user_id INTEGER,manager_user_id INTEGER,relation_scope TEXT,effective_to_utc TEXT,evidence_status TEXT); CREATE TABLE v_canonical_qbo_evidence(response_id INTEGER,historically_recorded_sdr_user_id INTEGER,current_email_candidate_user_id INTEGER)")
+  db.exec("ALTER TABLE qbo_records ADD COLUMN workflow_sdr_member_id TEXT; CREATE TABLE v_client_team_assignment_rows(client_id INTEGER,user_id INTEGER,responsibility TEXT,effective_from_utc TEXT,effective_to_utc TEXT,evidence_status TEXT); CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,slack_member_id TEXT,display_name TEXT,primary_role_code TEXT,operational_team TEXT,operational_active INTEGER); CREATE TABLE user_reporting_lines(user_id INTEGER,manager_user_id INTEGER,relation_scope TEXT,effective_to_utc TEXT,evidence_status TEXT); CREATE TABLE v_canonical_qbo_evidence(response_id INTEGER,historically_recorded_sdr_user_id INTEGER,current_email_candidate_user_id INTEGER)")
   db.exec("INSERT INTO user_registry VALUES(1,'fixture-a','Fixture SDR','SDR','SDR',1),(2,'fixture-b','Fixture ATL','ATL','SDR',1),(3,'fixture-c','Zero SDR','SDR','SDR',1); INSERT INTO user_reporting_lines VALUES(1,2,'SDR_ATL',null,'VERIFIED'); INSERT INTO v_canonical_qbo_evidence VALUES(1,1,null),(2,1,null),(3,null,1),(4,1,null),(6,1,null),(7,1,null); UPDATE qbo_records SET workflow_sdr_member_id='fixture-c' WHERE id=7; ALTER TABLE user_reporting_lines ADD COLUMN effective_from_utc TEXT; ALTER TABLE user_registry ADD COLUMN employee_email TEXT; ALTER TABLE qbo_records ADD COLUMN email TEXT; CREATE TABLE IF NOT EXISTS user_role_assignments(user_id INTEGER,operational_team TEXT,role_code TEXT,effective_from_utc TEXT,effective_to_utc TEXT); INSERT INTO user_role_assignments SELECT user_id,operational_team,primary_role_code,NULL,NULL FROM user_registry WHERE operational_active=1")
   db.exec("ALTER TABLE v_canonical_qbo_evidence ADD COLUMN sdr_evidence TEXT")
   const output=(await readOrganizationIntelligence({},d1,'2026-12-01','2026-12-01','2026-12-01')).intelligence
@@ -151,7 +151,11 @@ test('Today client analysis uses exact active IDs, independent date cohorts and 
   assert.equal(output.coverage.unattributedSdr,1);assert.equal(output.coverage.unattributedClient,1)
   assert.equal(output.bookings.find(b=>b.client==='c2041').type,'Pending / unverified')
   assert.equal(output.meetings.find(m=>m.client==='c2046').type,'No show')
-  assert.ok(output.qbos.every(r=>Object.keys(r).sort().join(',')==='client,count,day,person,type'))
+  assert.ok(output.qbos.every(r=>Object.keys(r).sort().join(',')==='client,clientAtl,count,day,person,sdrAtl,type'))
+  assert.ok(output.qbos.filter(r=>r.person==='s1').every(r=>r.sdrAtl==='a2'),'SDR records carry the SDR’s dated ATL')
+  assert.ok(output.qbos.filter(r=>r.person===null).every(r=>r.sdrAtl===null))
+  assert.ok(output.qbos.every(r=>r.clientAtl===null),'no client ATL history in this fixture')
+  assert.deepEqual(output.clusters,[{id:'a2',name:'Fixture ATL',former:false}])
   assert.equal(output.researchAvailable,false);assert.ok(output.clients.every(c=>c.prepared===null))
   await assert.rejects(()=>readOrganizationIntelligence({},d1,'2026-10-01','2026-12-01','2026-12-01'),/Invalid intelligence period/)
   // The explicit portfolio filter applies to both lenses, without losing the

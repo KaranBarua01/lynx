@@ -377,3 +377,34 @@ test('Story period buckets preserve totals, all-time and no-comparison states, a
  const all=runInContext("dataset={...fixture,range:{from:'2024-11-22',to:'2026-12-14'}};calculate()",context)
  assert.equal(all.granularity,'Quarterly');assert.equal(all.rows[0].history.reduce((n,v)=>n+v,0),17)
 })
+
+test('Today Story cluster buttons: All is unchanged, clusters plus Unassigned add up to All, movers split by date',()=>{
+ const html=readFileSync(new URL('../../features/prototype/today-story-intelligence.html',import.meta.url),'utf8')
+ assert.match(html,/id="clusterFilters" class="filters cluster-filters"/)
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+ // s1 moved from ATL a2 to ATL a3 on 2026-12-12; c1 belonged to a2 until 2026-12-13, then a3.
+ const fixture={clusters:[{id:'a2',name:'ATL Two',former:false},{id:'a3',name:'ATL Three',former:false},{id:'a4',name:'Old ATL',former:true}],
+  people:[{id:'s1',name:'Mover',cluster:'ATL Three',atl:'a3'},{id:'s2',name:'Stayer',cluster:'ATL Two',atl:'a2'},{id:'s3',name:'Leaver',cluster:'Old ATL',atl:'a4'}],
+  clients:[{id:'c1',name:'Client One',atl:'a3',last:'2026-12-14',workbooks:null,prepared:null,live:0,blocked:0,overdue:0},{id:'c2',name:'Client Two',atl:null,last:null,workbooks:0,prepared:0,live:0,blocked:0,overdue:0}],
+  qbos:[{day:'2026-12-08',person:'s1',client:'c1',type:'Meeting',count:2,sdrAtl:'a2',clientAtl:'a2'},{day:'2026-12-14',person:'s1',client:'c1',type:'RFQ',count:3,sdrAtl:'a3',clientAtl:'a3'},
+   {day:'2026-12-09',person:'s2',client:'c2',type:'NDA',count:1,sdrAtl:'a2',clientAtl:null},{day:'2026-12-10',person:'s3',client:'c1',type:'Meeting',count:5,sdrAtl:'a4',clientAtl:'a2'},
+   {day:'2026-12-14',person:null,client:'c1',type:'NDA',count:4,sdrAtl:null,clientAtl:'a3'}],
+  bookings:[{day:'2026-12-14',person:'s1',client:'c1',type:'Approved',count:2,sdrAtl:'a3',clientAtl:'a3'}],meetings:[],coverage:{unattributedSdr:4,unattributedClient:0,priorUnattributedSdr:0,priorUnattributedClient:0}}
+ const context=createContext({window:{addEventListener(){}},fixture})
+ runInContext(script.slice(0,script.indexOf('function signal(')),context)
+ const run=(m,c)=>runInContext(`setupPeriods('2026-12-14');period='week';mode='${m}';cluster='${c}';rawDataset=fixture;dataset=clusterView(rawDataset);calculate()`,context)
+ for(const m of ['sdr','client']){
+  const all=run(m,'')
+  assert.equal(runInContext("clusterView(fixture)===fixture",context),true,'All clusters returns the data untouched')
+  const parts=['a2','a3','a4','unassigned'].map(c=>run(m,c).total)
+  assert.equal(parts.reduce((n,v)=>n+v,0),all.total,m+': clusters plus Unassigned add up to All')
+ }
+ assert.equal(run('sdr','').total,11,'SDR lens counts attributed SDR production as today')
+ const a2=run('sdr','a2'),a3=run('sdr','a3')
+ assert.equal(a2.rows.find(r=>r.id==='s1').total,2,'mover: production before the move stays with the old ATL')
+ assert.equal(a3.rows.find(r=>r.id==='s1').total,3,'mover: production after the move goes to the new ATL')
+ assert.equal(run('sdr','a4').rows.find(r=>r.id==='s3').total,5,'former ATL keeps the leaver’s past work')
+ assert.equal(runInContext("cluster='unassigned';mode='sdr';clusterView(fixture).coverage.unattributedSdr",context),0,'coverage follows the selected cluster')
+ assert.equal(run('client','a2').total,7,'client lens uses the client’s ATL on each record’s date')
+ assert.equal(run('client','unassigned').total,1)
+})
