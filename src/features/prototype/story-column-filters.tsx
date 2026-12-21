@@ -1,7 +1,7 @@
 import {Children,isValidElement,useEffect,useMemo,useRef,useState,type ReactNode,type MouseEvent,type CSSProperties} from 'react'
 import {useLocation} from 'react-router-dom'
 import {isStoryPath} from './story-paths.ts'
-import {columnFilterOptions,emptyColumnFilter,filterTableRows,inferFilterKind,relevantColumnValues,validColumnFilter,type ColumnFilter,type FilterColumn,type FilterValue} from './story-column-filter-model.ts'
+import {columnFilterOptions,emptyColumnFilter,filterMode,filterTableRows,inferFilterKind,rangeFilter,relevantColumnValues,validColumnFilter,type ColumnFilter,type FilterColumn,type FilterValue} from './story-column-filter-model.ts'
 import {registerSnapshotCsv,registerExportFilename} from './story-register-model.ts'
 import './story-column-filters.css'
 
@@ -33,7 +33,7 @@ export function useStoryColumnFilters<T>(rows:readonly T[],columns:readonly Filt
  const column=enabled&&opened?columns.find(c=>c.key===opened.key):undefined
  const button=(key:string)=>{
   const c=columns.find(c=>c.key===key)
-  if(!enabled||!c)return null
+  if(!enabled||!c||c.filter==='none')return null
   return <button className="story-col-filter-trigger" type="button" title={'Filter '+c.label} aria-label={'Filter '+c.label} aria-haspopup="dialog" aria-pressed={!!active[key]} onClick={(e:MouseEvent<HTMLButtonElement>)=>{e.stopPropagation();setOpened({key,anchor:e.currentTarget.getBoundingClientRect(),trigger:e.currentTarget})}}><svg width="13" height="13" viewBox="0 0 24 24" fill={active[key]?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg></button>
  }
  const activeKeys=enabled?Object.keys(active):[]
@@ -44,20 +44,35 @@ export function useStoryColumnFilters<T>(rows:readonly T[],columns:readonly Filt
 /** Every header uses the same compact, contextual list of actual distinct values. */
 function FilterMenu({column,values,previous,anchor,onClose,onApply,onClear}:{column:FilterColumn;values:FilterValue[];previous?:ColumnFilter;anchor:DOMRect;onClose:()=>void;onApply:(f:ColumnFilter)=>void;onClear:()=>void}){
  const kind=inferFilterKind(column,values),options=columnFilterOptions(values,kind),availableKeys=new Set(options.map(x=>x.key))
+ const mode=filterMode(column,kind,options.length)
  const [selected,setSelected]=useState<string[]>(()=>previous?.operator==='values'?previous.values.filter(key=>availableKeys.has(key)):[]),[search,setSearch]=useState('')
+ const [text,setText]=useState(()=>previous?.operator==='contains'?previous.from:'')
+ const [from,setFrom]=useState(()=>previous?.operator==='range'||previous?.operator==='atLeast'?previous.from:'')
+ const [to,setTo]=useState(()=>previous?.operator==='range'?previous.to:previous?.operator==='atMost'?previous.from:'')
  const ref=useRef<HTMLDialogElement>(null)
  useEffect(()=>{const el=ref.current;if(!el)return;el.showModal();const r=el.getBoundingClientRect();el.style.left=Math.max(8,Math.min(anchor.left,window.innerWidth-r.width-8))+'px';el.style.top=Math.max(8,Math.min(anchor.bottom+6,window.innerHeight-r.height-8))+'px';return()=>{if(el.open)el.close()}},[anchor])
  const term=search.trim().toLowerCase(),matching=options.filter(x=>x.label.toLowerCase().includes(term)),shown=matching.slice(0,200)
  const available=selected.filter(key=>availableKeys.has(key)),chosen=new Set(available),allShown=shown.length>0&&shown.every(x=>chosen.has(x.key))
  const changeSelection=(keys:readonly string[],checked:boolean)=>setSelected(old=>{const next=new Set(old);for(const k of keys)if(checked)next.add(k);else next.delete(k);return [...next]})
  const style={left:8,top:8} as CSSProperties
- return <dialog ref={ref} className="story-col-filter-menu" style={style} aria-label={'Filter '+column.label} onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===e.currentTarget){const b=e.currentTarget.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)onClose()}}}>
-  <div className="story-col-filter-head"><strong>{column.label}</strong><button type="button" aria-label="Close column filter" onClick={onClose}>×</button></div>
+ const shell=(body:ReactNode)=><dialog ref={ref} className="story-col-filter-menu" style={style} aria-label={'Filter '+column.label} onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===e.currentTarget){const b=e.currentTarget.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)onClose()}}}>
+  <div className="story-col-filter-head"><strong>{column.label}</strong><button type="button" aria-label="Close column filter" onClick={onClose}>×</button></div>{body}</dialog>
+ if(mode==='contains')return shell(<form onSubmit={e=>{e.preventDefault();if(text.trim())onApply({operator:'contains',values:[],from:text.trim(),to:'',kind:'text'})}}>
+  <label className="story-col-filter-field"><span>Contains</span><input autoFocus type="search" aria-label={column.label+' contains'} placeholder={'Type part of '+column.label.toLowerCase()+'…'} value={text} onChange={e=>setText(e.target.value)}/></label>
+  <div className="story-col-filter-actions"><button type="button" onClick={onClear}>Clear filter</button><button className="story-col-filter-apply" type="submit" disabled={!text.trim()}>Apply filter</button></div></form>)
+ if(mode==='range'){
+  const type=kind==='date'?'date':kind==='number'?'number':'text',range=rangeFilter(kind,from,to)
+  return shell(<form onSubmit={e=>{e.preventDefault();if(range)onApply(range)}}>
+   <div className="story-col-filter-range"><label className="story-col-filter-field"><span>From</span><input autoFocus type={type} step="any" aria-label={column.label+' from'} value={from} onChange={e=>setFrom(e.target.value)}/></label><label className="story-col-filter-field"><span>To</span><input type={type} step="any" aria-label={column.label+' to'} value={to} onChange={e=>setTo(e.target.value)}/></label></div>
+   <small>Leave one side blank for "at least" or "at most".{kind==='time'?' Times use the shown clock format.':''}</small>
+   <div className="story-col-filter-actions"><button type="button" onClick={onClear}>Clear filter</button><button className="story-col-filter-apply" type="submit" disabled={!range}>Apply filter</button></div></form>)
+ }
+ return shell(<>
   {options.length>8&&<label className="story-col-filter-field"><input autoFocus type="search" aria-label="Search values" placeholder={'Search '+column.label.toLowerCase()+'…'} value={search} onChange={e=>setSearch(e.target.value)}/></label>}
   {shown.length>1&&<label className="story-col-filter-choice story-col-filter-all"><input type="checkbox" checked={allShown} onChange={e=>changeSelection(shown.map(x=>x.key),e.target.checked)}/><span>Select all shown</span></label>}
   <div className="story-col-filter-values">{shown.map(x=><label className="story-col-filter-choice" key={x.key}><input type="checkbox" aria-label={x.label} checked={chosen.has(x.key)} onChange={e=>changeSelection([x.key],e.target.checked)}/><span>{x.label}</span><small aria-hidden="true">{x.count}</small></label>)}{!shown.length&&<p>{options.length?'No matching values.':'No values match the other filters.'}</p>}</div>
   {matching.length>shown.length&&<small>Showing {shown.length} of {matching.length} values. Search to narrow the list.</small>}
   {previous?.operator==='values'&&previous.values.some(key=>!availableKeys.has(key))&&<small>Some previous selections are unavailable under the current filters. Clear or apply a new selection.</small>}
   <div className="story-col-filter-actions"><button type="button" onClick={onClear}>Clear filter</button><button className="story-col-filter-apply" type="button" disabled={!available.length} onClick={()=>onApply({...emptyColumnFilter(kind),values:available})}>Apply filter</button></div>
- </dialog>
+ </>)
 }

@@ -4,7 +4,15 @@ export type FilterValue=string|number|null|undefined
 export type FilterKind='text'|'number'|'date'|'time'
 export type FilterOperator='values'|'contains'|'equals'|'excludes'|'blank'|'notBlank'|'atLeast'|'atMost'|'range'
 export type ColumnFilter={operator:FilterOperator;values:string[];from:string;to:string;kind:FilterKind}
-export type FilterColumn={key:string;label:string;filterKind?:FilterKind}
+/** contains: free text (names); pick: list of actual values (status, ATL); range: min/max (numbers, dates). */
+export type FilterMode='contains'|'pick'|'range'|'none'
+export type FilterColumn={key:string;label:string;filterKind?:FilterKind;filter?:FilterMode}
+export const PICK_LIMIT=25
+export function filterMode(column:FilterColumn,kind:FilterKind,distinct:number):FilterMode{
+ if(column.filter)return column.filter
+ if(kind!=='text')return 'range'
+ return distinct>PICK_LIMIT?'contains':'pick'
+}
 export const filterKey=(value:FilterValue)=>value==null||String(value).trim()==='—'?'':String(value).trim()
 export const filterLabel=(key:string)=>key||'(Blank)'
 const day=(key:string)=>/^\d{4}-\d{2}-\d{2}(?:$|[T ·])/.test(key)?key.slice(0,10):null
@@ -19,6 +27,12 @@ export function inferFilterKind(column:FilterColumn,values:readonly FilterValue[
  return actual.every(x=>numeric(x)!==null)?'number':'text'
 }
 export const emptyColumnFilter=(kind:FilterKind):ColumnFilter=>({operator:'values',values:[],from:'',to:'',kind})
+/** A min/max filter; either bound may be blank. null when both are blank or the range is invalid. */
+export function rangeFilter(kind:FilterKind,from:string,to:string):ColumnFilter|null{
+ const a=from.trim(),b=to.trim()
+ const f:ColumnFilter={operator:a&&b?'range':a?'atLeast':'atMost',values:[],from:a||b,to:a&&b?b:'',kind}
+ return (a||b)&&validColumnFilter(f)?f:null
+}
 const comparable=(kind:FilterKind,key:string):number|string|null=>kind==='date'?day(key):kind==='time'?meetingClockMinutes(key):kind==='number'?numeric(key):key.toLocaleLowerCase()
 function compare(a:string|number,b:string|number){return typeof a==='number'&&typeof b==='number'?a-b:String(a).localeCompare(String(b))}
 export function validColumnFilter(f:ColumnFilter):boolean{

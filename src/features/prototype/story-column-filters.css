@@ -25,3 +25,4 @@
 .story-col-filter-summary .story-col-filter-clear{background:transparent;margin-left:auto}
 
 .story-table-export{display:flex;justify-content:flex-end;align-items:center;padding:8px 12px}.story-table-export button{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--og-line,#cdd2df);border-radius:7px;background:var(--og-paper,#fff);color:var(--og-text,#20242e);font-size:12px;font-weight:600;padding:7px 10px;cursor:pointer}.story-table-export button:disabled{opacity:.45;cursor:not-allowed}.story-table-export button:focus-visible{outline:2px solid var(--og-accent-read,#4457b8);outline-offset:2px}
+.story-col-filter-range{display:grid;grid-template-columns:1fr 1fr;gap:8px}.story-col-filter-range .story-col-filter-field{margin:4px 0}

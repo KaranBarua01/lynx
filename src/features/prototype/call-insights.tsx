@@ -1,14 +1,16 @@
-import {Fragment,useEffect,useState,type ReactNode} from 'react'
+import {useEffect,useState,type ReactNode} from 'react'
 import {chicagoDay,dayOffset} from './story-simple-model.ts'
-import {BURST_CALLS_PER_MINUTE,CONVERSATION_SECONDS,istHourLabel,type CallInsights as Insights,type ClientSplit,type SdrInsight} from './call-insights-model.ts'
+import {BURST_CALLS_PER_MINUTE,CONVERSATION_SECONDS,istHourLabel,type CallInsights as Insights,type ClientSplit} from './call-insights-model.ts'
 import type {ManagementRole} from './story-sdr-management-model.ts'
 import './call-insights.css'
+import {DenseRegister,type Column} from './story-dense-register'
 
 type Focus={type:'department'|'cluster'|'atl'|'sdr'|'client';id:number|null;name:string|null}
 type Options={atls:{id:number;name:string;sdrs:number}[];sdrs:{id:number;name:string;atlId:number|null}[];clients:{id:number;name:string}[]}
 type Payload=Insights&{ok:true;role:ManagementRole;preview:boolean;root:{id:number;name:string|null};focus:Focus;options:Options;today:string;partialDay:boolean;freshness:{lastCallUtc:string|null;lastSyncUtc:string|null}}
 const fmt=(n:number|null|undefined)=>n==null?'—':n.toLocaleString('en-US')
 const pct=(part:number,whole:number)=>whole>0?Math.round(part/whole*1000)/10+'%':'—'
+const rate=(part:number,whole:number)=>whole>0?Math.round(part/whole*1000)/10:null
 function duration(seconds:number){
  const h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60
  return h?h+'h '+String(m).padStart(2,'0')+'m':m?m+'m '+String(s).padStart(2,'0')+'s':s+'s'
@@ -44,45 +46,32 @@ function MinuteChart({d}:{d:Payload}){
   <div className="cin-minute-axis" style={{gridTemplateColumns:'repeat('+(end-start)/60+',minmax(0,1fr))'}}>{Array.from({length:(end-start)/60},(_,i)=><span key={i}>{istHourLabel(start/60+i)}</span>)}</div></div>
 }
 
-function ClientTable({clients,showSdrs,onClient}:{clients:ClientSplit[];showSdrs?:boolean;onClient?:(id:number)=>void}){
+function ClientTable({clients,showSdrs,onClient,title='Calls by client'}:{clients:ClientSplit[];showSdrs?:boolean;onClient?:(id:number)=>void;title?:string}){
  if(!clients.length)return <p className="cin-empty">No calls matched on this day.</p>
- return <div className="cin-tablewrap"><table className="cin-table cin-table-compact"><thead><tr><th>Client</th><th>Calls</th><th>Connected</th><th>Conversations</th><th>Talk time</th>{showSdrs&&<th>SDRs</th>}</tr></thead><tbody>{clients.map(c=><tr key={c.key}>
-  <td>{c.clientId!==null&&onClient?<button type="button" className="cin-link" onClick={()=>onClient(c.clientId!)}>{c.name}</button>:<span className={c.clientId===null?'cin-muted':undefined}>{c.name}</span>}</td>
-  <td className="cin-num">{fmt(c.calls)}</td><td className="cin-num">{fmt(c.connected)}<small>{pct(c.connected,c.calls)}</small></td><td className="cin-num">{fmt(c.conversations)}<small>{pct(c.conversations,c.calls)}</small></td><td className="cin-num">{duration(c.talkSeconds)}</td>{showSdrs&&<td className="cin-num">{fmt(c.sdrs)}</td>}
- </tr>)}</tbody></table></div>
+ const columns:Column[]=[{key:'client',label:'Client',width:220},{key:'calls',label:'Calls',width:90},{key:'connected',label:'Connected',width:110},{key:'connectedPct',label:'Connected %',width:120},{key:'conversations',label:'Conversations',width:120},{key:'conversationsPct',label:'Conversations %',width:130},{key:'talk',label:'Talk time (s)',width:120},...(showSdrs?[{key:'sdrs',label:'SDRs',width:80}]:[])]
+ return <DenseRegister compact title={title} layoutVersion="cin-clients-v1" columns={columns} rows={clients.map(c=>({id:c.key,client:c.name,clientId:c.clientId,calls:c.calls,connected:c.connected,connectedPct:rate(c.connected,c.calls),conversations:c.conversations,conversationsPct:rate(c.conversations,c.calls),talk:c.talkSeconds,sdrs:c.sdrs}))} renderCell={(r,c)=>c.key==='client'?(r.clientId!==null&&onClient?<button type="button" className="cin-link" onClick={()=>onClient(Number(r.clientId))}>{r.client}</button>:<span className={r.clientId===null?'cin-muted':undefined}>{r.client}</span>):c.key==='talk'?duration(Number(r.talk)):undefined}/>
 }
 
-function SdrTable({d,showAtl,onSelect,onClient}:{d:Payload;showAtl:boolean;onSelect:(id:number)=>void;onClient?:(id:number)=>void}){
- const [open,setOpen]=useState<Set<number>>(new Set())
- const toggle=(id:number)=>setOpen(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n})
- const clientsCol=d.level!=='CLIENT'
- const row=(s:SdrInsight)=>s.matched?<Fragment key={s.id}><tr className="cin-row-link" onClick={()=>onSelect(s.id)}>
-  <td><div className="cin-name"><button type="button" className="cin-link" aria-label={'Open '+s.name+' call activity'} onClick={e=>{e.stopPropagation();onSelect(s.id)}}>{s.name}</button>{showAtl&&<small>{s.atlName??'No verified ATL'}</small>}</div></td>
-  <td className="cin-num">{fmt(s.calls+s.ownPhoneCalls)}{s.inbound>0&&<small>{fmt(s.inbound)} inbound</small>}</td>
-  <td className="cin-num">{fmt(s.connected)}<small>{pct(s.connected,s.calls)}</small></td>
-  <td className="cin-num">{fmt(s.conversations)}<small>{pct(s.conversations,s.calls)}</small></td>
-  <td className="cin-num">{duration(s.talkSeconds)}</td>
-  <td className="cin-num">{fmt(s.callsPerActiveHour)}<small>{s.activeHours} active h</small></td>
-  <td className="cin-num">{fmt(s.peakMinuteCalls)}<small>at {s.peakMinute?.ist}</small></td>
-  <td className="cin-num" data-warning={s.burstMinutes>0?'true':undefined}>{fmt(s.burstMinutes)}</td>
-  <td className="cin-num">{s.firstCall?.ist} – {s.lastCall?.ist}<small>CT {s.firstCall?.ct} – {s.lastCall?.ct}</small></td>
-  {clientsCol&&<td><button type="button" className="cin-chip" aria-expanded={open.has(s.id)} aria-label={'Calls by client for '+s.name} onClick={e=>{e.stopPropagation();toggle(s.id)}}>{s.clients.length} client{s.clients.length===1?'':'s'} {open.has(s.id)?'▴':'▾'}</button></td>}
- </tr>{clientsCol&&open.has(s.id)&&<tr className="cin-subrow"><td colSpan={10}><ClientTable clients={s.clients} onClient={onClient}/></td></tr>}</Fragment>:null
- const unmatched=d.sdrs.filter(s=>!s.matched),cols=clientsCol?10:9
- return <div className="cin-tablewrap"><table className="cin-table"><thead><tr><th>SDR</th><th>Calls</th><th>Connected</th><th>Conversations</th><th>Talk time</th><th>Calls / active hour</th><th>Peak minute</th><th>Burst minutes</th><th>First – last call (IST)</th>{clientsCol&&<th>Clients</th>}</tr></thead><tbody>{d.sdrs.map(row)}{unmatched.length>0&&<tr className="cin-unmatched"><td><div className="cin-name">No calls on this day<small>{unmatched.length} of {d.sdrs.length} SDRs</small></div></td><td colSpan={cols-1}><p>{unmatched.map((s,i)=><span key={s.id}>{i>0&&' · '}<button type="button" className="cin-link" onClick={()=>onSelect(s.id)}>{s.name}</button>{showAtl&&s.atlName?' ('+s.atlName+')':''}</span>)}</p><p>No SAGI calls under their name on this day. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.</p></td></tr>}</tbody></table></div>
+function SdrTable({d,showAtl,onSelect}:{d:Payload;showAtl:boolean;onSelect:(id:number)=>void}){
+ const clientsCol=d.level!=='CLIENT',matched=d.sdrs.filter(s=>s.matched),unmatched=d.sdrs.filter(s=>!s.matched)
+ const columns:Column[]=[{key:'sdr',label:'SDR',width:200},...(showAtl?[{key:'atl',label:'ATL',width:160}]:[]),{key:'calls',label:'Calls',width:90},{key:'inbound',label:'Inbound',width:90},{key:'connected',label:'Connected',width:110},{key:'connectedPct',label:'Connected %',width:120},{key:'conversations',label:'Conversations',width:120},{key:'conversationsPct',label:'Conversations %',width:130},{key:'talk',label:'Talk time (s)',width:120},{key:'perHour',label:'Calls / active hour',width:140},{key:'activeHours',label:'Active hours',width:110},{key:'peak',label:'Peak minute calls',width:140},{key:'burst',label:'Burst minutes',width:120},{key:'first',label:'First call (IST)',width:130,filter:'pick'},{key:'last',label:'Last call (IST)',width:130,filter:'pick'},...(clientsCol?[{key:'clients',label:'Clients',width:300,filter:'contains' as const}]:[])]
+ return <>{matched.length>0?<DenseRegister compact title="SDR call activity" layoutVersion="cin-sdrs-v1" columns={columns} rows={matched.map(s=>({id:String(s.id),sdr:s.name,atl:s.atlName??'No verified ATL',calls:s.calls+s.ownPhoneCalls,inbound:s.inbound,connected:s.connected,connectedPct:rate(s.connected,s.calls),conversations:s.conversations,conversationsPct:rate(s.conversations,s.calls),talk:s.talkSeconds,perHour:s.callsPerActiveHour,activeHours:s.activeHours,peak:s.peakMinuteCalls,burst:s.burstMinutes,first:s.firstCall?.ist??null,last:s.lastCall?.ist??null,clients:s.clients.map(c=>c.name+' '+c.calls).join(', ')}))} renderCell={(r,c)=>c.key==='sdr'?<button type="button" className="cin-link" aria-label={'Open '+r.sdr+' call activity'} onClick={()=>onSelect(Number(r.id))}>{r.sdr}</button>:c.key==='talk'?duration(Number(r.talk)):c.key==='burst'&&Number(r.burst)>0?<span data-warning="true">{r.burst}</span>:undefined}/>:<p className="cin-empty">No calls matched on this day.</p>}
+ {unmatched.length>0&&<div className="cin-unmatched"><div className="cin-name">No calls on this day<small>{unmatched.length} of {d.sdrs.length} SDRs</small></div><p>{unmatched.map((s,i)=><span key={s.id}>{i>0&&' · '}<button type="button" className="cin-link" onClick={()=>onSelect(s.id)}>{s.name}</button>{showAtl&&s.atlName?' ('+s.atlName+')':''}</span>)}</p><p>No SAGI calls under their name on this day. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.</p></div>}</>
 }
 
 function HourlyGrid({d,onSdr,onClient,canOpenClient}:{d:Payload;onSdr:(id:number)=>void;onClient:(id:number)=>void;canOpenClient:(id:number)=>boolean}){
  const [by,setBy]=useState<'sdr'|'client'>(d.level==='SDR'?'client':'sdr')
  const g=d.grid,rows=by==='sdr'?g.sdrs.map(r=>({key:'s'+r.id,name:r.name,cells:r.cells,open:()=>onSdr(r.id),muted:false})):g.clients.map(r=>({key:r.key,name:r.name,cells:r.cells,open:r.clientId!==null&&canOpenClient(r.clientId)?()=>onClient(r.clientId!):null,muted:r.clientId===null}))
  const max=Math.max(1,...rows.flatMap(r=>r.cells.map(c=>c[0])))
+ const columns:Column[]=[{key:'name',label:by==='sdr'?'SDR':'Client',width:200},...g.hours.map(h=>({key:'h'+h.key,label:h.label,width:76})),{key:'total',label:'Total',width:90},{key:'connected',label:'Connected',width:100}]
+ const byKey=new Map(rows.map(r=>[r.key,r]))
  return <>
   <div className="ss-period cin-grid-toggle" role="group" aria-label="Hourly grid rows"><button type="button" aria-pressed={by==='sdr'} onClick={()=>setBy('sdr')}>SDRs</button><button type="button" aria-pressed={by==='client'} onClick={()=>setBy('client')}>Clients</button></div>
-  {!g.hours.length||!rows.length?<p className="cin-empty">No calls matched on this day.</p>:<div className="cin-tablewrap"><table className="cin-table cin-heat"><thead><tr><th>{by==='sdr'?'SDR':'Client'}</th>{g.hours.map(h=><th key={h.key} className="cin-num">{h.label}</th>)}<th className="cin-num">Total</th></tr></thead><tbody>{rows.map(r=>{const total=r.cells.reduce((n,c)=>n+c[0],0),conn=r.cells.reduce((n,c)=>n+c[1],0);return <tr key={r.key}>
-   <td>{r.open?<button type="button" className="cin-link" onClick={r.open}>{r.name}</button>:<span className={r.muted?'cin-muted':undefined}>{r.name}</span>}</td>
-   {r.cells.map((c,i)=><td key={i} className="cin-num cin-cell" style={c[0]?{background:'color-mix(in srgb,var(--og-accent-read) '+Math.round(8+c[0]/max*42)+'%,transparent)'}:undefined} title={g.hours[i].label+' IST · '+c[0]+' calls, '+c[1]+' connected'}>{c[0]?<>{c[0]}<small>{c[1]} conn.</small></>:<span className="cin-muted">·</span>}</td>)}
-   <td className="cin-num"><b>{fmt(total)}</b><small>{fmt(conn)} conn.</small></td>
-  </tr>})}</tbody></table></div>}
+  {!g.hours.length||!rows.length?<p className="cin-empty">No calls matched on this day.</p>:<DenseRegister compact key={by} title={by==='sdr'?'Calls per hour by SDR':'Calls per hour by client'} layoutVersion={'cin-grid-'+by+'-'+g.hours.map(h=>h.key).join('.')} columns={columns} rows={rows.map(r=>({id:r.key,name:r.name,...Object.fromEntries(g.hours.map((h,i)=>['h'+h.key,r.cells[i]?.[0]??0])),total:r.cells.reduce((n,c)=>n+c[0],0),connected:r.cells.reduce((n,c)=>n+c[1],0)}))} renderCell={(r,c)=>{const row=byKey.get(r.id);if(!row)return undefined
+   if(c.key==='name')return row.open?<button type="button" className="cin-link" onClick={row.open}>{row.name}</button>:<span className={row.muted?'cin-muted':undefined}>{row.name}</span>
+   const i=g.hours.findIndex(h=>'h'+h.key===c.key);if(i<0)return undefined
+   const cell=row.cells[i]??[0,0]
+   return cell[0]?<span className="cin-cell" style={{display:'block',background:'color-mix(in srgb,var(--og-accent-read) '+Math.round(8+cell[0]/max*42)+'%,transparent)'}} title={g.hours[i].label+' IST · '+cell[0]+' calls, '+cell[1]+' connected'}>{cell[0]}<small> {cell[1]} conn.</small></span>:<span className="cin-muted">·</span>}}/>}
  </>
 }
 
@@ -164,9 +153,9 @@ export function CallInsights({role,preview}:{role:ManagementRole;preview?:{role:
    <section className="cin-panel"><header><h3>Calls per minute</h3><p>Calls by {who} in each minute, axis in IST. Highlighted minutes include an SDR placing more than {BURST_CALLS_PER_MINUTE} calls. Busiest: {t.peakMinute?t.peakMinute.calls+' calls at '+t.peakMinute.ist:'—'}; active {fmt(t.activeMinutes)} minutes, {t.firstCall?.ist??'—'} – {t.lastCall?.ist??'—'} IST.</p></header><MinuteChart d={d}/></section>
    <section className="cin-panel"><header><h3>Hourly distribution</h3><p>Calls in each IST hour, with connected calls underneath, for {who}. Select a name to open it.</p></header><HourlyGrid key={focus} d={d} onSdr={id=>setFocus('sdr:'+id)} onClient={openClient} canOpenClient={canOpenClient}/></section>
    {sdrView&&one?.matched&&<section className="cin-panel"><header><h3>Calls by client</h3><p>{one.name}’s calls on this day, by the client mapped to each SAGI workspace.</p></header><ClientTable clients={one.clients} onClient={openClient}/></section>}
-   {!sdrView&&<section className="cin-panel"><header><h3>{clientView?'SDRs who called for '+(d.focus.name??'this client'):'By SDR'}</h3><p>Select an SDR to open their own calls{clientView?'':', or the clients button for their calls by client'}. SAGI caller name to your current team, exact after ignoring case, spacing and punctuation.</p></header><SdrTable d={d} showAtl={d.role==='TL'&&(d.focus.type==='department'||clientView)} onSelect={id=>setFocus('sdr:'+id)} onClient={openClient}/></section>}
+   {!sdrView&&<section className="cin-panel"><header><h3>{clientView?'SDRs who called for '+(d.focus.name??'this client'):'By SDR'}</h3><p>Select an SDR to open their own calls and their calls by client. SAGI caller name to your current team, exact after ignoring case, spacing and punctuation.</p></header><SdrTable d={d} showAtl={d.role==='TL'&&(d.focus.type==='department'||clientView)} onSelect={id=>setFocus('sdr:'+id)}/></section>}
    {!sdrView&&<section className="cin-panel"><header><h3>Missed inbound calls</h3><p>Inbound calls not completed, by workspace mapped to {clientView?'this client':d.level==='ATL'?'this cluster’s clients':'your clients'}. Workspaces can be shared or reused, so treat client names as indicative.</p></header>
-    {d.missedInbound.workspaces.length?<div className="cin-tablewrap"><table className="cin-table"><thead><tr><th>Client</th><th>Workspace</th><th>Missed</th><th>Inbound</th></tr></thead><tbody>{d.missedInbound.workspaces.map(w=><tr key={w.workspace}><td>{w.client}</td><td className="cin-muted">{w.workspace}</td><td className="cin-num" data-warning={w.missed>0?'true':undefined}>{fmt(w.missed)}</td><td className="cin-num">{fmt(w.inbound)}</td></tr>)}</tbody></table></div>:<p className="cin-empty">No inbound calls on these workspaces.</p>}
+    {d.missedInbound.workspaces.length?<DenseRegister compact title="Missed inbound calls" layoutVersion="cin-missed-v1" columns={[{key:'client',label:'Client',width:220},{key:'workspace',label:'Workspace',width:220},{key:'missed',label:'Missed',width:100},{key:'inbound',label:'Inbound',width:100}]} rows={d.missedInbound.workspaces.map(w=>({id:w.workspace,client:w.client,workspace:w.workspace,missed:w.missed,inbound:w.inbound}))} renderCell={(r,c)=>c.key==='missed'&&Number(r.missed)>0?<span data-warning="true">{fmt(Number(r.missed))}</span>:undefined}/>:<p className="cin-empty">No inbound calls on these workspaces.</p>}
     {d.missedInbound.org!==null&&<p className="cin-note">Org-wide: {fmt(d.missedInbound.org)} missed of {fmt(d.missedInbound.orgInbound)} inbound{d.missedInbound.unmappedWorkspaces?' · '+d.missedInbound.unmappedWorkspaces+' workspaces with missed calls have no client mapping':''}.</p>}
    </section>}
    <p className="ss-foot">Times are IST in 12-hour format, with US Central (CT) in small text where useful. The reporting day is the US Central day, so one day’s calls run across IST midnight. Client = the SAGI workspace’s mapped client; unmapped workspaces show as “Unmapped”. Connection = call status completed. Conversation = completed and at least {CONVERSATION_SECONDS} seconds connected. Talk time = connected seconds on completed calls. Attribution matches caller names exactly after ignoring case, spacing and punctuation, with no fuzzy matching, so missing or unmatched activity is not zero.</p>

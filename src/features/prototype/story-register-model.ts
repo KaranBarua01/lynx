@@ -74,6 +74,8 @@ export function registerCsv(columns:readonly {key:string;label:string}[],rows:re
 }
 
 
+/** Columns a table may download. exportable:false (prospect contact details, recordings) never leaves the browser. */
+export function exportableColumns<C extends {exportable?:boolean}>(columns:readonly C[]):C[]{return columns.filter(c=>c.exportable!==false)}
 /** Export a caller-supplied authorized, filtered snapshot in its current column and row order. */
 export function registerSnapshotCsv<T>(columns:readonly {key:string;label:string}[],rows:readonly T[],get:(row:T,key:string)=>string|number|null|undefined):string{
  return registerCsv(columns,rows.map(row=>Object.fromEntries(columns.map(c=>[c.key,get(row,c.key)??null]))))

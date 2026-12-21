@@ -60,3 +60,4 @@
 .story-meeting-bulk-list table{width:100%;border-collapse:collapse;font-size:12px;table-layout:auto}
 .story-meeting-bulk-list th,.story-meeting-bulk-list td{padding:10px;text-align:left;border-bottom:1px solid var(--og-line);overflow-wrap:anywhere}
 .story-meeting-bulk-list th{position:sticky;top:0;background:var(--og-paper);z-index:1}
+.swb-compact .swb-toolbar{align-items:center}.swb-compact .swb-toolbar>.swb-count{margin-left:auto}
