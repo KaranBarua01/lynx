@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
 import {buildCallInsights,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
@@ -234,5 +235,56 @@ test('21 Dec SAGI caller names fill only empty values, match exactly and roll ba
   sql.exec(names1221Rollback)
   const after=Object.fromEntries(sql.prepare(employeeSql).all().map(r=>[r.user_id,r.sagi_caller_name]))
   assert.equal(after[1013],'Other Name');assert.equal(after[1006],'Tanishqa C');assert.equal(after[1022],null);assert.equal(after[1118],null)
+ }finally{sql.close()}
+})
+
+function datedTeamDb(){
+ const sql=new DatabaseSync(':memory:')
+ sql.exec(`CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,display_name TEXT,slack_member_id TEXT);
+  CREATE TABLE user_role_assignments(user_id INTEGER,operational_team TEXT,role_code TEXT,effective_from_utc TEXT,effective_to_utc TEXT);
+  CREATE TABLE user_reporting_lines(user_id INTEGER,manager_user_id INTEGER,relation_scope TEXT,effective_from_utc TEXT,effective_to_utc TEXT,evidence_status TEXT);
+  INSERT INTO user_registry VALUES(10,'Tara TL','U10'),(20,'Bea ATL','U20'),(21,'Ravi ATL','U21'),(30,'Leaver SDR','U30'),(31,'Stayer SDR','U31'),(32,'Mover SDR','U32'),(33,'Closed Role Only','U33');
+  INSERT INTO user_role_assignments VALUES(10,'SDR','TL',NULL,NULL),(20,'SDR','ATL',NULL,NULL),(21,'SDR','ATL',NULL,NULL),
+   (30,'SDR','SDR',NULL,'2026-12-21T12:45:00.000Z'),(31,'SDR','SDR','2026-11-30T13:22:34.905Z',NULL),(32,'SDR','SDR',NULL,NULL),(33,'SDR','SDR',NULL,'2026-12-21T12:45:00.000Z');
+  INSERT INTO user_reporting_lines VALUES(20,10,'ATL_TL',NULL,NULL,'CURRENT_SOURCE_ONLY'),(21,10,'ATL_TL',NULL,NULL,'CURRENT_SOURCE_ONLY'),
+   (30,20,'SDR_ATL',NULL,'2026-12-21T12:45:00.000Z','CURRENT_SOURCE_ONLY'),(31,20,'SDR_ATL','2026-11-30T13:22:34.905Z',NULL,'VERIFIED_EFFECTIVE_DATE'),
+   (32,21,'SDR_ATL',NULL,'2026-12-10T09:00:00.000Z','CURRENT_SOURCE_ONLY'),(32,20,'SDR_ATL','2026-12-10T09:00:00.000Z',NULL,'VERIFIED_EFFECTIVE_DATE'),
+   (33,20,'SDR_ATL',NULL,NULL,'CURRENT_SOURCE_ONLY'),(31,21,'SDR_ATL',NULL,NULL,'CONFLICT_REVIEW');`)
+ return sql
+}
+const teamOn=(sql,day,role,root)=>{
+ const end=chicagoDayWindow(day).toUtc
+ const people=sql.prepare(datedDirectorySql).all(end,end).map(r=>({user_id:Number(r.user_id),display_name:String(r.display_name),role:String(r.role)}))
+ const lines=sql.prepare(datedHierarchySql).all(end,end).map(r=>({user_id:Number(r.user_id),manager_user_id:Number(r.manager_user_id),relation_scope:String(r.relation_scope)}))
+ return managementScope(people,lines,role,root)
+}
+test('team membership follows dated history: a leaver keeps every past day and drops off from the exit day',()=>{
+ const sql=datedTeamDb();try{
+  assert.deepEqual(teamOn(sql,'2026-12-17','ATL',20).sdrs.sort(),[30,31,32,33])
+  assert.deepEqual(teamOn(sql,'2026-12-20','ATL',20).sdrs.sort(),[30,31,32,33])
+  // Exit on 21 Dec (role and line end 12:45 UTC): not in the team for 21 Dec or later.
+  assert.deepEqual(teamOn(sql,'2026-12-21','ATL',20).sdrs.sort(),[31,32])
+  assert.deepEqual(teamOn(sql,'2026-12-22','ATL',20).sdrs.sort(),[31,32])
+  // A closed role alone removes the person even if a stale reporting line is still open.
+  assert.ok(!teamOn(sql,'2026-12-21','ATL',20).sdrs.includes(33))
+  // Before the move the mover counts under the old ATL only; joining starts the team the same day.
+  assert.deepEqual(teamOn(sql,'2026-12-09','ATL',21).sdrs,[32])
+  assert.deepEqual(teamOn(sql,'2026-12-09','ATL',20).sdrs.sort(),[30,31,33])
+  assert.deepEqual(teamOn(sql,'2026-11-29','ATL',20).sdrs.sort(),[30,33])
+  assert.deepEqual(teamOn(sql,'2026-12-17','TL',10).sdrs.sort(),[30,31,32,33])
+  // Lines under conflict review never count.
+  assert.ok(!teamOn(sql,'2026-12-17','ATL',21).sdrs.includes(31))
+ }finally{sql.close()}
+})
+test('a deactivated SDR keeps past calls under their ATL instead of moving to other employees',()=>{
+ const sql=datedTeamDb();try{
+  const call=(day,minute)=>({sdr_name:'Leaver SDR',minute_utc:day+'T'+minute,direction:'outbound',workspace_label:'W1',calls:5,connected:1,conversations:1,talk_seconds:60,talk_unknown:0,status_unknown:0})
+  const employees=[{user_id:30,names:['Leaver SDR']},{user_id:31,names:['Stayer SDR']}]
+  const run=(day,rows)=>{const scope=teamOn(sql,day,'ATL',20);return buildCallInsights({day,level:'TL',rows,inbound:[],workspaces:[],employees,
+   team:scope.sdrs.map(id=>({id,name:String(id),atlId:20,atlName:'Bea ATL'})),teamAtls:scope.atls})}
+  const past=run('2026-12-17',[call('2026-12-17','15:00')])
+  assert.equal(past.team.calls,5);assert.equal(past.reconciliation.otherEmployees,0);assert.equal(past.sdrs.find(s=>s.id===30).calls,5)
+  const exitDay=run('2026-12-21',[call('2026-12-21','15:00')])
+  assert.equal(exitDay.team.calls,0);assert.equal(exitDay.reconciliation.otherEmployees,5);assert.ok(!exitDay.sdrs.some(s=>s.id===30))
  }finally{sql.close()}
 })

@@ -1,7 +1,7 @@
 import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
 import {managementScope,type Line,type ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
 import type {TeamMember,WorkspaceClient as ClientWorkspace} from '../../features/prototype/call-insights-model.ts'
-import {actorSql,directorySql,hierarchySql} from './call-allocation-api.ts'
+import {actorSql,directorySql} from './call-allocation-api.ts'
 import {ctToday} from './prototype.ts'
 import {buildCallInsights,chicagoDayWindow,shiftDay,validDay,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
 
@@ -29,6 +29,15 @@ export const freshnessSql="SELECT max(started_at_utc) last_call_utc,max(last_see
 // Client per call: workspace_label -> sagi_workspace_mapping.account -> client_registry (Karan's rule; never the SAGI phone number).
 export const workspaceSql="SELECT m.workspace_label,c.client_id,coalesce(nullif(trim(c.display_name),''),c.account_key) client_name,coalesce(a.atl_id,t.atl_id) atl_id "+
  "FROM sagi_workspace_mapping m JOIN client_registry c ON lower(trim(c.account_key))=lower(trim(m.account)) LEFT JOIN sdr_call_allocation a ON a.id=c.client_id LEFT JOIN client_team_assignments t ON t.client_id=c.client_id"
+// Team membership as of the end of the requested US Central day: the role and
+// reporting line in effect at that instant (a missing start date means "since
+// before history began"). A person who leaves keeps every earlier day and drops
+// off from the exit day itself; past calls never move to "other employees".
+export const datedDirectorySql="SELECT DISTINCT u.user_id,u.display_name,r.role_code role,u.slack_member_id FROM user_role_assignments r JOIN user_registry u ON u.user_id=r.user_id "+
+ "WHERE r.operational_team='SDR' AND r.role_code IN ('SDR','ATL','TL') AND (r.effective_from_utc IS NULL OR r.effective_from_utc<?) AND (r.effective_to_utc IS NULL OR r.effective_to_utc>=?) "+
+ "ORDER BY lower(u.display_name),u.user_id"
+export const datedHierarchySql="SELECT DISTINCT l.user_id,l.manager_user_id,l.relation_scope FROM user_reporting_lines l "+
+ "WHERE l.evidence_status<>'CONFLICT_REVIEW' AND (l.effective_from_utc IS NULL OR l.effective_from_utc<?) AND (l.effective_to_utc IS NULL OR l.effective_to_utc>=?)"
 export const employeeSql="SELECT u.user_id,u.display_name,p.name full_name,u.sagi_caller_name FROM user_registry u LEFT JOIN org_people p ON p.member_id=u.slack_member_id"
 
 type Scope=NonNullable<ReturnType<typeof managementScope>>
@@ -95,15 +104,21 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   if(!validDay(day)||day>today||day<shiftDay(today,-400))return fail('Choose a valid US Central day up to today')
   const limited=await rateLimit(env,hash);if(limited)return limited
   const verifiedRole=(preview??role.toUpperCase()) as ManagementRole
-  const [actorResult,peopleResult,linesResult,workspaceResult]=await db.batch([
+  const window=chicagoDayWindow(day),dates=JSON.stringify(window.utcDates)
+  const [actorResult,currentResult,peopleResult,linesResult,workspaceResult]=await db.batch([
    preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(actorSql).bind(hash,verifiedRole,verifiedRole),
-   db.prepare(directorySql),db.prepare(hierarchySql),db.prepare(workspaceSql)
+   db.prepare(directorySql),db.prepare(datedDirectorySql).bind(window.toUtc,window.toUtc),
+   db.prepare(datedHierarchySql).bind(window.toUtc,window.toUtc),db.prepare(workspaceSql)
   ])
-  if([actorResult,peopleResult,linesResult,workspaceResult].some(r=>!r.success))return fail('Management scope unavailable',503)
+  if([actorResult,currentResult,peopleResult,linesResult,workspaceResult].some(r=>!r.success))return fail('Management scope unavailable',503)
   const actorRows=actorResult.results as Row[]
   if(actorRows.length!==1||!validId(actorRows[0].user_id))return fail('Verified employee required',403)
   const root=actorRows[0].user_id
-  const directory=(peopleResult.results as Row[]).map(r=>({user_id:Number(r.user_id),display_name:String(r.display_name),role:String(r.role)}))
+  const person=(r:Row)=>({user_id:Number(r.user_id),display_name:String(r.display_name),role:String(r.role)})
+  const directory=(peopleResult.results as Row[]).map(person)
+  // The viewer is verified as of today; keep them as the root even on days before they held the role.
+  const currentRoot=(currentResult.results as Row[]).map(person).find(p=>p.user_id===root)
+  if(currentRoot&&!directory.some(p=>p.user_id===root))directory.push(currentRoot)
   const lines=(linesResult.results as Row[]).map(r=>({user_id:Number(r.user_id),manager_user_id:Number(r.manager_user_id),relation_scope:String(r.relation_scope)})) as Line[]
   const scope=managementScope(directory,lines,verifiedRole,root)
   if(!scope)return fail('Verified SDR management scope unavailable',403)
@@ -111,7 +126,6 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
   const selection=resolveFocus(params.get('focus'),verifiedRole,scope,name,workspaces)
   if(!selection)return fail('Selection is outside your verified team',403)
-  const window=chicagoDayWindow(day),dates=JSON.stringify(window.utcDates)
   const [minuteResult,inboundResult,employeeResult,freshResult]=await db.batch([
    db.prepare(minuteSql).bind(dates,window.fromUtc,window.toUtc),
    db.prepare(inboundSql).bind(dates,window.fromUtc,window.toUtc),
