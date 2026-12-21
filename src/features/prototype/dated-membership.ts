@@ -82,9 +82,12 @@ export function datedMembership(rawRoles:DatedRole[],rawLines:DatedLine[],teams?
  return {on,scopeOn,managerOn,scopeForDays,peopleForDays,linesForDays}
 }
 export type DatedMembership=ReturnType<typeof datedMembership>
-function openEarliest<T extends {from:string|null}>(rows:T[],key:(r:T)=>string):T[]{
+/** An assignment closed within a day of its start was a correction, not a late record of an
+ * earlier start, so it is never backdated (and does not block backdating a later row). */
+const correction=(r:{from:string|null;to:string|null})=>r.from!==null&&r.to!==null&&Date.parse(r.to)-Date.parse(r.from)<86400000
+function openEarliest<T extends {from:string|null;to:string|null}>(rows:T[],key:(r:T)=>string):T[]{
  const first=new Map<string,T>()
- for(const r of rows){const k=key(r),seen=first.get(k);if(!seen||seen.from!==null&&(r.from===null||r.from<seen.from))first.set(k,r)}
+ for(const r of rows){if(correction(r))continue;const k=key(r),seen=first.get(k);if(!seen||seen.from!==null&&(r.from===null||r.from<seen.from))first.set(k,r)}
  const earliest=new Set(first.values())
  return rows.map(r=>earliest.has(r)&&r.from!==null?{...r,from:null}:r)
 }

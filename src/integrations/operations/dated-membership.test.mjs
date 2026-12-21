@@ -91,3 +91,13 @@ test('allocation performance: current SDRs keep the plan scope; a leaver counts 
  assert.equal(allowed(32,7,'2026-12-09'),true,'current members keep the existing rule')
  assert.equal(allowed(99,7,'2026-12-17'),false)
 })
+
+test('an assignment closed within a day is a correction and is never backdated',()=>{
+ // SDR 40 was set under ATL 20 for 27 seconds on 3 Dec, then became a PM (the Arión case).
+ const extra=[role(40,'SDR','Corrected','2026-12-03T16:27:41.010Z','2026-12-03T16:28:08.108Z'),{...role(40,'PM','Corrected','2026-12-03T16:28:08.108Z'),team:'PM'}]
+ const d=datedMembership([...roles,...extra],[...lines,line(40,20,'SDR_ATL','2026-12-03T16:27:41.010Z','2026-12-03T16:28:08.108Z')],['SDR'])
+ for(const day of ['2026-11-15','2026-12-02','2026-12-03','2026-12-04'])assert.ok(!d.scopeOn(day,'ATL',20).sdrs.includes(40),day)
+ // A real first record still covers the time before LYNX recorded it.
+ const late=datedMembership([...roles,role(41,'SDR','Late','2026-12-05T10:00:00.000Z')],[...lines,line(41,20,'SDR_ATL','2026-12-05T10:00:00.000Z')],['SDR'])
+ assert.ok(late.scopeOn('2026-11-15','ATL',20).sdrs.includes(41))
+})

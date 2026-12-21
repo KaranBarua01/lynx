@@ -160,3 +160,14 @@ test('former ATLs appear in the ATL filter only when the period’s records carr
  const grid=readFileSync(new URL('../../features/prototype/story-sdr-grid-model.ts',import.meta.url),'utf8')
  assert.match(grid,/p\.role===role&&!p\.former/,'edit pickers offer current people only')
 })
+
+test('current actions belong to the SDR’s current ATL, or the TL for an inactive SDR; former rows need production',async()=>{
+ const {actionAtlOf,keepFormerRow}=await import('../../features/prototype/story-sdr-management-model.ts')
+ const d={people:[{user_id:2,display_name:'Bea',role:'ATL'},{user_id:4,display_name:'Hitesh',role:'ATL',former:true},{user_id:31,display_name:'Moved SDR',role:'SDR'},{user_id:30,display_name:'Inactive SDR',role:'SDR',former:true}],scope:{sdrAtl:{'31':2,'30':4}}}
+ assert.equal(actionAtlOf(d,31),2,'a current SDR’s overdue follow-up shows under their current ATL')
+ assert.equal(actionAtlOf(d,30),null,'an inactive SDR’s actions go to the TL, not the former ATL')
+ assert.equal(actionAtlOf({...d,scope:{sdrAtl:{'31':4}}},31),null,'never under a former ATL')
+ assert.equal(keepFormerRow(true,0),false,'a former row with only zeros or -100% growth is dropped')
+ assert.equal(keepFormerRow(true,3),true)
+ assert.equal(keepFormerRow(false,0),true,'current people always show')
+})

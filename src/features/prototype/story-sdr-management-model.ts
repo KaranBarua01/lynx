@@ -63,3 +63,13 @@ export function atlFilterOptions(d:{people:Person[];scope:Scope;qbos:Rec[];meeti
  for(const r of [...d.qbos,...d.meetings,...d.performance_meetings]){const a=recordAtl(r,d.scope);if(a!==null)ids.add(a)}
  return [...ids].map(id=>({id,name:(nameOf(id)??'ATL '+id)+(current.has(id)?'':' (former)')})).sort((a,b)=>a.name.localeCompare(b.name))
 }
+/** Who owns an SDR's current actions (overdue follow-ups, escalations, pending reviews):
+ * the current ATL of a current SDR; null (the TL) for an inactive SDR. Never a former ATL. */
+export function actionAtlOf(d:{people:Person[];scope:{sdrAtl:Record<string,number>}},sdr:number):number|null{
+ const current=d.people.some(p=>p.user_id===sdr&&p.role==='SDR'&&!p.former)
+ const atl=current?d.scope.sdrAtl[String(sdr)]??null:null
+ return atl!==null&&d.people.some(p=>p.user_id===atl&&p.role==='ATL'&&!p.former)?atl:null
+}
+/** A former person's row stays only when the period carries their own production. */
+export const keepFormerRow=(former:boolean,total:number)=>!former||total>0
+
