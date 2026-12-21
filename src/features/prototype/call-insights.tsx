@@ -58,7 +58,7 @@ function SdrTable({d,showAtl,onSelect,onClient}:{d:Payload;showAtl:boolean;onSel
  const clientsCol=d.level!=='CLIENT'
  const row=(s:SdrInsight)=>s.matched?<Fragment key={s.id}><tr className="cin-row-link" onClick={()=>onSelect(s.id)}>
   <td><div className="cin-name"><button type="button" className="cin-link" aria-label={'Open '+s.name+' call activity'} onClick={e=>{e.stopPropagation();onSelect(s.id)}}>{s.name}</button>{showAtl&&<small>{s.atlName??'No verified ATL'}</small>}</div></td>
-  <td className="cin-num">{fmt(s.calls)}{s.inbound>0&&<small>{fmt(s.inbound)} inbound</small>}</td>
+  <td className="cin-num">{fmt(s.calls+s.ownPhoneCalls)}{s.inbound>0&&<small>{fmt(s.inbound)} inbound</small>}</td>
   <td className="cin-num">{fmt(s.connected)}<small>{pct(s.connected,s.calls)}</small></td>
   <td className="cin-num">{fmt(s.conversations)}<small>{pct(s.conversations,s.calls)}</small></td>
   <td className="cin-num">{duration(s.talkSeconds)}</td>
@@ -129,7 +129,7 @@ export function CallInsights({role,preview}:{role:ManagementRole;preview?:{role:
   {error&&<p role="alert" className="ss-error">{error} <button type="button" onClick={()=>setReload(n=>n+1)}>Retry</button></p>}
   {d&&t&&<>
    <div className="ss-stats cin-stats">
-    <Stat label="Calls" value={fmt(t.calls)} detail={sdrView?(one?.matched?fmt(one.outbound)+' outbound · '+fmt(one.inbound)+' inbound':'No calls on this day'):clientView?fmt(t.matchedSdrs)+' of your SDRs called for this client':t.matchedSdrs+' of '+t.sdrs+' SDRs with SAGI calls'}/>
+    <Stat label="Calls" value={fmt(t.calls+t.ownPhoneCalls)} detail={sdrView?(one?.matched?fmt(one.outbound)+' outbound · '+fmt(one.inbound)+' inbound':'No calls on this day'):clientView?fmt(t.matchedSdrs)+' of your SDRs called for this client':t.matchedSdrs+' of '+t.sdrs+' SDRs with SAGI calls'}/>
     <Stat label="Connections" value={fmt(t.connected)} detail={pct(t.connected,t.calls)+' of calls · status completed'}/>
     <Stat label="Conversations" value={fmt(t.conversations)} detail={pct(t.conversations,t.calls)+' · connected ≥ '+CONVERSATION_SECONDS+' s'}/>
     <Stat label="Talk time" value={duration(t.talkSeconds)} detail={t.talkUnknown?t.talkUnknown+' connected calls without duration':'Connected seconds, completed calls'}/>

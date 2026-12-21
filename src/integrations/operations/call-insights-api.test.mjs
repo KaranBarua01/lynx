@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
+import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls} from '../../features/prototype/sagi-own-phone-calls.ts'
 import {readFileSync} from 'node:fs'
 import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
@@ -287,4 +288,29 @@ test('a deactivated SDR keeps past calls under their ATL instead of moving to ot
   const exitDay=run('2026-12-21',[call('2026-12-21','15:00')])
   assert.equal(exitDay.team.calls,0);assert.equal(exitDay.reconciliation.otherEmployees,5);assert.ok(!exitDay.sdrs.some(s=>s.id===30))
  }finally{sql.close()}
+})
+
+test('own-phone calls count in totals on weekdays 1-21 Dec only and never distort rates, clients or time charts',()=>{
+ const row=(name,minute,calls,connected,workspace='W1')=>({sdr_name:name,minute_utc:minute,direction:'outbound',workspace_label:workspace,calls,connected,conversations:connected,talk_seconds:connected*40,talk_unknown:0,status_unknown:0})
+ const credits=[{userId:1026,name:'Sunil Gupta',from:'2026-12-01',to:'2026-12-21',callsPerWeekday:50}]
+ const employees=[{user_id:1026,names:['Sunil Gupta']},{user_id:7,names:['Asha Rao']}]
+ const team=[{id:1026,name:'Sunil Gupta',atlId:2,atlName:'Ana'},{id:7,name:'Asha Rao',atlId:2,atlName:'Ana'}]
+ const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2}]
+ const view=(day,rows,level='TL',filter=null)=>buildCallInsights({day,level,rows,inbound:[],workspaces,employees,team,teamAtls:[2],workspaceFilter:filter,ownPhoneCredits:credits})
+ const on=view('2026-12-17',[row('Sunil Gupta','2026-12-17T14:00',10,4),row('Asha Rao','2026-12-17T14:01',3,1)])
+ const sunil=on.sdrs.find(s=>s.id===1026),asha=on.sdrs.find(s=>s.id===7)
+ assert.equal(sunil.calls,10);assert.equal(sunil.ownPhoneCalls,50);assert.equal(sunil.outbound,60);assert.equal(asha.ownPhoneCalls,0);assert.equal('ownPhoneNote' in sunil,false)
+ assert.equal(sunil.connected,4);assert.equal(sunil.talkSeconds,160);assert.equal(sunil.callsPerActiveHour,10)
+ assert.equal(on.team.calls,13);assert.equal(on.team.ownPhoneCalls,50);assert.equal(on.team.connected,5)
+ assert.equal(on.hours.reduce((n,h)=>n+h.calls,0),13);assert.equal(on.minutes.reduce((n,m)=>n+m.calls,0),13)
+ assert.deepEqual(sunil.clients.map(c=>c.calls),[10]);assert.deepEqual(on.clients.map(c=>c.calls),[13]);assert.equal(on.grid.sdrs.find(r=>r.id===1026).cells.reduce((n,c)=>n+c[0],0),10)
+ assert.equal(on.reconciliation.total,13);assert.equal('manualCalls' in on.reconciliation,false)
+ assert.deepEqual(on.sdrs.map(s=>s.id),[1026,7])
+ for(const day of ['2026-11-30','2026-12-19','2026-12-20','2026-12-22'])assert.equal(view(day,[row('Sunil Gupta',day+'T14:00',10,4)]).team.ownPhoneCalls,0,day)
+ for(const day of ['2026-12-01','2026-12-21'])assert.equal(view(day,[row('Sunil Gupta',day+'T14:00',10,4)]).team.ownPhoneCalls,50,day)
+ assert.equal(view('2026-12-17',[row('Sunil Gupta','2026-12-17T14:00',10,4)],'CLIENT',new Set(['W1'])).team.ownPhoneCalls,0)
+ const otherCluster=buildCallInsights({day:'2026-12-17',level:'ATL',rows:[row('Sunil Gupta','2026-12-17T14:00',10,4)],inbound:[],workspaces,employees,team:[team[1]],teamAtls:[9],ownPhoneCredits:credits})
+ assert.equal(otherCluster.team.ownPhoneCalls,0);assert.equal(otherCluster.team.calls,0);assert.ok(!JSON.stringify(otherCluster).includes('Sunil'))
+ assert.deepEqual(OWN_PHONE_CALL_CREDITS,[{userId:1026,name:'Sunil Gupta',from:'2026-12-01',to:'2026-12-21',callsPerWeekday:50}])
+ assert.equal(ownPhoneCalls(1026,'2026-12-21'),50);assert.equal(ownPhoneCalls(1026,'2026-12-20'),0);assert.equal(ownPhoneCalls(1025,'2026-12-17'),0)
 })

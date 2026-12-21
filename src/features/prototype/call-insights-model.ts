@@ -3,6 +3,7 @@
  * `call_date_local`/`call_hour_local` are UTC in storage, so every clock here
  * is derived from `started_at_utc`. The reporting day is the US Central day;
  * clocks are shown in IST (fixed UTC+5:30) with Central time as secondary. */
+import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls,type OwnPhoneCallCredit} from './sagi-own-phone-calls.ts'
 export const CALL_INSIGHTS_ZONE='America/Chicago'
 export const CONVERSATION_SECONDS=30
 /** One SDR placing more than this many calls in a single minute is a burst. */
@@ -24,14 +25,14 @@ type Counts={calls:number;connected:number;conversations:number;talkSeconds:numb
  * workspace_label -> sagi_workspace_mapping.account -> client_registry), else
  * the workspace itself, labelled "Unmapped: <label>". */
 export type ClientSplit=Counts&{key:string;clientId:number|null;name:string;sdrs:number}
-export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:string|null;matched:boolean;outbound:number;inbound:number;activeMinutes:number;activeHours:number;callsPerActiveHour:number|null;peakMinuteCalls:number|null;peakMinute:Clock|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null;clients:ClientSplit[]}
+export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:string|null;matched:boolean;ownPhoneCalls:number;outbound:number;inbound:number;activeMinutes:number;activeHours:number;callsPerActiveHour:number|null;peakMinuteCalls:number|null;peakMinute:Clock|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null;clients:ClientSplit[]}
 /** `key` is the absolute IST hour index, so hours sort correctly across IST midnight. */
 export type HourInsight={key:number;label:string;calls:number;connected:number;conversations:number;talkSeconds:number}
 export type MinuteInsight=Clock&{key:string;calls:number;sdrs:number;burstSdrs:number}
 export type GridRow={cells:[number,number][]}
 export type CallInsights={
  day:string;zone:string;window:{fromUtc:string;toUtc:string}
- team:Counts&{sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null}
+ team:Counts&{ownPhoneCalls:number;sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null}
  hours:HourInsight[];minutes:MinuteInsight[];sdrs:SdrInsight[];clients:ClientSplit[]
  grid:{hours:{key:number;label:string}[];sdrs:(GridRow&{id:number;name:string})[];clients:(GridRow&{key:string;clientId:number|null;name:string})[]}
  /** ATL (cluster), SDR and client views carry only the selected SDRs' calls;
@@ -92,7 +93,7 @@ export function workspaceClients(workspaces:WorkspaceClient[]){
  return (label:string)=>{const w=map.get(label);return w?{key:'c'+w.client_id,clientId:w.client_id,name:w.client_name}:{key:'w:'+label,clientId:null,name:'Unmapped: '+label}}
 }
 
-export function buildCallInsights({day,level,rows,inbound,workspaces,employees,team,teamAtls,workspaceFilter=null,truncated=false}:{day:string;level:Level;rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];workspaceFilter?:Set<string>|null;truncated?:boolean}):CallInsights{
+export function buildCallInsights({day,level,rows,inbound,workspaces,employees,team,teamAtls,workspaceFilter=null,truncated=false,ownPhoneCredits=OWN_PHONE_CALL_CREDITS}:{day:string;level:Level;rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];workspaceFilter?:Set<string>|null;truncated?:boolean;ownPhoneCredits?:OwnPhoneCallCredit[]}):CallInsights{
  const cluster=level!=='TL',index=employeeNameIndex(employees),members=new Map(team.map(m=>[m.id,m])),clientOf=workspaceClients(workspaces)
  const rec={total:0,team:0,otherEmployees:0,unattributed:0,ambiguous:0,noAgent:0,excludedNonSdr:0},unmatchedNames=new Set<string>(),unattributed=zero()
  type Per={counts:Counts;outbound:number;inbound:number;minutes:Map<string,number>;clients:Map<string,Counts>}
@@ -125,11 +126,12 @@ export function buildCallInsights({day,level,rows,inbound,workspaces,employees,t
  const split=(m:Map<string,Counts>,sdrsOf:(key:string)=>number):ClientSplit[]=>[...m.entries()].map(([key,c])=>({...c,key,...clientName(key),sdrs:sdrsOf(key)})).sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name))
  const sdrs:SdrInsight[]=team.map(m=>{
   const p=per.get(m.id)
-  if(!p)return {...zero(),id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:false,outbound:0,inbound:0,activeMinutes:0,activeHours:0,callsPerActiveHour:null,peakMinuteCalls:null,peakMinute:null,burstMinutes:0,firstCall:null,lastCall:null,clients:[]}
+  if(!p)return {...zero(),id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:false,ownPhoneCalls:0,outbound:0,inbound:0,activeMinutes:0,activeHours:0,callsPerActiveHour:null,peakMinuteCalls:null,peakMinute:null,burstMinutes:0,firstCall:null,lastCall:null,clients:[]}
   const sorted=[...p.minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0])),peak=[...sorted].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0]
   const activeHours=new Set(sorted.map(([k])=>istHourKey(k))).size
-  return {...p.counts,id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:true,outbound:p.outbound,inbound:p.inbound,activeMinutes:sorted.length,activeHours,callsPerActiveHour:activeHours?Math.round(p.counts.calls/activeHours*10)/10:null,peakMinuteCalls:peak[1],peakMinute:clockOf(peak[0]),burstMinutes:sorted.filter(([,n])=>n>BURST_CALLS_PER_MINUTE).length,firstCall:clockOf(sorted[0][0]),lastCall:clockOf(sorted[sorted.length-1][0]),clients:split(p.clients,()=>1)}
- }).filter(s=>level!=='CLIENT'||s.matched).sort((a,b)=>b.calls-a.calls||Number(b.matched)-Number(a.matched)||a.name.localeCompare(b.name))
+  const own=level==='CLIENT'?0:ownPhoneCalls(m.id,day,ownPhoneCredits)
+  return {...p.counts,id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:true,ownPhoneCalls:own,outbound:p.outbound+own,inbound:p.inbound,activeMinutes:sorted.length,activeHours,callsPerActiveHour:activeHours?Math.round(p.counts.calls/activeHours*10)/10:null,peakMinuteCalls:peak[1],peakMinute:clockOf(peak[0]),burstMinutes:sorted.filter(([,n])=>n>BURST_CALLS_PER_MINUTE).length,firstCall:clockOf(sorted[0][0]),lastCall:clockOf(sorted[sorted.length-1][0]),clients:split(p.clients,()=>1)}
+ }).filter(s=>level!=='CLIENT'||s.matched).sort((a,b)=>b.calls+b.ownPhoneCalls-a.calls-a.ownPhoneCalls||Number(b.matched)-Number(a.matched)||a.name.localeCompare(b.name))
  const minuteList:MinuteInsight[]=[...minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([key,v])=>({key,...clockOf(key),calls:v.calls,sdrs:v.sdrs.size,burstSdrs:[...v.sdrs].filter(id=>(per.get(id)?.minutes.get(key)??0)>BURST_CALLS_PER_MINUTE).length}))
  const hourList=[...hours.values()].sort((a,b)=>a.key-b.key)
  const peakMinute=[...minuteList].sort((a,b)=>b.calls-a.calls||a.key.localeCompare(b.key))[0]??null
@@ -146,7 +148,7 @@ export function buildCallInsights({day,level,rows,inbound,workspaces,employees,t
  const firstMinute=minuteList[0]?.key,lastMinute=minuteList.at(-1)?.key
  return {
   day,zone:CALL_INSIGHTS_ZONE,window:(({fromUtc,toUtc})=>({fromUtc,toUtc}))(chicagoDayWindow(day)),
-  team:{...teamCounts,sdrs:level==='CLIENT'?sdrs.length:team.length,matchedSdrs:sdrs.filter(s=>s.matched).length,activeMinutes:minuteList.length,peakMinute,peakHour,burstMinutes:sdrs.reduce((n,s)=>n+s.burstMinutes,0),firstCall:firstMinute?clockOf(firstMinute):null,lastCall:lastMinute?clockOf(lastMinute):null},
+  team:{...teamCounts,ownPhoneCalls:sdrs.reduce((n,s)=>n+s.ownPhoneCalls,0),sdrs:level==='CLIENT'?sdrs.length:team.length,matchedSdrs:sdrs.filter(s=>s.matched).length,activeMinutes:minuteList.length,peakMinute,peakHour,burstMinutes:sdrs.reduce((n,s)=>n+s.burstMinutes,0),firstCall:firstMinute?clockOf(firstMinute):null,lastCall:lastMinute?clockOf(lastMinute):null},
   hours:hourList,minutes:minuteList,sdrs,clients:clientList,
   grid:{hours:gridHours,sdrs:sdrs.filter(s=>s.matched).map(s=>({id:s.id,name:s.name,cells:cellsOf(sdrCells.get(s.id))})),clients:clientList.map(c=>({key:c.key,clientId:c.clientId,name:c.name,cells:cellsOf(clientCells.get(c.key))}))},
   level,
