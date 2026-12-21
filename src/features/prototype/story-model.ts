@@ -1,5 +1,6 @@
 /** OG 3.0 narrative derives facts from the existing read-only role projection. */
-import {ROLES,currentScope,clientScope,production,choosePerspective,type Person,type Line,type Assignment,type Qbo} from './role-model.ts'
+import {ROLES,periodScope,clientScope,production,choosePerspective,type Person,type Line,type Assignment,type Qbo} from './role-model.ts'
+import type {DatedRole,DatedLine} from './dated-membership.ts'
 import {dateOffset,percentage} from './presentation.ts'
 import {prototypePathForStory} from './story-paths.ts'
 export type Client={client_id:number;client_name:string}
@@ -9,7 +10,7 @@ export type Meeting={response_id:number;client_id:number|null;client_name:string
 export type Book={workbook_id:number|null;client_id:number|null;client_name:string|null;workbook_name:string|null;processed_at:string|null;total_rows:number|null;sharing_status:string|null;verification_status:string|null}
 export type Delivery={client_id:number;client_name:string;next_due:string|null}
 export type Followup={response_id:number;client_id:number|null;client_name:string;company:string|null;owner_user_id:number;due_at:string}
-export type StoryData={ok:true;from:string;to:string;today:string;generated_at:string;viewer_user_id:number|null;people:Person[];lines:Line[];clients:Client[];assignments:Assignment[];qbos:Qbo[];followups:Followup[];meetings:Meeting[];campaigns:Campaign[];tasks:Task[];workbooks:Book[]|null;delivery:Delivery[]|null;qbo_truncated:boolean;meeting_truncated:boolean;followup_truncated:boolean}
+export type StoryData={ok:true;from:string;to:string;today:string;generated_at:string;viewer_user_id:number|null;people:Person[];lines:Line[];dated_roles?:DatedRole[]|null;dated_lines?:DatedLine[]|null;clients:Client[];assignments:Assignment[];qbos:Qbo[];followups:Followup[];meetings:Meeting[];campaigns:Campaign[];tasks:Task[];workbooks:Book[]|null;delivery:Delivery[]|null;qbo_truncated:boolean;meeting_truncated:boolean;followup_truncated:boolean}
 export const INTENTIONS=['Today','Work','Clients','Performance','Intelligence'] as const
 export type Intention=typeof INTENTIONS[number]
 export function storyRoute(pathname:string):{section:Intention;clientId:number|null}|null{
@@ -26,7 +27,7 @@ export function perspective(d:StoryData,requested:string|null,person:string|null
  const viewer=d.people.find(p=>p.user_id===d.viewer_user_id)
  const role=requested==='business'?null:ROLES.find(r=>r.code===requested)||ROLES.find(r=>r.code===viewer?.role)||null
  const selected=role?choosePerspective(d.people,role,d.viewer_user_id,person):null
- const ids=role?currentScope(role,d.people,d.lines,selected):new Set(d.people.map(p=>p.user_id))
+ const ids=role?periodScope(role,d,selected):new Set(d.people.map(p=>p.user_id))
  const actor=d.people.find(p=>p.user_id===selected)
  return {role,selected,ids,actor,viewer,self:!!actor&&actor.user_id===d.viewer_user_id}
 }

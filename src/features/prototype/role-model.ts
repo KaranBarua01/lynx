@@ -1,4 +1,6 @@
-/** Current-role preview; reporting scope is present-day context, not historical team credit. */
+/** Role views. Team scope follows dated history: each record counts for the team
+ * its owner was in on the record's own date (see dated-membership.ts). */
+import {datedMembership,daysBetween,type DatedRole,type DatedLine} from './dated-membership.ts'
 export const ROLES=[
  {code:'SDR',path:'SDR',title:'SDR',group:'SDR',kind:'individual',subtitle:'My production, booking quality and follow-ups.'},
  {code:'ATL',path:'SDR/ATL',title:'SDR ATL',group:'SDR',kind:'lead',subtitle:'Cluster activity, pending reviews and client coverage.'},
@@ -10,7 +12,7 @@ export const ROLES=[
  {code:'APM',path:'APM',title:'APM',group:'APM',kind:'individual',subtitle:'Account ownership, campaign follow-through and delivery context.'}
 ] as const
 export type Role=typeof ROLES[number]
-export type Person={user_id:number;display_name:string;role:string;team:string}
+export type Person={user_id:number;display_name:string;role:string;team:string;former?:boolean}
 export type Line={user_id:number;manager_user_id:number;relation_scope:string}
 export type Assignment={client_id:number;user_id:number;responsibility:string;display_name:string}
 export type Qbo={response_id:number;client_id:number|null;client_name:string;company:string|null;qbo:string;booked_date:string|null;achievement_date:string|null;eligible:number;approval:string;approval_status:string;sdr_user_id:number|null;sdr_evidence:'RECORDED'|'CURRENT_DIRECTORY'|'UNRESOLVED'|'CONFLICT'}
@@ -34,18 +36,33 @@ export function currentScope(role:Role,people:Person[],lines:Line[],selected:num
  }
  return ids
 }
+export type Scope=Set<number>&{on?:(id:number,day:string|null)=>boolean}
+type DatedInput={people:Person[];lines:Line[];from:string;to:string;dated_roles?:DatedRole[]|null;dated_lines?:DatedLine[]|null}
+/** Everyone in the selected scope on any day of the period, plus a per-day test.
+ * Without dated rows (older API) this is the current scope. */
+export function periodScope(role:Role,d:DatedInput,selected:number|null):Scope{
+ const current=currentScope(role,d.people,d.lines,selected)
+ if(!d.dated_roles||!d.dated_lines)return current
+ const m=datedMembership(d.dated_roles,d.dated_lines),byDay=new Map<string,Set<number>>()
+ const idsOn=(day:string)=>{let ids=byDay.get(day);if(!ids){const x=m.on(day);ids=currentScope(role,x.people,x.lines,selected);byDay.set(day,ids)}return ids}
+ const union=new Set(current)
+ for(const day of daysBetween(d.from,d.to))for(const id of idsOn(day))union.add(id)
+ return Object.assign(union,{on:(id:number,day:string|null)=>day?idsOn(day).has(id):union.has(id)})
+}
+const inScope=(ids:Scope,id:number,day:string|null)=>ids.on?ids.on(id,day):ids.has(id)
 export function clientScope(role:Role,ids:Set<number>,assignments:Assignment[]){
  const responsibility=role.group==='COE'?'COE':role.code==='APM'?'APM':role.code==='PM'?'PM':'ATL'
  if(role.code==='SDR')return new Set(assignments.filter(a=>a.responsibility==='SDR'&&ids.has(a.user_id)).map(a=>a.client_id))
  return new Set(assignments.filter(a=>a.responsibility===responsibility&&ids.has(a.user_id)).map(a=>a.client_id))
 }
-export function production(records:Qbo[],ids:Set<number>,from:string,to:string){
- const matched=records.filter(r=>r.sdr_user_id!==null&&ids.has(r.sdr_user_id)&&(r.sdr_evidence==='RECORDED'||r.sdr_evidence==='CURRENT_DIRECTORY'))
+export function production(records:Qbo[],ids:Scope,from:string,to:string){
+ const matched=records.filter(r=>r.sdr_user_id!==null&&inScope(ids,r.sdr_user_id,r.booked_date??r.achievement_date)&&(r.sdr_evidence==='RECORDED'||r.sdr_evidence==='CURRENT_DIRECTORY'))
  const earned=matched.filter(r=>r.eligible===1),bookings=matched.filter(r=>r.qbo==='Meeting'&&r.booked_date!==null&&r.booked_date>=from&&r.booked_date<=to)
  const approved=bookings.filter(r=>r.approval==='Approved').length,rejected=bookings.filter(r=>r.approval==='Rejected').length
  return {matched,earned,bookings,recorded:earned.filter(r=>r.sdr_evidence==='RECORDED').length,directory:earned.filter(r=>r.sdr_evidence==='CURRENT_DIRECTORY').length,approved,rejected,pending:bookings.filter(r=>r.approval_status==='PENDING').length,unverified:bookings.filter(r=>r.approval!=='Approved'&&r.approval!=='Rejected'&&r.approval_status!=='PENDING').length,meetings:earned.filter(r=>r.qbo==='Meeting').length,ndas:earned.filter(r=>r.qbo==='NDA').length,rfqs:earned.filter(r=>r.qbo==='RFQ').length}
 }
-export function choosePerspective(people:Person[],role:Role,viewer:number|null,requested:string|null){
+export function choosePerspective(all:Person[],role:Role,viewer:number|null,requested:string|null){
+ const people=all.filter(p=>!p.former)
  if(requested==='all')return null
  if(requested&&/^[1-9]\d*$/.test(requested)&&people.some(p=>p.role===role.code&&p.user_id===Number(requested)))return Number(requested)
  return viewer!==null&&people.some(p=>p.role===role.code&&p.user_id===viewer)?viewer:null

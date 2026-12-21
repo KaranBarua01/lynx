@@ -1,3 +1,4 @@
+import {daysBetween,type DatedMembership} from './dated-membership.ts'
 /** Calendar periods are Chicago reporting dates; date windows remain independent. */
 export type Period='today'|'yesterday'|'week'|'month'|'lastMonth'|'custom'|'tomorrow'|'nextWeek'
 export type Range={from:string;to:string}
@@ -58,8 +59,9 @@ export function evidenceForGroup(rows:Row[],range:Range,key:string,view:'general
 }
 type Evidence=Record<string,unknown>
 export type LeaderboardRow=Row&{name:string;cluster:string;total:number;rank:number}
-export function organizationLeaderboard(people:Evidence[],lines:Evidence[],qbos:Evidence[],range:Range,today:string,truncated:boolean){
+export function organizationLeaderboard(people:Evidence[],lines:Evidence[],qbos:Evidence[],range:Range,today:string,truncated:boolean,dated?:DatedMembership){
  if(truncated)return null
+ if(dated)return datedLeaderboard(dated,qbos,range,today)
  const directory=new Map(people.filter(p=>['SDR','ATL','TL'].includes(String(p.role))).map(p=>[Number(p.user_id),p]))
  const manager=(id:number,relation:string,role:string)=>{const ids=[...new Set(lines.filter(l=>Number(l.user_id)===id&&l.relation_scope===relation).map(l=>Number(l.manager_user_id)))];return ids.length===1&&directory.get(ids[0])?.role===role?ids[0]:null}
  const sdrs=[...directory].filter(([,p])=>p.role==='SDR')
@@ -69,4 +71,43 @@ export function organizationLeaderboard(people:Evidence[],lines:Evidence[],qbos:
  const make=(role:string):LeaderboardRow[]=>{const result=[...directory].filter(([,p])=>p.role===role).map(([id,p])=>{const members=sdrs.filter(([u])=>role==='SDR'?u===id:role==='ATL'?manager(u,'SDR_ATL','ATL')===id:(()=>{const atl=manager(u,'SDR_ATL','ATL');return atl!==null&&manager(atl,'ATL_TL','TL')===id})()).map(([u])=>u),records=members.flatMap(u=>by.get(u)||[]),m=qboMetrics(records,range,today,false)!,parent=role==='SDR'?manager(id,'SDR_ATL','ATL'):role==='ATL'?manager(id,'ATL_TL','TL'):null;return {id:role+'-'+id,name:String(p.display_name),cluster:parent===null?(role==='TL'?'Department':'Unresolved reporting line'):String(directory.get(parent)?.display_name||'Unresolved'),members:members.length,meetings:m.meetings,ndas:m.ndas,rfqs:m.rfqs,total:m.total,pace:m.pace===null?null:Math.round(m.pace*100)/100,approval:m.approvalRate,streak:role==='SDR'?streaks(records,range).best:null,rank:0}}).sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name));let rank=0;return result.map((r,i)=>{if(!i||r.total!==result[i-1].total)rank=i+1;return {...r,rank}})}
  const sdr=make('SDR'),atl=make('ATL'),tl=make('TL'),attributed=sdr.reduce((n,r)=>n+r.total,0)
  return {sdr,atl,tl,contributors:sdr.filter(r=>r.total>0).length,active_sdrs:sdr.length,attributed,unassigned,unallocated_atl:attributed-atl.reduce((n,r)=>n+r.total,0),unallocated_tl:attributed-tl.reduce((n,r)=>n+r.total,0)}
+}
+
+/** Leaderboard with each QBO credited to the SDR, ATL and TL of its own date. */
+function datedLeaderboard(dated:DatedMembership,qbos:Evidence[],range:Range,today:string){
+ const days=daysBetween(range.from,range.to<today?range.to:today),roles=['SDR','ATL','TL']
+ const holders=new Map<number,{name:string;role:string;lastDay:string}>()
+ const members=new Map<string,Set<number>>()
+ const add=(key:string,id:number)=>{const set=members.get(key)??new Set<number>();set.add(id);members.set(key,set)}
+ for(const day of days)for(const p of dated.on(day).people){
+  if(!roles.includes(p.role))continue
+  holders.set(p.user_id,{name:p.display_name,role:p.role,lastDay:day})
+  if(p.role!=='SDR')continue
+  add('SDR-'+p.user_id,p.user_id)
+  const atl=dated.managerOn(p.user_id,'SDR_ATL','ATL',day);if(atl===null)continue
+  add('ATL-'+atl,p.user_id)
+  const tl=dated.managerOn(atl,'ATL_TL','TL',day);if(tl!==null)add('TL-'+tl,p.user_id)
+ }
+ const by=new Map<string,Row[]>(),seen=new Set<string>();let unassigned=0,attributed=0,toAtl=0,toTl=0
+ const push=(key:string,r:Row)=>by.set(key,[...(by.get(key)||[]),r])
+ for(const q of qbos){
+  const id=String(q.response_id);if(seen.has(id))continue;seen.add(id)
+  const uid=Number(q.sdr_user_id),booked=typeof q.booked_date==='string'?q.booked_date:null,achievement=typeof q.achievement_date==='string'?q.achievement_date:null
+  const day=(booked??achievement??today).slice(0,10),person=dated.on(day).byId.get(uid)
+  if(person?.role!=='SDR'||!['RECORDED','CURRENT_DIRECTORY'].includes(String(q.sdr_evidence))){if(Number(q.eligible)===1)unassigned++;continue}
+  const r:Row={id,client_id:q.client_id==null?null:Number(q.client_id),type:String(q.qbo),achievement,booked,qualifying:Number(q.eligible),approval:String(q.approval)}
+  push('SDR-'+uid,r)
+  const atl=dated.managerOn(uid,'SDR_ATL','ATL',day);if(atl!==null){push('ATL-'+atl,r);const tl=dated.managerOn(atl,'ATL_TL','TL',day);if(tl!==null)push('TL-'+tl,r)}
+ }
+ const make=(role:string):LeaderboardRow[]=>{
+  const result=[...holders].filter(([,p])=>p.role===role).map(([id,p])=>{
+   const key=role+'-'+id,records=by.get(key)||[],m=qboMetrics(records,range,today,false)!
+   const parent=role==='SDR'?dated.managerOn(id,'SDR_ATL','ATL',p.lastDay):role==='ATL'?dated.managerOn(id,'ATL_TL','TL',p.lastDay):null
+   return {id:key,name:p.name,cluster:parent===null?(role==='TL'?'Department':'Unresolved reporting line'):String(holders.get(parent)?.name||'Unresolved'),members:members.get(key)?.size??0,meetings:m.meetings,ndas:m.ndas,rfqs:m.rfqs,total:m.total,pace:m.pace===null?null:Math.round(m.pace*100)/100,approval:m.approvalRate,streak:role==='SDR'?streaks(records,range).best:null,rank:0}
+  }).sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name))
+  let rank=0;return result.map((r,i)=>{if(!i||r.total!==result[i-1].total)rank=i+1;return {...r,rank}})
+ }
+ const sdr=make('SDR'),atl=make('ATL'),tl=make('TL')
+ attributed=sdr.reduce((n,r)=>n+r.total,0);toAtl=atl.reduce((n,r)=>n+r.total,0);toTl=tl.reduce((n,r)=>n+r.total,0)
+ return {sdr,atl,tl,contributors:sdr.filter(r=>r.total>0).length,active_sdrs:sdr.length,attributed,unassigned,unallocated_atl:attributed-toAtl,unallocated_tl:attributed-toTl}
 }

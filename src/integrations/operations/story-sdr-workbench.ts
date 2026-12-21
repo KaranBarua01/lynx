@@ -2,6 +2,8 @@
  * a role explorer selection or accepts an actor from the browser. */
 import {getPmMeeting} from '../lynx-otp/pm-workspace.ts'
 import {chicagoDay,dayOffset} from '../../features/prototype/story-simple-model.ts'
+import {datedMembership,toDatedRoles,toDatedLines,recordDay} from '../../features/prototype/dated-membership.ts'
+import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import type {OtpEnv} from '../lynx-otp/gateway.ts'
 type Row=Record<string,unknown>
 const clean=(x:unknown)=>String(x??'').trim()
@@ -194,7 +196,22 @@ export function storySdrClusterCte(){
   "), viewer AS (SELECT member_id,atl_id,atl_name FROM verified_cluster_members WHERE member_id=?), "+
   "cluster_members AS (SELECT v.* FROM verified_cluster_members v JOIN viewer ON viewer.atl_id=v.atl_id) "
 }
-const clusterScope=scope.replace('p.member_id=?','p.member_id IN (SELECT member_id FROM cluster_members)')+
+/** The viewer stays verified as of today; the member set covers every SDR who has
+ * reported to the viewer's ATL, and rows are kept only for the dates they did. */
+export function storySdrClusterHistoryCte(){
+ const current="cluster_members AS (SELECT v.* FROM verified_cluster_members v JOIN viewer ON viewer.atl_id=v.atl_id) "
+ const cte=storySdrClusterCte()
+ if(!cte.includes(current))throw Error('Cluster scope changed')
+ return cte.replace(current,"cluster_members AS (SELECT DISTINCT u.user_id,u.slack_member_id member_id FROM user_reporting_lines r JOIN viewer ON r.manager_user_id=viewer.atl_id "+
+  "JOIN user_registry u ON u.user_id=r.user_id WHERE r.relation_scope='SDR_ATL' AND r.evidence_status<>'CONFLICT_REVIEW' "+
+  // Active SDRs must still pass today's canonical+legacy agreement; leavers rely on dated lines.
+  "AND (u.user_id IN (SELECT user_id FROM verified_cluster_members) OR coalesce(u.operational_active,0)<>1)) ")
+}
+// Owners are taken from the dated member set, so former SDRs' rows are not dropped for being inactive now.
+const ownerActive=[" AND p.active=1"," AND u.operational_active=1","JOIN sdr_reporting_mapping m ON m.sdr_member_id=p.member_id AND m.active=1"]
+if(ownerActive.some(x=>!scope.includes(x)))throw Error('Story scope changed')
+const historyScope=scope.replace(ownerActive[0],'').replace(ownerActive[1],'').replace(ownerActive[2],'LEFT JOIN sdr_reporting_mapping m ON m.sdr_member_id=p.member_id')
+const clusterScope=historyScope.replace('p.member_id=?','p.member_id IN (SELECT member_id FROM cluster_members)')+
  " AND (e.sdr_evidence IS NULL OR e.sdr_evidence<>'DUPLICATE_INTAKE_REFERENCE')"+
  " AND (q.workflow_sdr_member_id=p.member_id OR e.historically_recorded_sdr_user_id=u.user_id OR e.current_email_candidate_user_id=u.user_id)"
 const clusterOwner="p.member_id=(SELECT member_id FROM viewer)"
@@ -220,14 +237,18 @@ function projectClusterRows(raw:Row[],now:number):Row[]{
 export async function readStorySdrClusterMeetings(db:D1Database,env:OtpEnv,actor:string,from:string,to:string){
  if(!date(from)||!date(to)||from>to||Date.parse(to)-Date.parse(from)>365*86400000)return fail(400,'Invalid cluster meeting dates; choose a bounded period.')
  const cte=storySdrClusterCte()
- const meta=await db.prepare(cte+"SELECT viewer.atl_name cluster_name,(SELECT count(DISTINCT user_id) FROM cluster_members) member_count FROM viewer").bind(actor).first<{cluster_name:string;member_count:number}>()
+ const meta=await db.prepare(cte+"SELECT viewer.atl_id atl_id,viewer.atl_name cluster_name,(SELECT count(DISTINCT user_id) FROM cluster_members) member_count FROM viewer").bind(actor).first<{atl_id:number;cluster_name:string;member_count:number}>()
  if(!meta||meta.member_count<1)return fail(403,'No unique verified ATL cluster is available for your SDR identity.')
- const now=Date.now(),today=chicagoDay()
- const query=cte+'SELECT '+fields+clusterFields+',q.meeting_datetime_ist _schedule_ist,a.scheduled_actions_json _scheduled_actions_json'+clusterScope+
+ const now=Date.now(),today=chicagoDay(),windowFrom=from<today?from:today,windowTo=[to,dayOffset(today,29)].sort()[1]
+ const [datedRoles,datedLines]=await Promise.all([db.prepare(datedRolesSql).bind(...periodBinds(windowFrom,windowTo)).all<Row>(),db.prepare(datedLinesSql).bind(...periodBinds(windowFrom,windowTo)).all<Row>()])
+ const dated=datedMembership(toDatedRoles(datedRoles.results||[]),toDatedLines(datedLines.results||[]),['SDR'],{conflictsBlock:true})
+ const onDate=(list:Row[])=>list.filter(r=>{const s=dated.scopeOn(recordDay(r)??today,'ATL',Number(meta.atl_id));return !!s&&s.sdrs.includes(Number(r.sdr_user_id))})
+ const query=storySdrClusterHistoryCte()+'SELECT '+fields+clusterFields+',q.meeting_datetime_ist _schedule_ist,a.scheduled_actions_json _scheduled_actions_json'+clusterScope+
   " AND q.qbo='Meeting' AND q.record_type='Meeting' AND "+meetingDate+' BETWEEN ? AND ? ORDER BY '+meetingDate+',q.meeting_datetime_ct,q.id LIMIT 4001'
  const read=(a:string,b:string)=>db.prepare(query).bind(...binds(env,actor),a,b).all<Row>()
  const [range,upcoming]=await Promise.all([read(from,to),read(today,dayOffset(today,29))])
- const raw=range.results||[],summaryRaw=upcoming.results||[]
+ const fetched=range.results||[],fetchedSummary=upcoming.results||[]
+ const raw=fetched.length>4000?fetched:onDate(fetched),summaryRaw=fetchedSummary.length>4000?fetchedSummary:onDate(fetchedSummary)
  const counts=new Map<string,number>()
  if(summaryRaw.length<=4000)for(const row of projectClusterRows(summaryRaw,now)){
   if(row.approval==='Approved'&&['Pending / other','Rescheduled'].includes(clean(row.outcome))){
