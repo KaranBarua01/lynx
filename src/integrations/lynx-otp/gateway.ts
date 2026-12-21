@@ -393,9 +393,9 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    '/api/lynx-auth/sdrtl/qbo',
    '/api/lynx-auth/sdrtl/record','/api/lynx-auth/sdrtl/history',
   '/api/lynx-auth/sdrtl/org/options','/api/lynx-auth/sdrtl/org/capabilities',
-  '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply',
+  '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply','/api/lynx-auth/sdrtl/org/save',
    '/api/lynx-auth/sdrtl/org/options','/api/lynx-auth/sdrtl/org/capabilities',
-   '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply',
+   '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply','/api/lynx-auth/sdrtl/org/save',
     ...ATL_QBO_SUFFIXES.map(s=>ATL_QBO_PATH+s),
     ...SDRTL_QBO_SUFFIXES.map(s=>'/api/lynx-auth/sdrtl/qbo/'+s)])
  if(!valid.has(path))return reply({ok:false},404)
@@ -448,7 +448,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    // even when the owner's operational department is PM/COE. The downstream
    // handler still checks the actor, step-up OTP, intent and write flags.
    const ownerOrgRoute=['/api/lynx-auth/sdrtl/org/options','/api/lynx-auth/sdrtl/org/capabilities',
-    '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply'].includes(path)&&
+    '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply','/api/lynx-auth/sdrtl/org/save'].includes(path)&&
     await grantedFullAdmin(db,visitor.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true',true)
    if(!ownerOrgRoute)return reply({ok:false,error:'This department is not authorized for the requested workspace'},403)
   }
@@ -1022,9 +1022,9 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
  // rules. Neither gateway permits arbitrary employee roles or admin grants.
  const orgPaths=new Set(['/api/lynx-auth/sdrtl/org/options',
   '/api/lynx-auth/sdrtl/org/capabilities',
-  '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply'])
+  '/api/lynx-auth/sdrtl/org/preview','/api/lynx-auth/sdrtl/org/apply','/api/lynx-auth/sdrtl/org/save'])
  if(orgPaths.has(path)){
-  const isPost=path.endsWith('/preview')||path.endsWith('/apply')
+  const isPost=path.endsWith('/preview')||path.endsWith('/apply')||path.endsWith('/save')
   if(request.method!==(isPost?'POST':'GET'))return reply({ok:false},405)
   if(isPost&&!secureOrigin(request))return reply({ok:false,error:'Same-origin request required'},403)
   try{
@@ -1062,7 +1062,7 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
     const cookie=await refresh(found,env,now)
     if(!cookie)return reply({ok:false,error:'Session expired'},401)
     return reply({ok:true,previewAvailable:ready,
-     canApply:canWrite&&fresh,canOnboard:canOnboard&&fresh,
+     canApply:canWrite&&fresh,canOnboard:canOnboard&&fresh,canSave:canWrite,
      writeFlagEnabled:canWrite,requiresFreshOtp:!fresh,
      reason:!ready?'CHUCK department adapter unavailable':
       !canWrite?'Department organizational writes are awaiting release approval':
@@ -1083,6 +1083,26 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
    if(!value||typeof value!=='object'||Array.isArray(value))return reply({ok:false,error:'Invalid operation'},400)
    const obj=value as Record<string,unknown>
    const ctx={publicId:found.row.public_id,sessionHash:found.hash}
+   // People and Clients tab saves (Karan, 21 Dec 2026): one step, no typed APPLY and no
+   // fresh OTP. CHUCK still runs the full scoped preview, then the audited apply with a
+   // system reason; the record version guard makes a repeated save a no-op conflict.
+   if(path.endsWith('/save')){
+    const areas={people:'LYNX People tab',clients:'LYNX Clients tab'} as const
+    if(Object.keys(obj).length!==5||!['kind','key','patch','expectedUpdatedAt','area'].every(k=>k in obj)||
+     !['person.update','account.update','account.create'].includes(String(obj.kind))||
+     (obj.area!=='people'&&obj.area!=='clients'))
+     return reply({ok:false,error:'Only department SDR, ATL and client changes can be saved here'},400)
+    if(!canWrite)return reply({ok:false,error:'Department operation is not enabled'},403)
+    const input={kind:obj.kind,key:obj.key,patch:obj.patch,expectedUpdatedAt:obj.expectedUpdatedAt,reason:areas[obj.area]} as FullInput
+    const proposed=await adminBridge(env,'sdrtl-preview',found.row.public_id,found.row.slack_member_id,input)
+    if(proposed.status!==200)return reply(proposed.body,proposed.status)
+    const requestId=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('')
+    const changed=await adminBridge(env,'sdrtl-apply',found.row.public_id,found.row.slack_member_id,input,requestId)
+    if(changed.status!==200)return reply(changed.body,changed.status)
+    const cookie=await refresh(found,env,now)
+    if(!cookie)return reply({ok:false,error:'Session expired'},401)
+    return reply(changed.body,200,{'Set-Cookie':cookie})
+   }
    if(path.endsWith('/preview')){
     if(Object.keys(obj).length!==5||!['kind','key','patch','expectedUpdatedAt','reason'].every(k=>k in obj)||
      (obj.kind==='person.access'||obj.kind==='person.login.repair'||obj.kind==='person.insights.access'))

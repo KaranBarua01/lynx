@@ -17,14 +17,15 @@ function authDb(user){
   }}
  }}
 }
-test('Pranil privilege is numeric-identity bound and fails closed',async()=>{
+test('SDR TL privilege: any verified active SDR TL, bound to the verified identity, fails closed',async()=>{
  const person={user_id:1002,primary_role_code:'TL',operational_team:'SDR',operational_active:1}
  const db=authDb(person)
  const good=await authorizeSdrtl(db,'otp','verified-member',false)
  assert.deepEqual(good,{userId:1002,memberId:'verified-member',isOwner:false})
  assert.equal(await authorizeSdrtl(db,'forged','verified-member',false),null)
  assert.equal(await authorizeSdrtl(db,'otp','wrong-member',false),null)
- assert.equal(await authorizeSdrtl(authDb({...person,user_id:1999}),'otp','verified-member',false),null)
+ assert.deepEqual(await authorizeSdrtl(authDb({...person,user_id:1999}),'otp','verified-member',false),{userId:1999,memberId:'verified-member',isOwner:false},'another verified SDR TL leads their own department')
+ assert.equal(await authorizeSdrtl(authDb({...person,operational_team:'COE'}),'otp','verified-member',false),null,'a TL outside the SDR team is refused')
  assert.equal(await authorizeSdrtl(authDb({...person,primary_role_code:'ATL'}),'otp','verified-member',false),null)
  assert.equal(await authorizeSdrtl(authDb({...person,operational_active:0}),'otp','verified-member',false),null)
  assert.equal(await authorizeSdrtl(authDb({...person,user_id:1999}),'otp','verified-member',true).then(x=>x?.isOwner),true)

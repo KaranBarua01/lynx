@@ -11,7 +11,8 @@ export type GridContext={
  controls:{people:Raw[]|null;accounts:Raw[]|null}|null
 }
 export type GridOption={value:string;label:string}
-export type GridRequest={path:string;body:Record<string,unknown>;org?:boolean}
+/** confirm: the one question asked before saving (only deactivation asks). */
+export type GridRequest={path:string;body:Record<string,unknown>;org?:boolean;confirm?:string}
 export type GridEditSpec={
  label:string;value:string;display:string;permission:'plan'|'org';
  format:'select'|'number'|'date'|'text';options?:GridOption[];min?:number;max?:number;maxLength?:number;
@@ -42,7 +43,8 @@ const personOptions=(d:GridContext,role:'ATL'|'SDR',exclude?:number,manager?:str
  const row=personRow(d,p.user_id),id=memberId(row)
  return id&&(!manager||row?.manager_member_id===manager)?[{value:id,label:p.display_name}]:[]
 })
-const org=(kind:'person.update'|'account.update',key:string,patch:Record<string,unknown>,expected:Value|undefined,label:string):GridRequest=>({path:orgPath+'preview',org:true,body:{kind,key,patch,expectedUpdatedAt:typeof expected==='string'?expected:null,reason:'Verified SDR TL Story inline update: '+label}})
+/** One-step department save; CHUCK validates scope and writes the audit with a system reason. */
+export const orgSave=(kind:'person.update'|'account.update'|'account.create',key:string,patch:Record<string,unknown>,expected:Value|undefined,area:'people'|'clients',confirm?:string):GridRequest=>({path:orgPath+'save',org:true,body:{kind,key,patch,expectedUpdatedAt:typeof expected==='string'?expected:null,area},...(confirm?{confirm}:{})})
 export function clientMapping(d:GridContext,id:number){
  const row=unique(d.controls?.accounts,'client_id',id)
  const current=(responsibility:string)=>[...new Set(d.assignments.filter(a=>a.client_id===id&&a.responsibility===responsibility).map(a=>a.user_id))]
@@ -77,7 +79,7 @@ export function gridEdit(d:GridContext,view:GridView,id:number,key:string):GridE
   if(!m.aligned||!m.row||typeof m.row.account_key!=='string')return null
   const column=key==='atl'?'atl_member_id':'sdr_member_id',label=key==='atl'?'Assigned ATL':'Assigned SDR'
   const opts=[{value:'',label:'Unassigned'},...personOptions(d,key==='atl'?'ATL':'SDR',undefined,key==='sdr_owner'?m.storedAtl:null)]
-  return spec(label,key==='atl'?m.storedAtl:m.storedSdr,'select','org',s=>org('account.update',String(m.row!.account_key),{[column]:s||null},m.row!.updated_at,label),{options:opts})
+  return spec(label,key==='atl'?m.storedAtl:m.storedSdr,'select','org',s=>orgSave('account.update',String(m.row!.account_key),{[column]:s||null},m.row!.updated_at,'clients'),{options:opts})
  }
  if(!client&&(key==='role'||key==='atl')){
   const person=d.people.find(p=>p.user_id===id),row=personRow(d,id),member=memberId(row),root=memberId(personRow(d,d.root.user_id))
@@ -85,12 +87,12 @@ export function gridEdit(d:GridContext,view:GridView,id:number,key:string):GridE
   const expectedManager=person.role==='ATL'?root:memberId(personRow(d,d.scope.sdrAtl[String(id)]))
   if(!expectedManager||row.manager_member_id!==expectedManager)return null
   const atls=personOptions(d,'ATL',id)
-  if(key==='atl'&&person.role==='SDR')return spec('Reporting ATL',expectedManager,'select','org',s=>org('person.update',member,{manager_member_id:s},row.updated_at,'Reporting ATL'),{options:atls})
+  if(key==='atl'&&person.role==='SDR')return spec('Reporting ATL',expectedManager,'select','org',s=>orgSave('person.update',member,{manager_member_id:s},row.updated_at,'people'),{options:atls})
   if(key==='role'){
    const opts:GridOption[]=[{value:'keep',label:person.role},...(person.role==='SDR'?[{value:'promote',label:'Promote to ATL'}]:atls.map(a=>({value:'demote:'+a.value,label:'Demote to SDR under '+a.label})))]
    return spec('Employee role','keep','select','org',s=>{
-    if(s==='promote'&&person.role==='SDR')return org('person.update',member,{role:'ATL',manager_member_id:root},row.updated_at,'Promote to ATL')
-    if(s.startsWith('demote:')&&person.role==='ATL'&&atls.some(a=>a.value===s.slice(7)))return org('person.update',member,{role:'SDR',manager_member_id:s.slice(7)},row.updated_at,'Demote to SDR')
+    if(s==='promote'&&person.role==='SDR')return orgSave('person.update',member,{role:'ATL',manager_member_id:root},row.updated_at,'people')
+    if(s.startsWith('demote:')&&person.role==='ATL'&&atls.some(a=>a.value===s.slice(7)))return orgSave('person.update',member,{role:'SDR',manager_member_id:s.slice(7)},row.updated_at,'people')
     throw Error('Choose a valid role change')
    },{options:opts})
   }

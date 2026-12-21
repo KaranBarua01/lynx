@@ -10,13 +10,10 @@ async function post(path:string,body:Record<string,unknown>){
  if(!res.ok||x.ok!==true)throw Error(typeof x.error==='string'?x.error:'Management update rejected')
  return x
 }
-export async function commitGridRequest(request:GridRequest,label:string,next:string){
+export async function commitGridRequest(request:GridRequest){
  if(request.org){
-  const preview=await post(request.path,request.body)
-  if(typeof preview.ticket!=='string'||preview.canApply!==true)throw Error('A fresh verified OTP is required for this organizational change.')
-  const changes=preview.differences&&typeof preview.differences==='object'?'\n\nValidated changes:\n'+JSON.stringify(preview.differences,null,2).slice(0,1200):''
-  if(!window.confirm('Confirm '+label+': '+next+'?'+changes+'\n\nThis changes live department records.'))return false
-  const result=await post('/api/lynx-auth/sdrtl/org/apply',{ticket:preview.ticket,confirmation:'APPLY'})
+  if(request.confirm&&!window.confirm(request.confirm))return false
+  const result=await post(request.path,request.body)
   if(result.applied!==true)throw Error('CHUCK has not confirmed this change. Refresh to verify.')
  }else {
   const result=await post(request.path,request.body)

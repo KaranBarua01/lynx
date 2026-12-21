@@ -1,7 +1,6 @@
 /** OTP-bound SDR TL identity and append-only audit history. */
 export type SdrtlActor={userId:number;memberId:string;isOwner:boolean}
 type Row=Record<string,unknown>
-const PRANIL_USER_ID=1002
 const fail=(error:string,status=400)=>({status,body:{ok:false,error}})
 const ok=(body:Record<string,unknown>)=>({status:200,body:{ok:true,...body}})
 
@@ -20,10 +19,9 @@ export async function authorizeSdrtl(db:D1Database,publicId:string,memberId:stri
   }>()
   if(!identity||identity.operational_active!==1)return null
   if(ownerGrant)return {userId:identity.user_id,memberId,isOwner:true}
-  // The owner delegates SDRTL only to this verified department leader.
-  // Ordinary ATL/TL/admin status does not grant access to other employees.
-  return identity.user_id===PRANIL_USER_ID&&
-   identity.operational_team==='SDR'&&identity.primary_role_code==='TL'
+  // Any verified active SDR TL leads their own department. CHUCK limits every
+  // write to that TL's ATLs, their SDRs and their clients; ATLs and admins get nothing here.
+  return identity.operational_team==='SDR'&&identity.primary_role_code==='TL'
     ?{userId:identity.user_id,memberId,isOwner:false}:null
  }catch{return null}
 }

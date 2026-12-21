@@ -438,7 +438,11 @@ async function managementProjection(request:Request,env:Env,db:D1Database,verifi
  // The department delegate's native control centre already includes all active accounts.
  // Only the sole verified TL may see unallocated accounts in this scoped grid.
  const departmentAccounts=controlRead&&people.filter(p=>p.role==='TL').length===1
- const [qbos,prior,meetingData,performanceMeetings,assignments,clients,targets,staffPlans,clientPlans,orgPeople,orgAccounts]=await Promise.all([
+ // Department members and clients that were deactivated, for reactivation from the People and Clients tabs.
+ const rootMemberRaw=directory.find(p=>Number(p.user_id)===rootId)?.slack_member_id,rootMember=typeof rootMemberRaw==="string"&&rootMemberRaw?rootMemberRaw:null
+ const departmentAtls="SELECT member_id FROM org_people WHERE team='SDR' AND role='ATL' AND manager_member_id=?"
+ const departmentSdrs="SELECT member_id FROM org_people WHERE team='SDR' AND role='SDR' AND manager_member_id IN ("+departmentAtls+")"
+ const [qbos,prior,meetingData,performanceMeetings,assignments,clients,targets,staffPlans,clientPlans,orgPeople,orgAccounts,inactivePeople,inactiveAccounts]=await Promise.all([
   getQbos(from,to),getQbos(priorFrom,priorTo),
   sharedMeetings?readStoryAtlMeetings(db,env,mf,mt):readStoryManagementMeetings(db,env,memberIds,mf,mt).then(m=>({...m,meetings:byDate(m.meetings)})),
   !sharedMeetings&&mf===from&&mt===to?Promise.resolve(null):readStoryManagementMeetings(db,env,memberIds,from,to).then(m=>({...m,meetings:byDate(m.meetings)})),
@@ -446,8 +450,10 @@ async function managementProjection(request:Request,env:Env,db:D1Database,verifi
   readStoryTargets(db,month,today),
   rows(db,'SELECT user_id,account_capacity,risk_level,review_due_date,plan_version'+(controlRead?',joining_date,manager_notes':'')+' FROM "SDRTL-Team-Management" WHERE active=1').catch(()=>null),
   rows(db,'SELECT client_id,priority,risk_level,outreach_mode,review_due_date,plan_version FROM "SDRTL-Client-Overview" WHERE active=1').catch(()=>null),
-  controlRead?rows(db,"SELECT u.user_id,p.member_id,p.role,p.manager_member_id,p.updated_at FROM org_people p JOIN user_registry u ON u.slack_member_id=p.member_id AND u.operational_active=1 WHERE p.active=1 AND p.team='SDR' AND p.role=u.primary_role_code AND p.role IN ('SDR','ATL','TL')").catch(()=>null):Promise.resolve(null),
-  controlRead?rows(db,"SELECT c.client_id,c.account_key,m.sdr_member_id,m.atl_member_id,m.updated_at,EXISTS(SELECT 1 FROM v_client_team_assignment_rows x WHERE x.client_id=c.client_id AND x.responsibility IN ('ATL','SDR') AND x.effective_to_utc IS NULL AND x.evidence_status='CONFLICT_REVIEW') canonical_conflict FROM client_registry c JOIN account_team_mapping m ON m.account=c.account_key AND m.active=1 WHERE "+active).catch(()=>null):Promise.resolve(null)
+  controlRead?rows(db,"SELECT u.user_id,p.member_id,p.name,p.email,p.role,p.manager_member_id,p.updated_at FROM org_people p JOIN user_registry u ON u.slack_member_id=p.member_id AND u.operational_active=1 WHERE p.active=1 AND p.team='SDR' AND p.role=u.primary_role_code AND p.role IN ('SDR','ATL','TL')").catch(()=>null):Promise.resolve(null),
+  controlRead?rows(db,"SELECT c.client_id,c.account_key,m.sdr_member_id,m.atl_member_id,m.updated_at,EXISTS(SELECT 1 FROM v_client_team_assignment_rows x WHERE x.client_id=c.client_id AND x.responsibility IN ('ATL','SDR') AND x.effective_to_utc IS NULL AND x.evidence_status='CONFLICT_REVIEW') canonical_conflict FROM client_registry c JOIN account_team_mapping m ON m.account=c.account_key AND m.active=1 WHERE "+active).catch(()=>null):Promise.resolve(null),
+  controlRead&&rootMember?rows(db,"SELECT u.user_id,p.member_id,p.name,p.email,p.role,p.manager_member_id,p.updated_at FROM org_people p LEFT JOIN user_registry u ON u.slack_member_id=p.member_id WHERE p.active=0 AND p.team='SDR' AND ((p.role='ATL' AND p.manager_member_id=?) OR (p.role='SDR' AND p.manager_member_id IN ("+departmentAtls+"))) ORDER BY p.name LIMIT 300",rootMember,rootMember).catch(()=>null):Promise.resolve(null),
+  controlRead&&rootMember?rows(db,"SELECT c.client_id,m.account account_key,m.sdr_member_id,m.atl_member_id,m.updated_at FROM account_team_mapping m LEFT JOIN client_registry c ON c.account_key=m.account WHERE m.active=0 AND (m.atl_member_id IN ("+departmentAtls+") OR m.sdr_member_id IN ("+departmentSdrs+")) ORDER BY m.account LIMIT 300",rootMember,rootMember,rootMember).catch(()=>null):Promise.resolve(null)
  ])
  if(qbos.length>4000||prior.length>4000)return fail('Management evidence exceeds coverage limit; narrow the period',422)
  const unique=(list:Row[])=>[...new Map(list.map(q=>[String(q.response_id),q])).values()]
@@ -462,7 +468,7 @@ async function managementProjection(request:Request,env:Env,db:D1Database,verifi
  const targetRows=targets.status===200&&Array.isArray(targetBody.clients)?(targetBody.clients as Row[]).filter(r=>(controlRead?editableClientIds:assignedIds).has(Number(r.client_id))).map(r=>({client_id:r.client_id,target_qbos:r.target_qbos,actual:r.actual,version:r.version})):null
  const planStaff=staffPlans?.filter(r=>ids.has(Number(r.user_id)))??null
  const planClients=clientPlans?.filter(r=>(controlRead?editableClientIds:assignedIds).has(Number(r.client_id)))??null
- const controls=controlRead?{people:orgPeople?.filter(r=>ids.has(Number(r.user_id)))??null,accounts:orgAccounts?.filter(r=>editableClientIds.has(Number(r.client_id)))??null}:null
+ const controls=controlRead?{people:orgPeople?.filter(r=>ids.has(Number(r.user_id)))??null,accounts:orgAccounts?.filter(r=>editableClientIds.has(Number(r.client_id)))??null,inactive_people:inactivePeople,inactive_accounts:inactiveAccounts}:null
  const actualMeetings=performanceMeetings??meetingData
  // Separate execution directory/clients; never widen cluster analytics or QBO production.
  const scopedRows:Row[]=sharedMeetings?meetingData.meetings.map(r=>{const atlId=datedAtl(r)??meetingAtlBySdr[String(r.sdr_user_id)]??r.atl_user_id;return {...r,atl_user_id:atlId??null,atl:everyone.find(p=>p.user_id===Number(atlId)&&p.role==='ATL')?.display_name??r.atl}}):meetingData.meetings
