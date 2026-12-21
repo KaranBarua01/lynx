@@ -72,6 +72,8 @@ test('Story SDR register is actor-scoped and includes meetings booked outside th
   const withFormer=await readStorySdrClusterMeetings(db,env,'own','2026-12-01','2026-12-31')
   assert.deepEqual(withFormer.body.meetings.map(x=>x.id),['1','3','6','8'])
   assert.equal(withFormer.body.member_count,2)
+  // TL management reads take members from the dated team; a former member's meetings are returned.
+  assert.deepEqual((await readStoryManagementMeetings(db,env,['gone'],'2026-12-01','2026-12-31')).meetings.map(x=>x.id).sort(),['8','9'])
   s.exec("DELETE FROM qbo_records WHERE id IN (8,9); DELETE FROM qbo_activity WHERE response_id IN (8,9)")
   assert.equal((await readStorySdrMeeting(db,env,'own','2')).status,404)
   assert.equal((await readStorySdrMeeting(db,env,'own','5')).status,404)

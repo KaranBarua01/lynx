@@ -81,3 +81,13 @@ test('a first recorded role and line cover earlier history; later moves still sp
  // The mover's second line is not the earliest, so it still starts on the move date.
  assert.equal(m().managerOn(32,'SDR_ATL','ATL','2026-12-09'),21)
 })
+
+test('allocation performance: current SDRs keep the plan scope; a leaver counts only on past team dates',async()=>{
+ const {performanceScope}=await import('./call-allocation-api.ts')
+ const d=m(),days=['2026-12-01','2026-12-21']
+ const {formerIds,ids,allowed}=performanceScope(d,'ATL',20,['2026-12-01','2026-12-17','2026-12-21'],[31,32],new Set([31,32]),new Set([7]),'2026-12-21')
+ assert.deepEqual(formerIds,[30]);assert.deepEqual(ids,[31,32,30]);void days
+ assert.equal(allowed(30,7,'2026-12-17'),true);assert.equal(allowed(30,7,'2026-12-21'),false)
+ assert.equal(allowed(32,7,'2026-12-09'),true,'current members keep the existing rule')
+ assert.equal(allowed(99,7,'2026-12-17'),false)
+})

@@ -1,6 +1,8 @@
 /** GET /exports serves an authenticated selector or CSV attachment. All QBO reads are scoped. */
 import {authorizeQboExportActor,type QboExportEnv} from './qbo-export-access.ts'
-import {QBO_EXPORT_QUERY,QBO_EXPORT_FIRST_PAGE_QUERY,QBO_EXPORT_ADMIN_QUERY,QBO_EXPORT_ADMIN_FIRST_PAGE_QUERY,QBO_EXPORT_ATL_QUERY,QBO_EXPORT_ATL_FIRST_PAGE_QUERY} from './qbo-export-query.ts'
+import {QBO_EXPORT_QUERY,QBO_EXPORT_FIRST_PAGE_QUERY,QBO_EXPORT_ADMIN_QUERY,QBO_EXPORT_ADMIN_FIRST_PAGE_QUERY,QBO_EXPORT_ATL_QUERY,QBO_EXPORT_ATL_FIRST_PAGE_QUERY,QBO_EXPORT_HISTORY_QUERY,QBO_EXPORT_HISTORY_FIRST_PAGE_QUERY} from './qbo-export-query.ts'
+import {datedRolesSql,datedLinesSql,periodBinds} from '../operations/dated-membership-sql.ts'
+import {datedMembership,toDatedRoles,toDatedLines,recordDay,type DatedMembership} from '../../features/prototype/dated-membership.ts'
 import {renderQboExportSelector} from './qbo-export-selector.ts'
 import {parseQboDownloadColumns,parseQboExportDateRange,selectQboRowsByDate,normalizeQboExportRow,type RawQboExportRow} from './qbo-export-model.ts'
 import {buildSelectedQboCsv,type QboExportRow} from '../../features/exports/qbo-export-columns.ts'
@@ -14,22 +16,51 @@ export async function readScopedQboRows(db:D1Database,userId:number,today:string
 }
 /** null is an internal-only admin scope marker, never parsed from the URL. */
 async function readExportRows(db:D1Database,userId:number|null,today:string,role:'tl'|'atl'='tl'):Promise<QboExportRow[]>{
- const rows:QboExportRow[]=[]
- const seen=new Set<string>()
- let last:string|number|null=null
- for(let i=0;i<=Math.ceil(MAX_ROWS/PAGE);i++){
-  const statement:D1PreparedStatement=userId===null
+ const current=await readPaged(db,(last)=>userId===null
    ?last===null?db.prepare(QBO_EXPORT_ADMIN_FIRST_PAGE_QUERY).bind(PAGE):db.prepare(QBO_EXPORT_ADMIN_QUERY).bind(last,last,PAGE)
    :role==='atl'
     ?last===null?db.prepare(QBO_EXPORT_ATL_FIRST_PAGE_QUERY).bind(userId,PAGE):db.prepare(QBO_EXPORT_ATL_QUERY).bind(userId,last,last,PAGE)
-    :last===null?db.prepare(QBO_EXPORT_FIRST_PAGE_QUERY).bind(userId,PAGE):db.prepare(QBO_EXPORT_QUERY).bind(userId,last,last,PAGE)
-  const result:{success?:boolean;results?:RawQboExportRow[]}=await statement.all<RawQboExportRow>()
+    :last===null?db.prepare(QBO_EXPORT_FIRST_PAGE_QUERY).bind(userId,PAGE):db.prepare(QBO_EXPORT_QUERY).bind(userId,last,last,PAGE))
+ // Dated history: a record belongs to the team its SDR was in on the record's own date,
+ // so a deactivated SDR's past QBOs stay in their TL's and ATL's exports.
+ const dated=await readDated(db,today)
+ const history=await readPaged(db,(last)=>last===null?db.prepare(QBO_EXPORT_HISTORY_FIRST_PAGE_QUERY).bind(PAGE):db.prepare(QBO_EXPORT_HISTORY_QUERY).bind(last,last,PAGE))
+ if(role==='atl'&&userId!==null){
+  // Organization-wide rows are already present; fill a former SDR's blank ATL/TL with those of the record's date.
+  const matched=new Map(history.map(r=>[String(r.response_id),r.matched_sdr_id]))
+  for(const raw of current)if(raw.sdr_name!=null&&raw.current_atl_name==null&&raw.current_tl_name==null){const {current_atl_name,current_tl_name}=datedNames(dated,{...raw,matched_sdr_id:matched.get(String(raw.response_id))});Object.assign(raw,{current_atl_name,current_tl_name})}
+  return toRows(current,today)
+ }
+ const seen=new Set(current.map(r=>String(r.response_id)))
+ const added:RawQboExportRow[]=[]
+ // Today's team stays governed exactly by the current query; history only adds people
+ // who are no longer in the actor's team (leavers, movers) and only resolved attribution.
+ const now=dated.on(today),currentTeam=userId===null?null:new Set(dated.scopeOn(today,'TL',userId)?.sdrs??[])
+ const inTeamToday=(sdr:number)=>currentTeam?currentTeam.has(sdr):now.byId.get(sdr)?.role==='SDR'&&datedNames(dated,{matched_sdr_id:sdr,achievement_date:today}).tl_id!==null
+ for(const raw of history){
+  if(seen.has(String(raw.response_id))||raw.sdr_name==null||raw.attribution_basis==='UNRESOLVED_OR_CONFLICTING')continue
+  const sdr=Number(raw.matched_sdr_id),day=recordDay(raw)
+  if(!Number.isSafeInteger(sdr)||sdr<=0||!day||inTeamToday(sdr))continue
+  const names=datedNames(dated,raw)
+  const inScope=userId===null?names.tl_id!==null:!!dated.scopeOn(day,'TL',userId)?.sdrs.includes(sdr)
+  if(inScope){const {matched_sdr_id:_,...row}=raw;void _;added.push({...row,current_atl_name:names.current_atl_name,current_tl_name:names.current_tl_name,...(raw.attribution_basis==='UNRESOLVED_CURRENT_EMAIL'?{attribution_basis:'FORMER_SDR_EMAIL'}:{})})}
+ }
+ const order=(r:RawQboExportRow)=>String(r.response_id)
+ return toRows([...current,...added].sort((a,b)=>order(a)<order(b)?-1:order(a)>order(b)?1:0),today)
+}
+type Pager=(last:string|number|null)=>D1PreparedStatement
+async function readPaged(db:D1Database,page:Pager):Promise<RawQboExportRow[]>{
+ void db
+ const rows:RawQboExportRow[]=[],seen=new Set<string>()
+ let last:string|number|null=null
+ for(let i=0;i<=Math.ceil(MAX_ROWS/PAGE);i++){
+  const result:{success?:boolean;results?:RawQboExportRow[]}=await page(last).all<RawQboExportRow>()
   const batch:RawQboExportRow[]|undefined=result.results
   if(result.success===false||!Array.isArray(batch)||batch.length>PAGE)throw Error('Invalid D1 result')
   for(const raw of batch){
-   const row=normalizeQboExportRow(raw,today)
-   if(seen.has(row.response_id))throw Error('Duplicate QBO Response ID')
-   seen.add(row.response_id);rows.push(row)
+   const id=String(raw.response_id)
+   if(seen.has(id))throw Error('Duplicate QBO Response ID')
+   seen.add(id);rows.push(raw)
    if(rows.length>MAX_ROWS)throw Error('Export exceeds supported size')
   }
   if(batch.length<PAGE)return rows
@@ -38,6 +69,26 @@ async function readExportRows(db:D1Database,userId:number|null,today:string,role
   last=next
  }
  throw Error('Export exceeds supported size')
+}
+function toRows(raw:RawQboExportRow[],today:string):QboExportRow[]{
+ const rows:QboExportRow[]=[],seen=new Set<string>()
+ for(const r of raw){const row=normalizeQboExportRow(r,today);if(seen.has(row.response_id))throw Error('Duplicate QBO Response ID');seen.add(row.response_id);rows.push(row)}
+ if(rows.length>MAX_ROWS)throw Error('Export exceeds supported size')
+ return rows
+}
+async function readDated(db:D1Database,today:string){
+ const binds=periodBinds('2025-01-01',today)
+ const [roles,lines]=await Promise.all([db.prepare(datedRolesSql).bind(...binds).all<Record<string,unknown>>(),db.prepare(datedLinesSql).bind(...binds).all<Record<string,unknown>>()])
+ if((roles as {success?:boolean}).success===false||(lines as {success?:boolean}).success===false)throw Error('Invalid D1 result')
+ return datedMembership(toDatedRoles(roles.results||[]),toDatedLines(lines.results||[]),['SDR'])
+}
+/** ATL and TL of the record's own date; null when the SDR had no resolved team then. */
+function datedNames(dated:DatedMembership,raw:RawQboExportRow){
+ const sdr=Number(raw.matched_sdr_id),day=recordDay(raw),none={current_atl_name:null,current_tl_name:null,tl_id:null as number|null}
+ if(!Number.isSafeInteger(sdr)||!day||dated.on(day).byId.get(sdr)?.role!=='SDR')return none
+ const atl=dated.managerOn(sdr,'SDR_ATL','ATL',day),tl=atl===null?null:dated.managerOn(atl,'ATL_TL','TL',day)
+ const name=(id:number|null)=>id===null?null:dated.on(day).byId.get(id)?.display_name??null
+ return {current_atl_name:name(atl),current_tl_name:name(tl),tl_id:tl}
 }
 function istToday(){
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date())

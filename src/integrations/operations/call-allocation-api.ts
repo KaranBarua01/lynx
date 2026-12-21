@@ -1,7 +1,9 @@
 import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
+import {datedMembership,toDatedRoles,toDatedLines,daysBetween,recordDay,dayEndUtc,type DatedMembership} from '../../features/prototype/dated-membership.ts'
+import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import {managementScope,type Person as DirectoryPerson,type Line,type ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
 import {ctToday,readAllocationPerformanceEvidence} from './prototype.ts'
-import {validCount,validId,validCalls,retainedHistory,sum,type Account,type Plan,type Calls,type PerformanceFact} from '../../features/prototype/call-allocation-model.ts'
+import {validCount,validId,validCalls,retainedHistory,allocationAsOf,sum,type Account,type Plan,type Calls,type PerformanceFact} from '../../features/prototype/call-allocation-model.ts'
 
 import {rollingDays,rollingLeaves,rollingOverrides,type DailyPlan,type DailyPatch,type LeaveDates,type DailyOverrides} from '../../features/prototype/call-allocation-daily-model.ts'
 
@@ -192,25 +194,50 @@ export async function savePatch(ctx:Context,request:Request){
  return reply({ok:true,version,plan:{...next.plan,unassigned:next.unassigned}})
 }
 function date(v:string|null):v is string{return !!v&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v}
+/** Current SDRs keep the plan-based scope; former SDRs count only on dates they were in the team. */
+export function performanceScope(dated:DatedMembership,role:ManagementRole,manager:number,days:string[],currentIds:number[],own:Set<number>,clients:Set<number>,fallbackDay:string){
+ const current=new Set(currentIds),periodScope=dated.scopeForDays(days,role,manager)
+ const formerIds=(periodScope?.sdrs??[]).filter(id=>!current.has(id)),ids=[...currentIds,...formerIds],visible=new Set(ids)
+ const allowed=(s:number,c:number|null,day:string|null)=>visible.has(s)&&(current.has(s)?own.has(s)||c!==null&&clients.has(c):!!dated.scopeOn(day??fallbackDay,role,manager)?.sdrs.includes(s))
+ return {formerIds,ids,allowed}
+}
 async function performance(ctx:Context,env:OtpEnv,params:URLSearchParams){
  const today=ctToday(),from=params.get('from')??today.slice(0,7)+'-01',to=params.get('to')??today
  if(!date(from)||!date(to)||from>to||to>today||Date.parse(to)-Date.parse(from)>92*86400000)return fail('Choose a valid reporting range of at most 93 days')
- const ids=ctx.plan.people.map(p=>p.id),own=new Set(ctx.scope.sdrs),clients=new Set(ctx.plan.accounts.map(a=>a.id)),visible=new Set(ids)
- const allowed=(s:number,c:number|null)=>visible.has(s)&&(own.has(s)||c!==null&&clients.has(c))
- const members=ctx.directory.filter(p=>visible.has(p.user_id)).map(p=>p.memberId)
+ // Dated history: former SDRs keep the period's work under the team they were in on each
+ // record's date. Current SDRs keep exactly the existing plan-based scope.
+ const days=daysBetween(from,to)
+ const [roleRows,lineRows,historyRows]=await Promise.all([allRows(ctx.db,datedRolesSql,...periodBinds(from,to)),allRows(ctx.db,datedLinesSql,...periodBinds(from,to)),allRows(ctx.db,'SELECT id,allocation_history FROM sdr_call_allocation WHERE id>0')])
+ const dated=datedMembership(toDatedRoles(roleRows),toDatedLines(lineRows),['SDR'])
+ const currentIds=ctx.plan.people.map(p=>p.id),current=new Set(currentIds),own=new Set(ctx.scope.sdrs),clients=new Set(ctx.plan.accounts.map(a=>a.id))
+ const {formerIds,ids,allowed}=performanceScope(dated,ctx.role,ctx.manager,days,currentIds,own,clients,to)
+ const periodPeople=dated.peopleForDays(days)
+ const members=[...ctx.directory.filter(p=>current.has(p.user_id)).map(p=>p.memberId),...periodPeople.filter(p=>formerIds.includes(p.user_id)&&p.slack_member_id).map(p=>String(p.slack_member_id))]
  const evidence=await readAllocationPerformanceEvidence(ctx.db,env,ids,members,from,to)
  const facts=new Map<string,PerformanceFact>()
  const ensure=(s:number,c:number|null)=>{const key=s+':'+(c??'unknown');let f=facts.get(key);if(!f){f={sdrId:s,clientId:c,booked:0,approved:0,nda:0,rfq:0,shows:0,noShows:0,calls:null};facts.set(key,f)}return f}
- for(const q of evidence.qbos){const s=Number(q.sdr_user_id),c=validId(q.client_id)?q.client_id:null;if(!allowed(s,c))continue;const f=ensure(s,c);if(q.qbo==='Meeting'){if(typeof q.booked_date==='string'&&q.booked_date>=from&&q.booked_date<=to)f.booked++;if(q.eligible===1&&q.approval==='Approved')f.approved++}else if(q.eligible===1){if(q.qbo==='NDA')f.nda++;if(q.qbo==='RFQ')f.rfq++}}
- for(const m of evidence.meetings){const s=Number(m.sdr_user_id),c=validId(m.client_id)?m.client_id:null;if(!allowed(s,c)||m.approval!=='Approved')continue;const f=ensure(s,c);if(m.outcome==='Show')f.shows++;if(m.outcome==='No Show')f.noShows++}
+ for(const q of evidence.qbos){const s=Number(q.sdr_user_id),c=validId(q.client_id)?q.client_id:null;if(!allowed(s,c,recordDay(q)))continue;const f=ensure(s,c);if(q.qbo==='Meeting'){if(typeof q.booked_date==='string'&&q.booked_date>=from&&q.booked_date<=to)f.booked++;if(q.eligible===1&&q.approval==='Approved')f.approved++}else if(q.eligible===1){if(q.qbo==='NDA')f.nda++;if(q.qbo==='RFQ')f.rfq++}}
+ for(const m of evidence.meetings){const s=Number(m.sdr_user_id),c=validId(m.client_id)?m.client_id:null;if(!allowed(s,c,recordDay(m))||m.approval!=='Approved')continue;const f=ensure(s,c);if(m.outcome==='Show')f.shows++;if(m.outcome==='No Show')f.noShows++}
  let callNote='SAGI actual calls unavailable. Planned allocations are not dialing activity.'
  try{
-  // Only exact, unique canonical identities and matched workspace/client mappings qualify.
-  const calls=await allRows(ctx.db,"WITH names AS (SELECT lower(trim(display_name)) n,MIN(user_id) user_id FROM user_registry WHERE primary_role_code='SDR' GROUP BY lower(trim(display_name)) HAVING COUNT(*)=1) SELECT n.user_id sdr_id,w.client_id,COUNT(*) calls FROM sagi_call_logs l JOIN v_identity_sagi_workspaces_current w ON w.workspace_label=l.workspace_label AND w.resolution='MATCHED_ACCOUNT_KEY' JOIN names n ON n.n=lower(trim(l.sdr_name)) WHERE l.direction='outbound' AND l.call_date_local BETWEEN ? AND ? AND n.user_id IN (SELECT value FROM json_each(?)) GROUP BY n.user_id,w.client_id",from,to,JSON.stringify(ids))
-  for(const r of calls){const s=Number(r.sdr_id),c=Number(r.client_id),n=Number(r.calls);if(validId(c)&&allowed(s,c)&&validCount(n))ensure(s,c).calls=n}
-  callNote='SAGI: observed outbound calls with exact unique SDR and canonical workspace matches. Coverage may be partial; unmatched or unavailable activity is not zero.'
+  // Calls carry the stamped LYNX SDR and client ids (CHUCK SAGI-004); unmatched calls are never guessed.
+  const calls=await allRows(ctx.db,"SELECT sdr_user_id sdr_id,client_id,call_date_local day,COUNT(*) calls FROM sagi_call_logs WHERE direction='outbound' AND call_date_local BETWEEN ? AND ? AND sdr_user_id IN (SELECT value FROM json_each(?)) AND client_id IS NOT NULL GROUP BY 1,2,3",from,to,JSON.stringify(ids))
+  for(const r of calls){const s=Number(r.sdr_id),c=Number(r.client_id),n=Number(r.calls);if(validId(c)&&allowed(s,c,String(r.day))&&validCount(n)){const f=ensure(s,c);f.calls=(f.calls??0)+n}}
+  callNote='SAGI: observed outbound calls with the stamped SDR and client. Coverage may be partial; unmatched or unavailable activity is not zero.'
  }catch{/* Explicit unknown, never substitute planned allocations. */}
- return reply({ok:true,from,to,facts:[...facts.values()],callNote})
+ const former=formerIds.map(id=>({id,name:periodPeople.find(p=>p.user_id===id)?.display_name??'SDR #'+id}))
+ // Past periods show the plan as it stood at the end of the period, replayed from saved history.
+ let planned:{asOf:string;sdr:Record<string,number>;clients:Record<string,number>}|null=null
+ if(to<today){
+  const end=dayEndUtc(to),hist=new Map(historyRows.map(r=>[Number(r.id),String(r.allocation_history??'[]')])),sdr:Record<string,number>={},byClient:Record<string,number>={}
+  for(const a of ctx.plan.accounts){
+   let entries:{at:string}[]=[];try{const v=JSON.parse(hist.get(a.id)??'[]');if(Array.isArray(v))entries=v}catch{entries=[]}
+   const state=allocationAsOf(entries,{atlId:a.cluster,target:a.target,alloc:a.alloc},end)
+   for(const [k,n] of Object.entries(state?.alloc??{})){sdr[k]=(sdr[k]??0)+n;byClient[String(a.id)]=(byClient[String(a.id)]??0)+n}
+  }
+  planned={asOf:to,sdr,clients:byClient}
+ }
+ return reply({ok:true,from,to,facts:[...facts.values()],callNote,former,planned})
 }
 export async function handleCallAllocation(request:Request,env:OtpEnv):Promise<Response>{
  const url=new URL(request.url)

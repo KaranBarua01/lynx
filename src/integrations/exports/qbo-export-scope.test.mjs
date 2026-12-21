@@ -156,3 +156,36 @@ test('every verified SDR ATL exports all nonarchived QBOs, with no guessed attri
   assert.deepEqual(query(5).map(r=>r.response_id),expected)
  }finally{db.close()}
 })
+
+test('a former SDR keeps past QBOs in their TL export with that date\'s ATL; work after the exit is out',async()=>{
+ const {readScopedQboRows}=await import('./qbo-export.ts')
+ const db=fixture()
+ try{
+  db.exec(`CREATE TABLE user_role_assignments(user_id INTEGER,operational_team TEXT,role_code TEXT,effective_from_utc TEXT,effective_to_utc TEXT);
+   INSERT INTO user_role_assignments SELECT user_id,operational_team,primary_role_code,NULL,NULL FROM user_registry WHERE operational_active=1;
+   INSERT INTO user_role_assignments VALUES(9,'SDR','SDR',NULL,'2026-11-12T12:00:00.000Z');
+   UPDATE user_reporting_lines SET effective_to_utc='2026-11-12T12:00:00.000Z' WHERE user_id=9`)
+  const add=(id,day)=>{
+   db.prepare("INSERT INTO qbo_records(id,qbo,achievement_date,email,workflow_sdr_member_id) VALUES(?,'NDA',?,'user9@example.test','member9')").run(id,day)
+   db.prepare("INSERT INTO v_canonical_qbo_evidence_v3 VALUES(?,'INTAKE_RECORDED_SDR',9,NULL)").run(id)
+  }
+  add('PAST','2026-11-10');add('AFTER','2026-11-13')
+  // Email-only record of the former SDR: the evidence view leaves it unresolved once inactive.
+  db.prepare("INSERT INTO qbo_records(id,qbo,achievement_date,email) VALUES('EMAIL-ONLY','RFQ','2026-11-09','user9@example.test')").run()
+  db.prepare("INSERT INTO v_canonical_qbo_evidence_v3 VALUES('EMAIL-ONLY','UNRESOLVED_CURRENT_EMAIL',NULL,NULL)").run()
+  const d1={prepare(sql){return {bind(...a){return {async all(){return {success:true,results:db.prepare(sql).all(...a)}}}}}}}
+  const tl=await readScopedQboRows(d1,1,'2026-12-21')
+  const past=tl.find(r=>r.response_id==='PAST')
+  assert.ok(past,'past QBO kept for the TL');assert.ok(!tl.some(r=>r.response_id==='AFTER'))
+  assert.equal(past.sdr_name,'Person 9');assert.equal(past.current_atl_name,'Person 2');assert.equal(past.current_tl_name,'Person 1')
+  const emailOnly=tl.find(r=>r.response_id==='EMAIL-ONLY')
+  assert.equal(emailOnly?.sdr_name,'Person 9');assert.equal(emailOnly.attribution_basis,'Former SDR email (team of record date)')
+  assert.ok(!(await readScopedQboRows(d1,4,'2026-12-21')).some(r=>r.response_id==='PAST'),'never in another TL export')
+  const atl=await readScopedQboRows(d1,2,'2026-12-21','atl')
+  assert.equal(atl.find(r=>r.response_id==='PAST').current_atl_name,'Person 2')
+  assert.equal(atl.find(r=>r.response_id==='AFTER').current_atl_name,'Unresolved')
+  // Active people keep exactly their current rows.
+  const before=scoped(db,1).map(r=>r.response_id)
+  assert.deepEqual(tl.map(r=>r.response_id).filter(id=>id!=='PAST'&&id!=='EMAIL-ONLY'),before)
+ }finally{db.close()}
+})

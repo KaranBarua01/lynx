@@ -129,6 +129,7 @@ export function normalizeQboExportRow(raw:RawQboExportRow,today:string):QboExpor
  const name=label(raw.sdr_name),recordedAtl=label(raw.recorded_atl_name),recordedTl=label(raw.recorded_tl_name)
  const basis=raw.attribution_basis==='INTAKE_RECORDED_SDR'?'Historical record':
   raw.attribution_basis==='CURRENT_EMAIL_CANDIDATE_ONLY'?'Current email candidate':
+  raw.attribution_basis==='FORMER_SDR_EMAIL'?'Former SDR email (team of record date)':
   raw.attribution_basis==='UNRESOLVED_OR_CONFLICTING'?'SDR attribution unresolved or conflicting':'Recorded TL; SDR unresolved'
  const quality=name==='Unresolved'?'Unresolved':basis==='Historical record'?'Verified':'Candidate'
  const gap=name==='Unresolved'||recordedAtl==='Unresolved'||recordedTl==='Unresolved'||master==='Unrecorded'||

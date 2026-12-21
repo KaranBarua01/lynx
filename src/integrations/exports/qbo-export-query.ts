@@ -220,3 +220,17 @@ WHERE q.qbo IN ('Meeting','NDA','RFQ')
 ORDER BY q.id LIMIT ?
 `
 export const QBO_EXPORT_ATL_FIRST_PAGE_QUERY=QBO_EXPORT_ATL_QUERY.replace(' AND (? IS NULL OR q.id>?)\n','')
+
+/** Organization-wide evidence used only to add records whose SDR was in the actor's
+ * team on the record's own date (dated history; see qbo-export.ts). The caller has
+ * already verified the TL/Admin actor, so this variant takes no actor parameter. */
+const historyParts=[
+ ["SELECT * FROM active_people WHERE user_id=? AND primary_role_code='ATL'","SELECT 0 AS user_id"],
+ [" ELSE e.sdr_evidence END AS attribution_basis\nFROM actor t"," ELSE e.sdr_evidence END AS attribution_basis,\n matched.user_id AS matched_sdr_id\nFROM actor t"],
+ // Email-only QBOs of a former SDR (the evidence view matches active SDR emails only).
+ ["), evidence AS (","), former_sdr_email AS (\n SELECT lower(trim(u.employee_email)) AS email, MIN(u.user_id) AS user_id\n FROM user_registry u WHERE length(trim(coalesce(u.employee_email,'')))>0 AND coalesce(u.operational_active,0)<>1\n AND EXISTS(SELECT 1 FROM user_role_assignments r WHERE r.user_id=u.user_id AND r.role_code='SDR')\n AND NOT EXISTS(SELECT 1 FROM user_registry x WHERE x.operational_active=1 AND lower(trim(x.employee_email))=lower(trim(u.employee_email)))\n GROUP BY lower(trim(u.employee_email)) HAVING COUNT(*)=1\n), evidence AS ("],
+ ["LEFT JOIN unique_active_email em ON em.email=lower(trim(q.email))","LEFT JOIN unique_active_email em ON em.email=lower(trim(q.email))\nLEFT JOIN former_sdr_email fe ON fe.email=lower(trim(q.email))"],
+ ["  AND EXISTS(SELECT 1 FROM active_people cp WHERE cp.user_id=e.candidate_id AND cp.primary_role_code='SDR') THEN e.candidate_id\n END","  AND EXISTS(SELECT 1 FROM active_people cp WHERE cp.user_id=e.candidate_id AND cp.primary_role_code='SDR') THEN e.candidate_id\n WHEN e.sdr_evidence='UNRESOLVED_CURRENT_EMAIL' AND e.hist_id IS NULL AND e.candidate_id IS NULL THEN fe.user_id\n END"]
+] as const
+export const QBO_EXPORT_HISTORY_QUERY=historyParts.reduce((sql,[from,to])=>{if(!sql.includes(from))throw Error('Export query changed: '+from.slice(0,40));return sql.replace(from,to)},QBO_EXPORT_ATL_QUERY)
+export const QBO_EXPORT_HISTORY_FIRST_PAGE_QUERY=QBO_EXPORT_HISTORY_QUERY.replace(' AND (? IS NULL OR q.id>?)\n','')

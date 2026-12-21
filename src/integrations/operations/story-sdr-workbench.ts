@@ -143,9 +143,14 @@ export async function submitStorySdrFollowup(db:D1Database,env:OtpEnv,actor:stri
 
 /** Manager read projection only. Member IDs come from the verified server-side hierarchy,
  * not from a request parameter. Reuse SDR current-schedule readiness and test exclusions. */
+// Owners are taken from the dated member set, so former SDRs' rows are not dropped for being inactive now.
+const ownerActive=[" AND p.active=1"," AND u.operational_active=1","JOIN sdr_reporting_mapping m ON m.sdr_member_id=p.member_id AND m.active=1"]
+if(ownerActive.some(x=>!scope.includes(x)))throw Error('Story scope changed')
+const historyScope=scope.replace(ownerActive[0],'').replace(ownerActive[1],'').replace(ownerActive[2],'LEFT JOIN sdr_reporting_mapping m ON m.sdr_member_id=p.member_id')
 export async function readStoryManagementMeetings(db:D1Database,env:OtpEnv,memberIds:string[],from:string,to:string):Promise<{meetings:Row[];meeting_truncated:boolean}>{
  if(!memberIds.length)return {meetings:[],meeting_truncated:false}
- const teamScope=scope.replace('p.member_id=?','p.member_id IN (SELECT value FROM json_each(?))')
+ // Members come from the caller's dated team, so former SDRs' meetings are not dropped for being inactive now.
+ const teamScope=historyScope.replace('p.member_id=?','p.member_id IN (SELECT value FROM json_each(?))')
  const result=await db.prepare('SELECT '+fields+',q.phone_number contact_number,u.user_id sdr_user_id,p.member_id _owner_member_id,q.meeting_datetime_ist _schedule_ist,a.scheduled_actions_json _scheduled_actions_json'+teamScope+" AND q.qbo='Meeting' AND q.record_type='Meeting' AND "+approvedMeetingRegisterSql+" AND "+meetingDate+' BETWEEN ? AND ? ORDER BY '+meetingDate+',q.meeting_datetime_ct,q.id LIMIT 4001').bind(JSON.stringify(memberIds),env.LYNX_PM_TEST_CHANNEL_ID||'',env.LYNX_PM_TEST_CHANNEL_ID||'',from,to).all<Row>()
  const raw=result.results||[],unique=new Map<string,Row>(),conflicts=new Set<string>()
  for(const r of raw.slice(0,4000)){
@@ -207,10 +212,6 @@ export function storySdrClusterHistoryCte(){
   // Active SDRs must still pass today's canonical+legacy agreement; leavers rely on dated lines.
   "AND (u.user_id IN (SELECT user_id FROM verified_cluster_members) OR coalesce(u.operational_active,0)<>1)) ")
 }
-// Owners are taken from the dated member set, so former SDRs' rows are not dropped for being inactive now.
-const ownerActive=[" AND p.active=1"," AND u.operational_active=1","JOIN sdr_reporting_mapping m ON m.sdr_member_id=p.member_id AND m.active=1"]
-if(ownerActive.some(x=>!scope.includes(x)))throw Error('Story scope changed')
-const historyScope=scope.replace(ownerActive[0],'').replace(ownerActive[1],'').replace(ownerActive[2],'LEFT JOIN sdr_reporting_mapping m ON m.sdr_member_id=p.member_id')
 const clusterScope=historyScope.replace('p.member_id=?','p.member_id IN (SELECT member_id FROM cluster_members)')+
  " AND (e.sdr_evidence IS NULL OR e.sdr_evidence<>'DUPLICATE_INTAKE_REFERENCE')"+
  " AND (q.workflow_sdr_member_id=p.member_id OR e.historically_recorded_sdr_user_id=u.user_id OR e.current_email_candidate_user_id=u.user_id)"

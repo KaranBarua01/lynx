@@ -5,6 +5,11 @@ import {parseQboDownloadColumns,parseQboExportDateRange,selectQboRowsByDate,DIRE
 import {handleQboExport,readScopedQboRows} from './qbo-export.ts'
 import {QBO_EXPORT_QUERY,QBO_EXPORT_FIRST_PAGE_QUERY,QBO_EXPORT_ADMIN_QUERY,QBO_EXPORT_ADMIN_FIRST_PAGE_QUERY,QBO_EXPORT_ATL_QUERY,QBO_EXPORT_ATL_FIRST_PAGE_QUERY} from './qbo-export-query.ts'
 import {QBO_EXPORT_COLUMNS} from '../../features/exports/qbo-export-columns.ts'
+import {QBO_EXPORT_HISTORY_QUERY,QBO_EXPORT_HISTORY_FIRST_PAGE_QUERY} from './qbo-export-query.ts'
+import {datedRolesSql,datedLinesSql} from '../operations/dated-membership-sql.ts'
+// Dated-history reads answered empty: these mocks exercise authorization and paging only.
+const historyReads=new Set([QBO_EXPORT_HISTORY_QUERY,QBO_EXPORT_HISTORY_FIRST_PAGE_QUERY,datedRolesSql,datedLinesSql])
+const allowHistory=db=>{const inner=db.prepare.bind(db);db.prepare=sql=>historyReads.has(sql)?{bind(){return {async all(){return {success:true,results:[]}},async first(){return null}}}}:inner(sql);return db}
 
 test('direct route runs through Worker, not frontend; no additional binding',()=>{
  const worker=readFileSync(new URL('../../worker.ts',import.meta.url),'utf8')
@@ -50,7 +55,7 @@ test('SQL is read-only, scoped, uses left activity join and archive guard',()=>{
 test('pagination preserves authorized records and rejects duplicate IDs',async()=>{
  let calls=0
  const data=Array.from({length:251},(_,i)=>({response_id:'Q-'+String(i).padStart(4,'0'),qbo_type:i%2?'NDA':'RFQ',achievement_date:'2026-06-30',activity_present:0}))
- const db={prepare(sql){assert.ok(sql===QBO_EXPORT_FIRST_PAGE_QUERY||sql===QBO_EXPORT_QUERY);return {bind(actor,...args){assert.equal(actor,123);const first=sql===QBO_EXPORT_FIRST_PAGE_QUERY;const last=first?null:args[0],limit=first?args[0]:args[2];assert.equal(args.length,first?1:3);if(!first)assert.equal(last,args[1]);assert.equal(limit,250);return {async all(){calls++;return {success:true,results:data.filter(r=>last===null||r.response_id>last).slice(0,limit)}}}}}}}
+ const db={prepare(sql){if(historyReads.has(sql))return {bind(){return {async all(){return {success:true,results:[]}}}}};assert.ok(sql===QBO_EXPORT_FIRST_PAGE_QUERY||sql===QBO_EXPORT_QUERY);return {bind(actor,...args){assert.equal(actor,123);const first=sql===QBO_EXPORT_FIRST_PAGE_QUERY;const last=first?null:args[0],limit=first?args[0]:args[2];assert.equal(args.length,first?1:3);if(!first)assert.equal(last,args[1]);assert.equal(limit,250);return {async all(){calls++;return {success:true,results:data.filter(r=>last===null||r.response_id>last).slice(0,limit)}}}}}}}
  assert.equal((await readScopedQboRows(db,123,'2026-11-30')).length,251)
  assert.equal(calls,2)
  const duplicate={prepare(){return {bind(){return {async all(){return {results:[data[0],data[0]]}}}}}}}
@@ -104,6 +109,7 @@ test('authenticated SDR TL sees only approved checkbox fields; submit downloads 
   }}}}}
  }
  const request=(q='')=>new Request('https://example.com/exports'+q,{headers:{Cookie:'__Host-lynx-otp='+'a'.repeat(43)}})
+ allowHistory(env.injcoedb)
  const page=await handleQboExport(request(),env)
  assert.equal(page.status,200)
  assert.match(page.headers.get('Content-Type'),/^text\/html/)
@@ -210,6 +216,7 @@ test('verified Admin and Super Admin share the TL-union export; deny absent/revo
  const req=(q='')=>new Request('https://example.com/exports'+q,{headers:{Cookie:'__Host-lynx-otp='+'a'.repeat(43)}})
  for(const identity of ['admin-one','owner-super-admin']){
   publicId=identity
+  allowHistory(env.injcoedb)
   assert.equal((await handleQboExport(req(),env)).status,200)
   const before=reads
   const download=await handleQboExport(req('?columns=qbo_type'),env)
@@ -264,6 +271,7 @@ test('verified SDR ATL can export organization-wide rows; role change during exp
   }}}}}
  }
  const req=(suffix='')=>new Request('https://example.com/exports'+suffix,{headers:{Cookie:'__Host-lynx-otp='+'a'.repeat(43)}})
+ allowHistory(env.injcoedb)
  assert.equal((await handleQboExport(req(),env)).status,200)
  assert.equal(reads,0)
  const download=await handleQboExport(req('?columns=qbo_type'),env)

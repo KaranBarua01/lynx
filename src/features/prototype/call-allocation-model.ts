@@ -6,10 +6,10 @@ export type Account={id:number;name:string;cluster:number;target:number|null;all
 export type Plan={ok:true;version:number;standard:number;role:'ATL'|'TL';clusters:Cluster[];people:Person[];accounts:Account[];canEdit:boolean;canSetDefault:boolean;warnings:string[];unassigned?:{id:number;name:string;atlId:number|null}[]}
 export type Move={from:number|null;to:number;sdr:number;calls:number}
 export type PerformanceFact={clientId:number|null;sdrId:number;booked:number;approved:number;nda:number;rfq:number;shows:number;noShows:number;calls:number|null}
-export type Performance={ok:true;from:string;to:string;facts:PerformanceFact[];callNote:string}
+export type Performance={ok:true;from:string;to:string;facts:PerformanceFact[];callNote:string;former?:{id:number;name:string}[];planned?:{asOf:string;sdr:Record<string,number>;clients:Record<string,number>}|null}
 export type Patch={expectedVersion:number;clients?:{clientId:number;atlId?:number;target:number|null;alloc:Calls}[];sdrCapacity?:Record<string,number|null>;atlCapacity?:Record<string,number|null>;standard?:number}
 export const MAX_CALLS=1000000
-export const HISTORY_MS=30*86400000
+/** Allocation history is kept in full (no age pruning) up to the stored 512 KB cap. */
 export const HISTORY_LIMIT=524288
 export const sum=(values:Iterable<number>)=>{let n=0;for(const value of values)n+=value;return n}
 export const total=(a:Account)=>sum(Object.values(a.alloc))
@@ -27,11 +27,29 @@ export function validCalls(x:unknown):x is Calls{
  return e.length<=500&&e.every(([id,n])=>/^[1-9]\d*$/.test(id)&&validId(Number(id))&&validCount(n)&&n>0)
 }
 export function retainedHistory<T extends {at:string}>(history:T[],entry:T,now:string){
- const cutoff=Date.parse(now)-HISTORY_MS
- const next=[...history.filter(e=>Number.isFinite(Date.parse(e.at))&&Date.parse(e.at)>=cutoff),entry]
+ void now
+ const next=[...history.filter(e=>Number.isFinite(Date.parse(e.at))),entry]
  const encoded=JSON.stringify(next)
- if(new TextEncoder().encode(encoded).length>HISTORY_LIMIT)throw Error('30-day allocation history is at storage capacity. No data was overwritten.')
+ if(new TextEncoder().encode(encoded).length>HISTORY_LIMIT)throw Error('Invalid allocation history: storage capacity reached. No data was overwritten.')
  return encoded
+}
+export type AllocationState={atlId:number|null;target:number|null;alloc:Calls}
+type HistoryEntry={at:string;before?:unknown;after?:unknown}
+const asState=(v:unknown):AllocationState|null=>{
+ if(!v||typeof v!=='object')return null
+ const x=v as {atlId?:unknown;target?:unknown;alloc?:unknown}
+ return {atlId:validId(x.atlId)?x.atlId:null,target:validCount(x.target)?x.target:null,alloc:validCalls(x.alloc)?{...x.alloc}:{}}
+}
+/** A client's allocation as it stood at `endUtc` (end of a US Central day), replayed from
+ * its saved history: the last change before that instant, else the state before the first
+ * recorded change, else today's allocation when nothing was recorded. null: no allocation then. */
+export function allocationAsOf(history:HistoryEntry[],current:AllocationState,endUtc:string):AllocationState|null{
+ const end=Date.parse(endUtc),dated=history.filter(e=>Number.isFinite(Date.parse(e.at))).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))
+ if(!dated.length)return current
+ let state:AllocationState|null|undefined
+ for(const e of dated){if(Date.parse(e.at)<end)state=asState(e.after);else break}
+ if(state!==undefined)return state
+ return asState(dated[0].before)
 }
 export function applyMoves(p:Plan,moves:Move[]){
  const accounts=p.accounts.map(a=>({...a,alloc:{...a.alloc}}))
