@@ -408,3 +408,25 @@ test('Today Story cluster buttons: All is unchanged, clusters plus Unassigned ad
  assert.equal(run('client','a2').total,7,'client lens uses the client’s ATL on each record’s date')
  assert.equal(run('client','unassigned').total,1)
 })
+
+test('Today Story hero headline tiles: Meeting register show rate, approvals, SAGI calls and email share follow the cluster',()=>{
+ const html=readFileSync(new URL('../../features/prototype/today-story-intelligence.html',import.meta.url),'utf8')
+ assert.match(html,/\$\{heroFacts\(m\)\}<\/div><div class="hero-side">/)
+ const script=html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+ const fixture={clusters:[{id:'a2',name:'ATL Two',former:false}],targetMonth:'2026-12',targetsAvailable:true,callsAvailable:true,sagiFrom:'2026-12-01',
+  people:[{id:'s1',name:'One',cluster:'ATL Two',atl:'a2'},{id:'s2',name:'Two',cluster:'Other',atl:'a3'}],
+  clients:[{id:'c1',name:'C1',atl:'a2',target:8,last:null,workbooks:0,prepared:0,live:0,blocked:0,overdue:0},{id:'c2',name:'C2',atl:'a3',target:8,last:null,workbooks:0,prepared:0,live:0,blocked:0,overdue:0}],
+  qbos:[{day:'2026-12-10',person:'s1',client:'c1',type:'Meeting',channel:'Email',count:3,sdrAtl:'a2',clientAtl:'a2'},{day:'2026-12-11',person:'s2',client:'c2',type:'NDA',channel:'Call',count:1,sdrAtl:'a3',clientAtl:'a3'}],
+  bookings:[{day:'2026-12-09',person:'s1',client:'c1',type:'Approved',count:3,sdrAtl:'a2',clientAtl:'a2'},{day:'2026-12-09',person:'s2',client:'c2',type:'Rejected',count:1,sdrAtl:'a3',clientAtl:'a3'}],
+  meetings:[{day:'2026-12-12',person:'s1',client:'c1',type:'Show',count:2,sdrAtl:'a2',clientAtl:'a2'},{day:'2026-12-12',person:'s1',client:'c1',type:'No show',count:1,sdrAtl:'a2',clientAtl:'a2'},{day:'2026-12-13',person:'s2',client:'c2',type:'Pending',count:2,sdrAtl:'a3',clientAtl:'a3'},{day:'2026-12-14',person:'s2',client:'c2',type:'Rescheduled',count:1,sdrAtl:'a3',clientAtl:'a3'}],
+  calls:[{day:'2026-12-10',person:'s1',client:'c1',count:100,connected:40,sdrAtl:'a2',clientAtl:'a2'},{day:'2026-12-10',person:'s2',client:'c2',count:50,connected:30,sdrAtl:'a3',clientAtl:'a3'}],
+  range:{from:'2026-12-01',to:'2026-12-21'},comparison:'none',priorFrom:null,priorTo:null,comparisonFactor:1,coverage:{unattributedSdr:0,unattributedClient:0,priorUnattributedSdr:0,priorUnattributedClient:0}}
+ const context=createContext({window:{addEventListener(){}},fixture})
+ runInContext(script.slice(0,script.indexOf('function signal(')),context)
+ const tiles=c=>runInContext(`setupPeriods('2026-12-21');period='month';mode='sdr';cluster='${c}';rawDataset=fixture;dataset=clusterView(rawDataset);heroFacts(calculate()).replace(/<[^>]+>/g,'|')`,context)
+ const all=tiles('')
+ for(const t of ['4 / 16','QBOs vs target','66.7%','show rate · 2 of 3 meetings happened','6','meetings scheduled · 2 still waiting','75%','of QBOs approved · 3 of 4 decided','150','calls · 46.7% connected','of QBOs came from email'])assert.ok(all.includes(t),'All: '+t)
+ assert.ok(all.includes('75%')&&all.includes('|75%|'),'email share 3 of 4 QBOs')
+ const a2=tiles('a2')
+ for(const t of ['3 / 8','show rate · 2 of 3 meetings happened','meetings scheduled · 0 still waiting','of QBOs approved · 3 of 3 decided','100','calls · 40% connected','|100%|'])assert.ok(a2.includes(t),'cluster a2: '+t)
+})
