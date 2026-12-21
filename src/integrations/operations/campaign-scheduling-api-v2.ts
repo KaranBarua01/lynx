@@ -411,7 +411,7 @@ export async function mutateWeeklySchedule(db:D1Database,env:ScheduleEnv,actor:S
    }else if(b.action==='SUBMIT'){
     if(!await indexReady(db))throw Error('Canonical mapping integrity unavailable');
     const source=(await verifiedScheduleWorkbooks(env,root.client_id)).get(b.workbookId!);
-    if(!source||Date.parse(source.processedAtUtc)<Date.parse(root.created_at_utc))throw Error('Verified workbook prepared for this campaign required');
+    if(!source)throw Error('Verified workbook for this client required');
     const unique="NOT EXISTS(SELECT 1 FROM campaign_records WHERE record_type='METRIC' AND json_extract(payload_json,'$.evidenceKind')='WORKBOOK' AND json_extract(payload_json,'$.sourceId')=? AND coalesce(json_extract(payload_json,'$.simulation'),0)=?)";
     const uniqueArgs=[b.workbookId!,Number(isSimulation(root))];if(!await db.prepare('SELECT 1 ok WHERE '+unique).bind(...uniqueArgs).first())throw Error('Workbook already attributed');
     guards.push({sql:unique,params:uniqueArgs});

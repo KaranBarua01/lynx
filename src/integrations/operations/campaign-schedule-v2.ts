@@ -226,7 +226,7 @@ export function delayWorkingDays(d:Delivery){
 export function submitWorkbook(source:Cycle,id:string,receipt:WorkbookReceipt,complete:boolean,reason=''):Cycle{
  requireRule(source.state==='ACTIVE','Cycle is not active');
  requireRule(numericId(receipt.workbookId)&&numericId(receipt.actorId)&&typeof receipt.mappingRecordId==='string'&&receipt.mappingRecordId.startsWith(source.campaignId+':METRIC:')&&whole(receipt.preparedRows,1,1000000),'Invalid canonical workbook receipt');
- requireRule(stamp(receipt.sourceCreatedAtUtc)&&stamp(receipt.submittedAtUtc)&&Date.parse(receipt.sourceCreatedAtUtc)>=Date.parse(source.createdAtUtc)&&Date.parse(receipt.submittedAtUtc)>=Date.parse(receipt.sourceCreatedAtUtc),'Only newly prepared workbook evidence is eligible');
+ requireRule(stamp(receipt.sourceCreatedAtUtc)&&stamp(receipt.submittedAtUtc)&&Date.parse(receipt.submittedAtUtc)>=Date.parse(receipt.sourceCreatedAtUtc),'Invalid source timestamp');
  requireRule(typeof reason==='string'&&reason.length<=1000,'Invalid delivery reason');
  const c=structuredClone(source),d=c.deliveries.find(x=>x.id===id);
  if(!d||d.status==='CANCELLED')throw Error('Delivery unavailable');

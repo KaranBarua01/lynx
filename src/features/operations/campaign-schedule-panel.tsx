@@ -45,7 +45,7 @@ export function CampaignSchedulePanel({detail,mode,onChanged,onBusyChange,onDirt
  };
  const search=async(e:FormEvent)=>{
   e.preventDefault();setSearching(true);setNotice('');setChoices([]);setWorkbook('');
-  try{const result=await getEvidenceChoices(detail.campaign.campaign_id,'WORKBOOK',query.trim());setChoices(result.choices.filter(x=>!x.mapping&&!x.unavailable&&!!x.source.date&&Date.parse(x.source.date)>=Date.parse(fixed?detail.campaign.created_at_utc:c.createdAtUtc)&&typeof x.source.preparedRows==='number'&&x.source.preparedRows>0));if(result.truncated)setNotice('Search by exact workbook ID for more results.')}
+  try{const result=await getEvidenceChoices(detail.campaign.campaign_id,'WORKBOOK',query.trim());setChoices(result.choices.filter(x=>!x.mapping&&!x.unavailable&&!!x.source.date&&typeof x.source.preparedRows==='number'&&x.source.preparedRows>0));if(result.truncated)setNotice('Search by exact workbook ID for more results.')}
   catch(e){setNotice(e instanceof Error?e.message:'Cleaner lookup unavailable')}finally{setSearching(false)}
  };
  const done=c.deliveries.filter(d=>d.status==='COMPLETED').length,rows=c.deliveries.reduce((n,d)=>n+preparedRows(d),0);

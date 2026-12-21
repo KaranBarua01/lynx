@@ -64,7 +64,6 @@ test('partial receipt, first-handoff gate, final receipt and additional workbook
  const f=fixture();try{
   const id=await f.create(2001),d=(await f.detail(id)).cycles[0].cycle.deliveries[0];
   assert.equal((await f.change(id,OTHER,{action:'SUBMIT',deliveryId:d.id,workbookId:1045,complete:false})).status,403);
-  assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:d.id,workbookId:1049,complete:false})).status,409);
   assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:d.id,workbookId:1048,complete:false})).status,409);
   assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:d.id,workbookId:1045,complete:false})).status,200);
   const reject=async()=>{throw Error('Approval prerequisite missing')};
@@ -82,6 +81,19 @@ test('partial receipt, first-handoff gate, final receipt and additional workbook
   const next=(await f.detail(id)).cycles[0].cycle.deliveries[1];
   assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:next.id,workbookId:1045,complete:true})).status,409);
  }finally{f.sql.close()}
+});
+test('older Cleaner workbooks of the campaign client are eligible; other clients never are',async()=>{
+ for(const fixed of [false,true]){
+  const f=fixture();try{
+   const id=await f.create(2001,fixed?{fixed:true}:undefined);
+   if(fixed)assert.equal((await f.change(id,PM,{action:'START'})).status,200);
+   const d=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+   assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:d.id,workbookId:1048,complete:false})).status,409);
+   assert.equal((await f.change(id,COE,{action:'SUBMIT',deliveryId:d.id,workbookId:1049,complete:false})).status,200);
+   const after=(await f.detail(id)).cycles[0].cycle.deliveries[0];
+   assert.deepEqual(after.submissions.map(r=>[r.workbookId,r.sourceCreatedAtUtc]),[[1049,'2020-01-01T00:00:00.000Z']]);
+  }finally{f.sql.close()}
+ }
 });
 test('extension preserves campaign identity; stale schedule guard rejects concurrent mutation',async()=>{
  const f=fixture();try{
@@ -182,7 +194,6 @@ test('standard weekly model: independent start, early and extra sheets, separate
   const map=(deliveryId,workbookId)=>({action:'SUBMIT',deliveryId,workbookId,complete:false});
   assert.equal((await f.change(id,OTHER,map(future.id,1045))).status,403);
   assert.equal((await f.change(id,COE,map(future.id,1048))).status,409);
-  assert.equal((await f.change(id,COE,map(future.id,1049))).status,409);
   const version=(await f.detail(id)).cycles[0].recordVersion;
   const early={...map(future.id,1045),requestId:crypto.randomUUID(),expectedVersion:version};
   assert.equal((await f.change(id,COE,early)).status,200);

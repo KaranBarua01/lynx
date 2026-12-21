@@ -84,7 +84,9 @@ test('partial receipts, shortfall accountability, and additional workbook preser
  assert.equal(added.deliveries[0].reason,done.deliveries[0].reason);
  assert.equal(added.deliveries[1].status,'PENDING');
  assert.throws(()=>submitWorkbook(added,added.deliveries[1].id,receipt(a,1045,180),true),/already attributed/);
- assert.throws(()=>submitWorkbook(a,id,{...receipt(a,1048,350),sourceCreatedAtUtc:'2026-12-06T12:00:00Z'},true),/newly prepared/);
+ const older=submitWorkbook(a,id,{...receipt(a,1048,350),sourceCreatedAtUtc:'2026-12-06T12:00:00Z'},true);
+ assert.equal(older.deliveries[0].submissions[0].workbookId,1048);
+ assert.throws(()=>submitWorkbook(a,id,{...receipt(a,1049,350),sourceCreatedAtUtc:'2026-12-31T12:00:00Z',submittedAtUtc:'2026-12-30T12:00:00Z'},true),/Invalid source timestamp/);
 });
 test('extensions reuse identity and strategy, add only new deliveries, reject overlap',()=>{
  const a=plan([make()]).cycles[0];
