@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
 import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
-import {buildCallInsights,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
 const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
@@ -213,5 +213,26 @@ test('workspace client mapping follows sagi_workspace_mapping.account to client_
  const sql=new DatabaseSync(':memory:');try{
   sql.exec("CREATE TABLE sagi_workspace_mapping(workspace_label TEXT PRIMARY KEY,account TEXT); CREATE TABLE client_registry(client_id INTEGER PRIMARY KEY,account_key TEXT,display_name TEXT); CREATE TABLE sdr_call_allocation(id INTEGER PRIMARY KEY,atl_id INTEGER); CREATE TABLE client_team_assignments(client_id INTEGER,atl_id INTEGER); INSERT INTO sagi_workspace_mapping VALUES('Sagi_Acro',' acro '),('Sagi_Pacrim',NULL),('SAGI_TTech','T-Tech'); INSERT INTO client_registry VALUES(2002,'Acro',NULL),(2048,'T-Tech','T Tech Inc'); INSERT INTO sdr_call_allocation VALUES(2002,7); INSERT INTO client_team_assignments VALUES(2048,8)")
   assert.deepEqual(sql.prepare(workspaceSql).all().map(r=>({...r})).sort((a,b)=>a.client_id-b.client_id),[{workspace_label:'Sagi_Acro',client_id:2002,client_name:'Acro',atl_id:7},{workspace_label:'SAGI_TTech',client_id:2048,client_name:'T Tech Inc',atl_id:8}])
+ }finally{sql.close()}
+})
+
+const names1221=readFileSync(new URL('../../../operations/schema-plans/user-registry-sagi-caller-names-20261221.sql',import.meta.url),'utf8')
+const names1221Rollback=readFileSync(new URL('../../../operations/schema-plans/user-registry-sagi-caller-names-20261221-rollback.sql',import.meta.url),'utf8')
+test('21 Dec SAGI caller names fill only empty values, match exactly and roll back',()=>{
+ const sql=new DatabaseSync(':memory:');try{
+  sql.exec("CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,slack_member_id TEXT NOT NULL UNIQUE,display_name TEXT); CREATE TABLE org_people(member_id TEXT,name TEXT)")
+  sql.exec(migration)
+  const ids=[1013,1010,1045,1042,1023,1022,1118,1036,1006]
+  for(const id of ids)sql.prepare('INSERT INTO user_registry(user_id,slack_member_id,display_name) VALUES(?,?,?)').run(id,'U'+id,'Person '+id)
+  sql.exec("UPDATE user_registry SET sagi_caller_name='Tanishqa C' WHERE user_id=1006")
+  sql.exec(names1221);sql.exec(names1221)
+  const got=Object.fromEntries(sql.prepare(employeeSql).all().map(r=>[r.user_id,r.sagi_caller_name]))
+  assert.deepEqual(got,{1006:'Tanishqa C',1010:'Pratyusha',1013:'Sharol Princy',1022:'Harshvardhan  Jadhav',1023:'Faizan Shaikh',1036:'Archana Accamma',1042:'Saranya Ch',1045:'PUSHKRAJ PUJARI',1118:'Harsha Reddy'})
+  const index=employeeNameIndex(sql.prepare(employeeSql).all().map(r=>({user_id:r.user_id,names:[r.display_name,r.full_name,r.sagi_caller_name].filter(n=>typeof n==='string')})))
+  assert.deepEqual([...index.get('harshvardhan jadhav')],[1022])
+  sql.exec("UPDATE user_registry SET sagi_caller_name='Other Name' WHERE user_id=1013")
+  sql.exec(names1221Rollback)
+  const after=Object.fromEntries(sql.prepare(employeeSql).all().map(r=>[r.user_id,r.sagi_caller_name]))
+  assert.equal(after[1013],'Other Name');assert.equal(after[1006],'Tanishqa C');assert.equal(after[1022],null);assert.equal(after[1118],null)
  }finally{sql.close()}
 })
