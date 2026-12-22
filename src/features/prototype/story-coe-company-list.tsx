@@ -175,7 +175,7 @@ export function CompanyListContacts({clientId,campaignId,saved,onSaved,onReady}:
     {saved&&<td className="p-2 font-mono">{c.domain?idByDomain.get(c.domain)??'…':''}</td>}
     <td className="p-1"><input className={field+' w-full'} aria-label={'Company row '+(c.row+1)} disabled={readOnly} value={String(sheet.rows[c.row][0])} onChange={e=>setSheet(setCell(sheet,c.row,0,e.target.value))}/></td>
     <td className="p-1"><input className={field+' w-full'+(['no-website','bad-website'].includes(c.state)?' border-rose-500':'')} aria-label={'Website row '+(c.row+1)} disabled={readOnly} value={String(sheet.rows[c.row][1])} onChange={e=>setSheet(setCell(sheet,c.row,1,e.target.value))}/></td>
-    <td className={'p-2 whitespace-nowrap'+(['no-website','bad-website'].includes(c.state)?' text-rose-700 font-semibold':'')}>{c.state==='ready'?c.domain:label(c)}</td>
+    <td className={'p-2 whitespace-nowrap'+(['no-website','bad-website'].includes(c.state)?' text-rose-700 font-semibold':'')}>{c.state==='ready'?c.domain:c.state==='duplicate'&&idByDomain.get(c.domain)?'Duplicate of ID '+idByDomain.get(c.domain)+', remove this row':label(c)}</td>
     {!readOnly&&<td className="p-1"><button className={btn+' px-2'} type="button" aria-label={'Remove row '+(c.row+1)} title={saved?'Remove from this sheet (the company ID stays in LYNX)':'Remove row'} disabled={c.state==='blank'} onClick={()=>setSheet({...sheet,rows:sheet.rows.filter((_,i)=>i!==c.row)})}><X size={12}/></button></td>}</tr>)}</tbody></table></div>
   <p className="text-xs">{ready.length} ready · {checks.filter(c=>c.state==='no-website').length} without a website{ready.length>MAX_COMPANIES?' · only the first '+MAX_COMPANIES+' are looked up per run':''}</p>
   {!readOnly&&<>
