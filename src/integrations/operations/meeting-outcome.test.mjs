@@ -83,7 +83,7 @@ test('show-rate denominators: prospect attended = Show, with no separate client 
  assert.equal(performanceTotals([{sdrId:1,clientId:2,booked:0,approved:0,nda:0,rfq:0,shows:6,noShows:3,calls:null}]).showRate,67)
 })
 
-test('AM meeting page: prospect attended with client absent reads Show (needs rescheduling); no rebook action',async()=>{
+test('AM meeting page: prospect attended with client absent reads Show (needs rescheduling) and may be rescheduled',async()=>{
  const row={id:'261209020',account:'Phillips Precision',company_name:'Kochek',prospect_name:'Marcio',prospect_email:'m@kochek.test',phone_number:null,sdr_email:'sunil.g@x.test',
   client_invited:'Yes',invite_accepted:null,atl:'Karan P',atl_name:'Karan P',actual_date:'2026-12-21',meeting_datetime_ct:'2026-12-21T13:00:00',meeting_datetime_ist:'2026-12-22T00:30:00',
   meeting_time:'2:00 PM',time_zone:'America/New_York',verdict:'Show',canonical_status:'Show',is_approved:1,is_show:1,is_no_show:0,is_cancelled:0,is_rescheduled:1,
@@ -96,7 +96,7 @@ test('AM meeting page: prospect attended with client absent reads Show (needs re
  const r=await listPmMeetings(d1,{from:'2026-12-21',to:'2026-12-21',pageSize:50,status:'show'},{LYNX_PM_TEST_CHANNEL_ID:'C0CGFMA9E4E'})
  assert.equal(r.status,200,JSON.stringify(r.body))
  const m=r.body.rows[0]
- assert.equal(m.status,'Show (needs rescheduling)');assert.equal('rebookingNeeded' in m,false);assert.equal('clientNoShow' in m,false);assert.equal(m.rescheduleAllowed,false);assert.equal(m.pmUpdateRequired,false)
+ assert.equal(m.status,'Show (needs rescheduling)');assert.equal('rebookingNeeded' in m,false);assert.equal('clientNoShow' in m,false);assert.equal(m.rescheduleAllowed,true);assert.equal(m.pmUpdateRequired,false)
  assert.equal(m.pmOutcome.clientShowed,false)
  const where=calls.find(x=>x.sql.startsWith('SELECT COUNT(*)')).sql
  assert.match(where,/a\.pm_prospect_showed=1\) OR/)

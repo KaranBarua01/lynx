@@ -43,6 +43,20 @@ const permittedSource=(row:any,env:{LYNX_PM_TEST_CHANNEL_ID?:string})=>
  rowSource(row)!=='CHUCK'||Boolean(env.LYNX_PM_TEST_CHANNEL_ID&&
   clean(row.workflow_source_channel_id)!==env.LYNX_PM_TEST_CHANNEL_ID&&
   clean(row.workflow_submission_id))
+/** PM attendance recorded for the meeting's current attempt (QFR attempts are keyed by schedule). */
+const currentAttendance=(row:any)=>{
+ const attemptKey=rowSource(row)==='QFR'?['qfr',clean(row.actual_date),clean(row.meeting_time),clean(row.time_zone)].join('|'):null
+ const has=row.pm_prospect_showed!==null&&row.pm_prospect_showed!==undefined&&
+  row.pm_client_showed!==null&&row.pm_client_showed!==undefined&&(!attemptKey||row.pm_attempt_key===attemptKey)
+ return {has,prospect:has&&Number(row.pm_prospect_showed)===1,clientAbsent:has&&Number(row.pm_client_showed)===0}
+}
+/** A real Show (both attended) is never rescheduled; a 'Show (needs rescheduling)' (prospect present,
+ * client absent on the current attempt) and any meeting that is not a Show may be. CHUCK re-checks. */
+export const rescheduleEligible=(row:any)=>{
+ const a=currentAttendance(row)
+ if(a.prospect)return a.clientAbsent
+ return Number(row.is_show)!==1&&!/^(show|showed|attended|completed)$/i.test(clean(row.verdict))
+}
 const writeable=(row:any,env:{LYNX_PM_TEST_CHANNEL_ID?:string})=>
  recordApproved(row)&&permittedSource(row,env)&&
  (isNumeric(clean(row.id))||(rowSource(row)==='CHUCK'&&isChuck(clean(row.id))))
@@ -149,9 +163,7 @@ const safeRecord=(row:any,env:{LYNX_PM_TEST_CHANNEL_ID?:string})=>{
    pmUpdateRequired:!closed&&!hasCurrentOutcome&&!['show','no show','completed','showed','attended'].includes(status.toLowerCase()),
    dispositionSource:disposition?clean(disposition.source||disposition.source_system):'',
   cancellationAllowed:writeable(row,env)&&!closed&&!row.pm_update_date_utc&&Number(row.is_show)!==1&&Number(row.is_no_show)!==1&&['','rescheduled'].includes(clean(row.verdict).toLowerCase())&&!/^(show|no show|showed|attended|completed)$/i.test(clean(row.canonical_status)),
-  rescheduleAllowed:writeable(row,env)&&Number(row.is_show)!==1&&
-   !/^(show|showed|attended|completed)$/i.test(clean(row.verdict))&&
-   !(hasCurrentOutcome&&Number(row.pm_prospect_showed)===1),
+  rescheduleAllowed:writeable(row,env)&&rescheduleEligible(row),
   sourceSync:{workbookSyncRequired:rowSource(row)==='QFR'&&lastOpsReschedule?.event_type==='RESCHEDULED',
    sourceDiffers,observedAt:clean(sourceSchedule?.observed_at_utc),
    sourceDate:clean(sourceSchedule?.date),sourceTime:clean(sourceSchedule?.time),
@@ -483,6 +495,7 @@ export async function submitPmAction(db:D1Database,input:PmActionInput,actor:str
  const row=await readRow(db,clean(input.id),env)
  if(!row)return response(404,'Meeting not found.')
  if(!writeable(row,env))return response(403,'Approved production Meeting required.')
+ if(mode==='reschedule'&&!rescheduleEligible(row))return response(403,'A Show with both attendees cannot be rescheduled.')
  if(Number(row.activity_version)!==Number(input.expectedVersion)||
   clean(row.updated_at)!==clean(input.expectedUpdatedAt))
   return response(409,'Meeting changed. Refresh before saving.')
