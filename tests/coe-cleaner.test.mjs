@@ -163,3 +163,25 @@ test('contact routes forward only to the CHUCK contacts service with strict para
  assert.equal((await handleCoeCleaner(big,env())).status,413)
  assert.equal((await handleCoeCleaner(new Request(url('contacts/start'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
 })
+
+test('COE data routes forward only known actions with strict parameters',()=>{
+ assert.equal(coeCleanerUpstreamPath('data/access',new URLSearchParams()),'/v1/coe/lynx-data/access')
+ assert.equal(coeCleanerUpstreamPath('data/bridge/apply',new URLSearchParams()),'/v1/coe/lynx-data/bridge/apply')
+ assert.equal(coeCleanerUpstreamPath('data/reuse/prepare',new URLSearchParams({x:'1'})),null)
+ const key='cleaner/lynx-files/00000000-0000-4000-8000-000000000001/reuse/Example.csv'
+ assert.equal(coeCleanerUpstreamPath('data/file',new URLSearchParams({key})),'/v1/coe/lynx-data/file?'+new URLSearchParams({key}))
+ assert.equal(coeCleanerUpstreamPath('data/file',new URLSearchParams({key:'Client Verification Workbooks/x.xlsx'})),null)
+ assert.equal(coeCleanerUpstreamPath('data/job',new URLSearchParams({id:'#COE_Data_Upsert_2026-12-22_bridge_lynx_0a1b2c3d'})),'/v1/coe/lynx-data/job?id=%23COE_Data_Upsert_2026-12-22_bridge_lynx_0a1b2c3d')
+ assert.equal(coeCleanerUpstreamPath('data/job',new URLSearchParams({id:'#COE_Bridge_Daily_2026-12-22'})),null)
+ assert.equal(coeCleanerUpstreamPath('data/delete',new URLSearchParams()),null)
+})
+
+test('COE data writes are same-origin JSON and reach CHUCK with the session',async()=>{
+ const calls=[]
+ const res=await handleCoeCleaner(new Request(url('data/bridge/apply'),{method:'POST',body:JSON.stringify({requestId:'x'}),headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env(calls))
+ assert.equal(res.status,200)
+ assert.equal(calls[0].url,'https://chuck-data-engine.internal/v1/coe/lynx-data/bridge/apply')
+ assert.match(calls[0].headers['x-lynx-session-hash'],/^[a-f0-9]{64}$/)
+ assert.equal((await handleCoeCleaner(new Request(url('data/bridge/apply'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('data/outreach/apply'),{method:'POST',body:'x',headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'text/plain'}}),env())).status,415)
+})
