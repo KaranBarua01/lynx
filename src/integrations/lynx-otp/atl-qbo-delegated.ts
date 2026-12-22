@@ -33,7 +33,7 @@ async function syncAfterCommit(env:Env,actor:Actor,id:string){
 }
 async function authorizedRecord(db:D1Database,id:string,actor:Actor,env:Env){
  return db.prepare('SELECT '+ATL_QBO_FIELDS.join(',')+
-  ',CAST(id AS TEXT) id,account,qbo,booked_date,actual_date,approved,is_approved,updated_at,call_recording,call_recording_file_id,workflow_delivery_json FROM qbo_records WHERE id=? AND '+atlQboScopeSql()
+  ',CAST(id AS TEXT) id,account,qbo,booked_date,actual_date,approved,is_approved,canonical_status,updated_at,call_recording,call_recording_file_id,workflow_delivery_json FROM qbo_records WHERE id=? AND '+atlQboScopeSql()
  ).bind(id,actor.slackMemberId,env.LYNX_PM_TEST_CHANNEL_ID||'',env.LYNX_PM_TEST_CHANNEL_ID||'').first<Row>()
 }
 export async function handleAtlQbo(db:D1Database,request:Request,actor:Actor,env:Env,now:number):Promise<Response>{
@@ -66,7 +66,7 @@ export async function handleAtlQbo(db:D1Database,request:Request,actor:Actor,env
   const hasAudio=typeof row.call_recording_file_id==='string'&&/^F[A-Z0-9]{6,127}$/.test(row.call_recording_file_id)||
    typeof row.call_recording==='string'&&/^F[A-Z0-9]{6,127}$/.test(row.call_recording)||object(archive)&&archive.status==='SENT'
   const history=await db.prepare("SELECT recorded_at,actor_member_id,reason,action FROM qbo_admin_action_audit WHERE record_id=? AND action='edit' ORDER BY recorded_at DESC LIMIT 20").bind(id).all<Row>()
-  return json(200,{history:history.results||[],record:{...fields,id,account:row.account,qbo:row.qbo,booked_date:row.booked_date,actual_date:row.actual_date,approved:row.approved,is_approved:row.is_approved,updated_at:row.updated_at},fields:ATL_QBO_FIELDS,
+  return json(200,{history:history.results||[],record:{...fields,id,account:row.account,qbo:row.qbo,booked_date:row.booked_date,actual_date:row.actual_date,approved:row.approved,is_approved:row.is_approved,canonical_status:row.canonical_status,updated_at:row.updated_at},fields:ATL_QBO_FIELDS,
    canEdit:ready,canReplaceRecording:ready&&row.qbo==='Meeting',audioAvailable:!!hasAudio,recordingLink:external(row.call_recording),
    slackSync:object(marker)&&typeof marker.status==='string'?marker.status:null,
    reason:!fresh(actor,now)?'Sign in again with Slack OTP to edit.':!ready?'ATL correction writes are not available.':''})

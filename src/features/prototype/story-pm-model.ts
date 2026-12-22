@@ -4,7 +4,7 @@ export type Assignment={client_id:number;user_id?:number;responsibility:string;d
 export type PortfolioPerson={user_id:number;display_name:string;role:string;team:string}
 export type PortfolioLine={user_id:number;manager_user_id:number;relation_scope:string}
 export type Production={client_id:number;month:string;qbos:number;approved_meetings:number;ndas:number;rfqs:number}
-export type Booking={client_id:number;booked:number;approved:number;rejected:number}
+export type Booking={client_id:number;booked:number;approved:number;rejected:number;decision_pending?:number}
 export type Outcome={client_id:number;outcome:string;n:number}
 export type Campaign={client_id:number;campaign_id:string;title:string;status:string;due_date:string|null;owner:string|null;objective:string|null;hypothesis:string|null;industry:string|null;geography:string|null;created_at?:string|null;updated_at?:string|null}
 export type Task={client_id:number;campaign_id:string;record_id:string;title:string;status:string;due_date:string|null;owner:string|null;stage:string|null}
@@ -18,9 +18,9 @@ export const openTask=(t:Task)=>!['COMPLETED','CANCELLED','CANCELED'].includes(t
 export function campaignProgress(d:Portfolio,c:Campaign){const tasks=d.tasks.filter(t=>t.client_id===c.client_id&&t.campaign_id===c.campaign_id);return {tasks,done:tasks.filter(t=>t.status==='COMPLETED').length,overdue:tasks.filter(t=>openTask(t)&&t.due_date!==null&&t.due_date<d.today).length,blocked:tasks.filter(t=>t.status==='BLOCKED').length}}
 export function cohort(production:Production[],bookings:Booking[],outcomes:Outcome[]){
  const qbos=total(production,x=>x.qbos),meetings=total(production,x=>x.approved_meetings),nda=total(production,x=>x.ndas),rfq=total(production,x=>x.rfqs)
- const booked=total(bookings,x=>x.booked),approved=total(bookings,x=>x.approved),rejected=total(bookings,x=>x.rejected)
+ const booked=total(bookings,x=>x.booked),approved=total(bookings,x=>x.approved),rejected=total(bookings,x=>x.rejected),decisionPending=total(bookings,x=>x.decision_pending??0)
  const scheduled=total(outcomes,x=>x.n),shows=total(outcomes.filter(x=>x.outcome==='Show'),x=>x.n),noShows=total(outcomes.filter(x=>x.outcome==='No Show'),x=>x.n),cancelled=total(outcomes.filter(x=>x.outcome==='Cancelled'),x=>x.n)
- return {qbos,meetings,nda,rfq,booked,approved,rejected,pending:Math.max(0,booked-approved-rejected),scheduled,shows,noShows,cancelled,other:Math.max(0,scheduled-shows-noShows-cancelled),approvalRate:percentage(approved,approved+rejected),showRate:percentage(shows,shows+noShows),cancellationRate:percentage(cancelled,scheduled)}
+ return {qbos,meetings,nda,rfq,booked,approved,rejected,decisionPending,pending:Math.max(0,booked-approved-rejected-decisionPending),scheduled,shows,noShows,cancelled,other:Math.max(0,scheduled-shows-noShows-cancelled),approvalRate:percentage(approved,approved+rejected),showRate:percentage(shows,shows+noShows),cancellationRate:percentage(cancelled,scheduled)}
 }
 export function clientStats(d:Portfolio,ids:number[]){
  const scope=new Set(ids),filter=<T extends {client_id:number}>(v:T[])=>v.filter(x=>scope.has(x.client_id))

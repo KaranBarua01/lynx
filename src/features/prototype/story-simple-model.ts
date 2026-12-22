@@ -19,10 +19,10 @@ export function qboMetrics(rows:Row[],range:Range,today:string,truncated:boolean
  if(truncated)return null
  const earned=rows.filter(r=>Number(r.qualifying)===1&&typeof r.achievement==='string'&&r.achievement>=range.from&&r.achievement<=range.to)
  const booked=rows.filter(r=>r.type==='Meeting'&&typeof r.booked==='string'&&r.booked>=range.from&&r.booked<=range.to)
- const approved=booked.filter(r=>r.approval==='Approved').length,rejected=booked.filter(r=>r.approval==='Rejected').length
+ const approved=booked.filter(r=>r.approval==='Approved').length,rejected=booked.filter(r=>r.approval==='Rejected').length,decisionPending=booked.filter(r=>r.approval==='Decision Pending').length
  const meetings=earned.filter(r=>r.type==='Meeting').length,ndas=earned.filter(r=>r.type==='NDA').length,rfqs=earned.filter(r=>r.type==='RFQ').length
  let weekdays=0;for(let d=range.from;d<=range.to&&d<=today;d=dayOffset(d,1)){const w=new Date(d+'T00:00:00Z').getUTCDay();if(w!==0&&w!==6)weekdays++}
- return {total:earned.length,meetings,ndas,rfqs,booked:booked.length,approved,rejected,pending:booked.length-approved-rejected,approvalRate:percentage(approved,approved+rejected),pace:weekdays?earned.length/weekdays:null,weekdays}
+ return {total:earned.length,meetings,ndas,rfqs,booked:booked.length,approved,rejected,decisionPending,pending:booked.length-approved-rejected-decisionPending,approvalRate:percentage(approved,approved+rejected),pace:weekdays?earned.length/weekdays:null,weekdays}
 }
 export function meetingMetrics(rows:Row[],today:string,truncated:boolean){
  if(truncated)return null

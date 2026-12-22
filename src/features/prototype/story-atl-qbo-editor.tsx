@@ -56,7 +56,7 @@ export function AtlQboEditor({id,onCommitted,section='all',onBusyChange}:{id:str
  }
  return <section className="smg-atl-qbo-editor" aria-busy={busy||loading}>
  {loading&&<p role="status">Loading authorized QBO…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p className="smg-save-notice" role="status">{notice}</p>}
- {d&&<><p><b>{d.record.account}</b> · {d.record.qbo} · {approved?'Approved':d.record.approved==='No'?'Rejected':'Pending / unverified'}</p>
+ {d&&<><p><b>{d.record.account}</b> · {d.record.qbo} · {approved?'Approved':d.record.approved==='No'?'Rejected':d.record.canonical_status==='Decision Pending'?'Decision Pending':'Pending / unverified'}</p>
  <p className="ss-foot">Corrections update the master record without changing the Response ID, SDR attribution, approval decision, schedule or PM outcome. Approved prospect identity changes use the existing meeting identity workflow.</p>
  {section!=='history'&&!d.canEdit&&<p className="smg-auth-hint">{d.reason} <Link to="/Login">Sign in again</Link></p>}
  {(section==='all'||section==='details')&&<><form className="smg-qbo-form" onSubmit={review}><h3>Submitted details</h3><div className="smg-details">{d.fields.map(key=><label key={key}>{labels[key]||key}{key==='call_summary'?<textarea rows={5} maxLength={4000} disabled={!editable||!!preview||identityLocked(key)} value={draft[key]||''} onChange={e=>setDraft(x=>({...x,[key]:e.target.value}))}/>:<input disabled={!editable||!!preview||identityLocked(key)} maxLength={500} value={draft[key]||''} onChange={e=>setDraft(x=>({...x,[key]:e.target.value}))}/>}</label>)}</div>

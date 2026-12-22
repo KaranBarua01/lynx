@@ -7,6 +7,7 @@ import {numericId,validDate,isPortfolioManager} from './campaign-core.ts';
 import {isSimulation} from './campaign-admin.ts';
 import {isResearchRole,researchClientScope,researchScopeIncludes} from './campaign-research.ts';
 import {meetingOutcomeSql} from './meeting-outcome-sql.ts'
+import {decisionPendingSql} from './approval-sql.ts'
 export type EvidenceKind='QBO'|'WORKBOOK';
 export type EvidenceActor={user_id:number;role:string};
 export type EvidenceRoot={campaign_id:string;client_id:number;status:string;payload_json?:string};
@@ -25,7 +26,7 @@ const approved="q.is_approved=1 AND a.approval_status='APPROVED'";
 const eligible="((q.record_type='NonMeeting' AND q.qbo IN ('NDA','RFQ')) OR (q.record_type='Meeting' AND q.qbo='Meeting' AND q.is_approved=1))";
 const outcome=meetingOutcomeSql
 const qboOwnerId="CASE WHEN q.workflow_sdr_member_id IS NOT NULL AND (w.user_id IS NULL OR (e.historically_recorded_sdr_user_id IS NOT NULL AND w.user_id<>e.historically_recorded_sdr_user_id)) THEN NULL ELSE coalesce(h.user_id,w.user_id) END";
-const qboFields="q.id id,q.client_id clientId,coalesce(nullif(c.display_name,''),nullif(c.account_key,''),'Client #'||q.client_id) clientName,q.booked_date bookedDate,"+qboOwnerId+" ownerId,coalesce(nullif(q.company_name,''),'Company not recorded') label,q.achievement_date date,CASE WHEN q.workflow_sdr_member_id IS NOT NULL AND (w.user_id IS NULL OR (e.historically_recorded_sdr_user_id IS NOT NULL AND w.user_id<>e.historically_recorded_sdr_user_id)) THEN NULL ELSE coalesce(h.display_name,w.display_name) END owner,'QBO' kind,q.qbo qboType,CASE WHEN "+approved+" THEN 'Approved' WHEN a.approval_status='REJECTED' THEN 'Rejected' ELSE 'Pending / unverified' END approval,CASE WHEN q.qbo='Meeting' THEN "+outcome+" ELSE NULL END outcome,CASE WHEN "+eligible+" THEN 1 ELSE 0 END eligible";
+const qboFields="q.id id,q.client_id clientId,coalesce(nullif(c.display_name,''),nullif(c.account_key,''),'Client #'||q.client_id) clientName,q.booked_date bookedDate,"+qboOwnerId+" ownerId,coalesce(nullif(q.company_name,''),'Company not recorded') label,q.achievement_date date,CASE WHEN q.workflow_sdr_member_id IS NOT NULL AND (w.user_id IS NULL OR (e.historically_recorded_sdr_user_id IS NOT NULL AND w.user_id<>e.historically_recorded_sdr_user_id)) THEN NULL ELSE coalesce(h.display_name,w.display_name) END owner,'QBO' kind,q.qbo qboType,CASE WHEN "+approved+" THEN 'Approved' WHEN a.approval_status='REJECTED' THEN 'Rejected' WHEN "+decisionPendingSql+" THEN 'Decision Pending' ELSE 'Pending / unverified' END approval,CASE WHEN q.qbo='Meeting' THEN "+outcome+" ELSE NULL END outcome,CASE WHEN "+eligible+" THEN 1 ELSE 0 END eligible";
 const qboFrom=" FROM qbo_records q JOIN client_registry c ON c.client_id=q.client_id LEFT JOIN qbo_activity a ON a.response_id=q.id LEFT JOIN v_canonical_qbo_evidence e ON e.response_id=q.id LEFT JOIN user_registry h ON h.user_id=e.historically_recorded_sdr_user_id LEFT JOIN user_registry w ON w.slack_member_id=q.workflow_sdr_member_id WHERE "+qboSafe;
 const ctDay=()=>{const p=new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());return ['year','month','day'].map(k=>p.find(v=>v.type===k)?.value).join('-')};
 function canonicalQbo(row:Omit<EvidenceSource,'eligible'>&{eligible?:boolean|number}):EvidenceSource{return {...row,eligible:Boolean(row.eligible)&&typeof row.date==='string'&&validDate(row.date)&&row.date<=ctDay()}}
@@ -135,7 +136,7 @@ async function choices(db:D1Database,env:OperationsPilotEnv,root:EvidenceRoot,p:
   if([...url.searchParams.keys()].some(k=>!keys.includes(k)||url.searchParams.getAll(k).length!==1))return fail('Invalid QBO filters',400);
   const v=(k:string)=>url.searchParams.get(k)||'';
   const client=v('client'),sdr=v('sdr'),from=v('from'),to=v('to'),dateType=v('dateType')||'achievement',type=v('qboType'),approval=v('approval'),mapping=v('mapping');
-  if(client&&!idOf(client)||sdr&&!idOf(sdr)||from&&!validDate(from)||to&&!validDate(to)||from&&to&&from>to||!['achievement','booked'].includes(dateType)||!['','Meeting','NDA','RFQ'].includes(type)||!['','Approved','Pending / unverified','Rejected','Not applicable'].includes(approval)||!['','unmapped','mapped'].includes(mapping))return fail('Invalid QBO filters',400);
+  if(client&&!idOf(client)||sdr&&!idOf(sdr)||from&&!validDate(from)||to&&!validDate(to)||from&&to&&from>to||!['achievement','booked'].includes(dateType)||!['','Meeting','NDA','RFQ'].includes(type)||!['','Approved','Pending / unverified','Decision Pending','Rejected','Not applicable'].includes(approval)||!['','unmapped','mapped'].includes(mapping))return fail('Invalid QBO filters',400);
   const conditions=['c.operational_active=1'],params:(string|number)[]=[];
   const exact=/^[1-9]\d*$/.test(query)?idOf(query):null;
   if(exact){conditions.push('q.id=?');params.push(exact)}else if(query){conditions.push("instr(lower(coalesce(q.company_name,'')),lower(?))>0");params.push(query)}
@@ -146,7 +147,7 @@ async function choices(db:D1Database,env:OperationsPilotEnv,root:EvidenceRoot,p:
   if(type){conditions.push('q.qbo=?');params.push(type)}
   if(approval){
    if(approval==='Not applicable')conditions.push("q.qbo<>'Meeting'");
-   else {conditions.push("q.qbo='Meeting' AND (CASE WHEN "+approved+" THEN 'Approved' WHEN a.approval_status='REJECTED' THEN 'Rejected' ELSE 'Pending / unverified' END)=?");params.push(approval)}
+   else {conditions.push("q.qbo='Meeting' AND (CASE WHEN "+approved+" THEN 'Approved' WHEN a.approval_status='REJECTED' THEN 'Rejected' WHEN "+decisionPendingSql+" THEN 'Decision Pending' ELSE 'Pending / unverified' END)=?");params.push(approval)}
   }
   if(mapping){conditions.push((mapping==='unmapped'?'NOT ':'')+"EXISTS(SELECT 1 FROM campaign_records r WHERE "+linkWhere+" AND json_extract(r.payload_json,'$.evidenceKind')='QBO' AND json_extract(r.payload_json,'$.sourceId')=q.id AND coalesce(json_extract(r.payload_json,'$.simulation'),0)=?)");params.push(Number(isSimulation(root)))}
   const rows=await db.prepare("SELECT "+qboFields+qboFrom+" AND "+conditions.join(' AND ')+" ORDER BY coalesce("+dateField+",'') DESC,q.id DESC LIMIT 101").bind(...params).all<Omit<EvidenceSource,'eligible'>&{eligible?:number}>();

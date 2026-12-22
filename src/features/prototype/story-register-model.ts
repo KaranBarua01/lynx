@@ -3,7 +3,7 @@ import {blend,contrast} from '../lynx-og/theme.ts'
 export type StatusTone='positive'|'negative'|'waiting'|'progress'|'decision'|'neutral'
 export const statusSeeds:Record<StatusTone,string>={positive:'#668e73',negative:'#b7797e',waiting:'#ad9361',progress:'#758eaf',decision:'#9784b3',neutral:'#92969b'}
 const fields:Record<string,Partial<Record<StatusTone,readonly string[]>>>={
- approval:{positive:['approved'],negative:['rejected'],waiting:['pending','pending / unverified','pending approval','awaiting approval'],decision:['pm will decide']},
+ approval:{positive:['approved'],negative:['rejected'],waiting:['pending','pending / unverified','pending approval','awaiting approval','decision pending'],decision:['pm will decide']},
  outcome:{positive:['show','attended','completed'],negative:['no show','no-show','cancelled','canceled'],waiting:['pending','pending / other','awaiting outcome'],progress:['rescheduled']},
  rsvp:{positive:['accepted'],negative:['declined','conflicting responses','mixed responses'],waiting:['no response','tentative','invited','unknown']},
  invite:{positive:['accepted','yes'],negative:['declined','rejected'],waiting:['not accepted','pending','awaiting acceptance']},
