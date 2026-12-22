@@ -9,6 +9,7 @@ import {StoryNavigator} from '@/features/prototype/story-navigation'
 import './workspace-layout.css'
 import {isStoryPath,storyChapter,storyDockPrimary} from '@/features/prototype/story-paths'
 import {CATEGORIES,employeeDestinations,legacyDestinations,uniqueDestinations,isDestination,workspaceKind,currentDestination,visibleSavedPaths,searchDestinations,type Destination,type Identity,type Category} from './navigation'
+import {storyRedirectFor} from '@/features/lynx-otp/story-only'
 
 type Saved={favorites:string[];recent:string[]}
 const emptySaved=():Saved=>({favorites:[],recent:[]})
@@ -117,7 +118,7 @@ function OgShell({children,destinations,storageScope,identity,onLogout,onSwitch}
    {globalNav&&<StoryNavigator identity={identity} destinations={destinations} placement="header"/>}
    <div className="top-right"><button className="search-btn" type="button" aria-label="Search workspaces" onClick={()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true}))}><Search size={16}/><span>Search anything...</span><span className="key">Ctrl K</span></button><button className="icon-btn" type="button" aria-label="Toggle light and deep darkness" onClick={()=>update({darkness:prefs.darkness>=50?0:100})}>{prefs.darkness>=50?<Sun size={17}/>:<Moon size={17}/>}</button><OgAppearanceStudio/>
     <div className="og-profile-wrap" ref={profileRef}><button type="button" ref={profileButton} className="og-profile" aria-expanded={profile} aria-label="Workspace profile" onClick={()=>setProfile(v=>!v)}><span className="og-profile-initial">{identity?identity.name.split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase():'LX'}</span><span><strong>{identity?identity.name:'Legacy workspace'}</strong><small>{identity?(identity.readOnly?'Management viewer':identity.role.toUpperCase()):'Existing access rules'}</small></span></button>
-    {profile&&<div className="og-profile-menu"><strong>{identity?.name||'Existing workspace'}</strong><p>{identity?'Verified employee session':'Legacy workspace selection is not authentication.'}</p><Link to={workspaceHome}>My Workspace<ArrowRight size={14}/></Link>{identity&&!isOgPreview&&<Link to="/MyWorkspace">Existing tools<ArrowRight size={14}/></Link>}{story&&destinations.some(d=>d.href==='/AdminControl')&&<Link to="/AdminControl">Administration<ArrowRight size={14}/></Link>}{onSwitch?<button type="button" onClick={()=>{setProfile(false);onSwitch()}}>Switch workspace<ArrowRight size={14}/></button>:(identity&&['pm','apm'].includes(identity.role)&&!identity.admin&&!identity.readOnly)?null:<Link to="/Workspaces">Existing workspace selector<ArrowRight size={14}/></Link>}{onLogout&&<button type="button" onClick={onLogout}>Log out<LogOut size={14}/></button>}</div>}</div>
+    {profile&&<div className="og-profile-menu"><strong>{identity?.name||'Existing workspace'}</strong><p>{identity?'Verified employee session':'Legacy workspace selection is not authentication.'}</p><Link to={workspaceHome}>My Workspace<ArrowRight size={14}/></Link>{identity&&!isOgPreview&&identity.superAdmin===true&&<Link to="/MyWorkspace">Existing tools<ArrowRight size={14}/></Link>}{story&&destinations.some(d=>d.href==='/AdminControl')&&<Link to="/AdminControl">Administration<ArrowRight size={14}/></Link>}{onSwitch?<button type="button" onClick={()=>{setProfile(false);onSwitch()}}>Switch workspace<ArrowRight size={14}/></button>:(identity&&['pm','apm'].includes(identity.role)&&!identity.admin&&!identity.readOnly)?null:<Link to="/Workspaces">Existing workspace selector<ArrowRight size={14}/></Link>}{onLogout&&<button type="button" onClick={onLogout}>Log out<LogOut size={14}/></button>}</div>}</div>
    </div>
   </div></header>
   <div className="og-shell-content og-workspace" data-og-workspace={kind} data-og-layout={fluid?'fluid':'focused'}>{isOgPreview&&<div className="og-preview-banner" role="status">LYNX OG PREVIEW · Owner only · Business writes disabled</div>}<div className="og-stage2-body">{children}</div></div>
@@ -144,7 +145,8 @@ export function OgAuthenticatedShell({person,children,onLogout}:{person:Identity
  },[person.id,pathname])
  const allowed=access!==null&&access.id===person.id&&access.allowed
  const insightsAllowed=insights?.id===person.id&&insights.allowed
- const destinations=useMemo(()=>employeeDestinations(person,allowed,insightsAllowed),[person,allowed,insightsAllowed])
+ // Story-only workspace: non-Super-Admins see Story plus the older pages that stay open.
+ const destinations=useMemo(()=>employeeDestinations(person,allowed,insightsAllowed).filter(d=>isOgPreview||!storyRedirectFor(d.href,'',person.superAdmin===true)),[person,allowed,insightsAllowed])
  return <OgShell key={person.id} identity={person} destinations={destinations} storageScope={'employee:'+person.id} onLogout={onLogout}>{children}</OgShell>
 }
 export function OgLegacyShell({mode,children,onSwitch}:{mode:'sir'|'sdr'|null;children:ReactNode;onSwitch:()=>void}){

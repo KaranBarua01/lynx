@@ -1447,13 +1447,13 @@ try{
  await page.getByRole('button',{name:'Workspace profile',exact:true}).click()
  const profile=page.locator('.og-profile-menu')
  assert.equal(await profile.getByRole('link',{name:'My Workspace',exact:true}).getAttribute('href'),'/story/workspace')
- assert.equal(await profile.getByRole('link',{name:'Existing tools',exact:true}).getAttribute('href'),'/MyWorkspace')
+ // Story-only workspace: only Super Admins see the older tools; /MyWorkspace returns to Story.
+ assert.equal(await profile.getByRole('link',{name:'Existing tools',exact:true}).count(),0)
  assert.equal(await profile.getByRole('link',{name:'Open LYNX',exact:true}).count(),0)
- await profile.getByRole('link',{name:'Existing tools',exact:true}).click()
- await page.waitForURL('**/MyWorkspace')
- await page.locator('.og-home').waitFor()
- await page.getByRole('link',{name:'My Workspace',exact:true}).filter({has:page.locator('svg')}).first().click()
+ await page.goto(base+'/MyWorkspace',{waitUntil:'domcontentloaded'})
  await page.waitForURL('**/story/workspace')
+ // The older /prototype namespace is Super-Admin-only under the Story-only workspace.
+ mockSuperAdmin=true
  await page.goto(base+'/prototype',{waitUntil:'domcontentloaded'})
  await page.getByRole('heading',{name:'Your day, in focus.'}).waitFor()
  assert.equal(await page.getByRole('combobox',{name:'Story person'}).inputValue(),'1')
@@ -1532,6 +1532,7 @@ try{
  await page.getByRole('dialog',{name:'Campaign details'}).waitFor({state:'hidden'})
  // The retired alternate interface must resolve to native Story, not its own skin.
  // Tear down the old document before changing the mock authenticated session.
+ mockSuperAdmin=false
  await page.goto('about:blank',{waitUntil:'load'})
  sessionRole='sdr'
  await page.goto(base+'/G2',{waitUntil:'domcontentloaded'})
@@ -1564,7 +1565,7 @@ try{
   await nav.getByRole('link',{name:'My Workspace',exact:true}).waitFor()
   assert.equal(await nav.getByRole('link',{name:'My Workspace',exact:true}).getAttribute('aria-current'),'page')
   assert.equal(await page.locator('.story-entry-option').count(),0)
-  if(role==='management'){await page.getByRole('button',{name:'Workspace profile',exact:true}).click();assert.equal(await page.locator('.og-profile-menu').getByRole('link',{name:'Existing tools',exact:true}).getAttribute('href'),'/MyWorkspace')}
+  if(role==='management'){await page.getByRole('button',{name:'Workspace profile',exact:true}).click();assert.equal(await page.locator('.og-profile-menu').getByRole('link',{name:'Existing tools',exact:true}).count(),0)}
  }
  // COE work queue uses actual role, maps a canonical workbook and submits the existing task.
  await page.goto('about:blank',{waitUntil:'load'});sessionRole='coe';
@@ -1701,10 +1702,8 @@ try{
  await page.frameLocator('iframe[title="Today’s Story — SDR and Client Intelligence"]').getByRole('heading',{name:'Today’s Story.',exact:true}).waitFor()
  assert.equal(new URL(page.url()).pathname,'/story/today')
  assert.equal(otpStarts,2);assert.equal(otpVerifies,3)
- // A direct unauthorized PM route remains denied for the verified SDR.
+ // Story-only workspace: the verified SDR opening the older PM route lands on Story.
  await page.goto(base+'/PM',{waitUntil:'domcontentloaded'})
- await page.getByRole('heading',{name:'Operations Hub access restricted',exact:true}).waitFor()
- await page.getByRole('button',{name:'Back to my workspace',exact:true}).click()
  await page.waitForURL('**/story/workspace')
  await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor()
  console.log('PASS fresh OTP, rejected OTP, all nine login roles, default Story workspace, legacy tools, native deep link and denied route')
