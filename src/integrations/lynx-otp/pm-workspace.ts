@@ -119,9 +119,8 @@ const safeRecord=(row:any,env:{LYNX_PM_TEST_CHANNEL_ID?:string})=>{
  const hasCurrentOutcome=row.pm_prospect_showed!==null&&row.pm_prospect_showed!==undefined&&
   row.pm_client_showed!==null&&row.pm_client_showed!==undefined&&
   (!attemptKey||row.pm_attempt_key===attemptKey)
- // Show = the prospect attended; prospect present with the client absent is a client no-show to rebook.
- const clientNoShow=hasCurrentOutcome&&Number(row.pm_prospect_showed)===1&&Number(row.pm_client_showed)===0
- let status=hasCurrentOutcome?(Number(row.pm_prospect_showed)===1?(clientNoShow?'Client No Show':'Show'):'No Show'):
+ // Show = the prospect attended, whether or not the client joined.
+ let status=hasCurrentOutcome?(Number(row.pm_prospect_showed)===1?'Show':'No Show'):
   clean(row.verdict)||clean(row.canonical_status)||'Pending'
  const cancelled=Number(row.is_cancelled)===1||[row.verdict,row.canonical_status].some(v=>/^(cancelled|canceled)$/i.test(clean(v)))
  const declined=!cancelled&&[row.verdict,row.canonical_status].some(v=>/^declined$/i.test(clean(v)))
@@ -146,13 +145,12 @@ const safeRecord=(row:any,env:{LYNX_PM_TEST_CHANNEL_ID?:string})=>{
   meetingDatetimeIst:clean(row.meeting_datetime_ist),
   approved:recordApproved(row),approval:clean(row.approval_status)||'UNVERIFIED',
   status,origin:rowSource(row),writable:writeable(row,env)&&!closed,
-   pmUpdateRequired:!closed&&!hasCurrentOutcome&&!['show','no show','client no show','completed','showed','attended'].includes(status.toLowerCase()),
-   clientNoShow,rebookingNeeded:clientNoShow&&!closed,
+   pmUpdateRequired:!closed&&!hasCurrentOutcome&&!['show','no show','completed','showed','attended'].includes(status.toLowerCase()),
    dispositionSource:disposition?clean(disposition.source||disposition.source_system):'',
   cancellationAllowed:writeable(row,env)&&!closed&&!row.pm_update_date_utc&&Number(row.is_show)!==1&&Number(row.is_no_show)!==1&&['','rescheduled'].includes(clean(row.verdict).toLowerCase())&&!/^(show|no show|showed|attended|completed)$/i.test(clean(row.canonical_status)),
-  rescheduleAllowed:writeable(row,env)&&(clientNoShow||Number(row.is_show)!==1&&
-   !/^(show|showed|attended|completed)$/i.test(clean(row.verdict)))&&
-   !(hasCurrentOutcome&&Number(row.pm_prospect_showed)===1&&Number(row.pm_client_showed)===1),
+  rescheduleAllowed:writeable(row,env)&&Number(row.is_show)!==1&&
+   !/^(show|showed|attended|completed)$/i.test(clean(row.verdict))&&
+   !(hasCurrentOutcome&&Number(row.pm_prospect_showed)===1),
   sourceSync:{workbookSyncRequired:rowSource(row)==='QFR'&&lastOpsReschedule?.event_type==='RESCHEDULED',
    sourceDiffers,observedAt:clean(sourceSchedule?.observed_at_utc),
    sourceDate:clean(sourceSchedule?.date),sourceTime:clean(sourceSchedule?.time),
@@ -210,7 +208,7 @@ export async function listPmMeetings(db:D1Database,input:{
  if(assignedPm&&assignedPm!=='__unassigned__'&&!memberId(assignedPm))return response(400,'Invalid assigned PM filter.')
  const origin=clean(input.origin),status=clean(input.status),followup=clean(input.followup)
  const sort=clean(input.sort)||'date',direction=clean(input.direction)||'asc'
- if(!['','CHUCK','QFR'].includes(origin)||!['','show','client_no_show','no_show','rescheduled','pending','declined','cancelled'].includes(status)||
+ if(!['','CHUCK','QFR'].includes(origin)||!['','show','no_show','rescheduled','pending','declined','cancelled'].includes(status)||
   !['','updated','not_updated'].includes(followup)||!(sort in sortColumns)||
   !['asc','desc'].includes(direction))
   return response(400,'Invalid PM filter or sorting option.')
@@ -261,20 +259,18 @@ export async function listPmMeetings(db:D1Database,input:{
    "AND COALESCE(a.sdr_followup_count,0)=0 "
  }
  const outcomeRecorded="(a.pm_prospect_showed IS NOT NULL AND a.pm_client_showed IS NOT NULL)"
- const show="("+outcomeRecorded+" AND a.pm_prospect_showed=1 AND a.pm_client_showed=1) OR (NOT "+outcomeRecorded+" AND (COALESCE(q.is_show,0)=1 OR LOWER(TRIM(COALESCE(q.verdict,'')))='show'))"
- const clientNoShow="("+outcomeRecorded+" AND a.pm_prospect_showed=1 AND a.pm_client_showed=0)"
+ const show="("+outcomeRecorded+" AND a.pm_prospect_showed=1) OR (NOT "+outcomeRecorded+" AND (COALESCE(q.is_show,0)=1 OR LOWER(TRIM(COALESCE(q.verdict,'')))='show'))"
  const noShow="("+outcomeRecorded+" AND a.pm_prospect_showed=0) OR (NOT "+outcomeRecorded+" AND (COALESCE(q.is_no_show,0)=1 OR LOWER(TRIM(COALESCE(q.verdict,''))) IN ('no show','no-show','noshow')))"
  const reschedule="COALESCE(q.is_rescheduled,0)=1 OR LOWER(COALESCE(q.canonical_status,'')) LIKE '%reschedul%' OR LOWER(COALESCE(q.verdict,'')) LIKE '%reschedul%'"
  const cancelledStatus="(COALESCE(q.is_cancelled,0)=1 OR LOWER(TRIM(COALESCE(q.verdict,''))) IN ('cancelled','canceled') OR LOWER(TRIM(COALESCE(q.canonical_status,''))) IN ('cancelled','canceled'))"
  const declinedStatus="(NOT "+cancelledStatus+" AND (LOWER(TRIM(COALESCE(q.verdict,'')))='declined' OR LOWER(TRIM(COALESCE(q.canonical_status,'')))='declined'))"
  if(status==='declined')where+="AND "+declinedStatus+" "
  if(status==='cancelled')where+="AND "+cancelledStatus+" "
- if(['show','client_no_show','no_show','rescheduled','pending'].includes(status))where+="AND NOT "+cancelledStatus+" AND NOT "+declinedStatus+" "
+ if(['show','no_show','rescheduled','pending'].includes(status))where+="AND NOT "+cancelledStatus+" AND NOT "+declinedStatus+" "
  if(status==='show')where+="AND ("+show+") "
- if(status==='client_no_show')where+="AND "+clientNoShow+" "
  if(status==='no_show')where+="AND ("+noShow+") "
  if(status==='rescheduled')where+="AND ("+reschedule+") "
- if(status==='pending')where+="AND NOT ("+show+") AND NOT "+clientNoShow+" AND NOT ("+noShow+") AND NOT ("+reschedule+") "
+ if(status==='pending')where+="AND NOT ("+show+") AND NOT ("+noShow+") AND NOT ("+reschedule+") "
  const count=await db.prepare('SELECT COUNT(*) AS total'+from+' WHERE '+where)
   .bind(...args).first<{total:number}>()
  // Keep the existing CT date filter and sort actual CT clock times before pagination.

@@ -131,7 +131,7 @@ test('Today client analysis uses exact active IDs, independent date cohorts and 
   const result=await get(books)
   assert.deepEqual(result.rows.map(r=>r.client_id).sort(),[2041,2046,2062])
   const radii=result.rows.find(r=>r.client_id===2041)
-  assert.deepEqual(radii,{client_id:2041,client_name:'Radii Manufacturing',total:2,meetings:1,ndas:0,rfqs:1,previous:1,booked:1,approved:0,rejected:0,shows:1,no_shows:0,client_no_shows:0,rebookings_needed:0,pending_outcomes:0,workbooks:2,prepared_rows:50,live_campaigns:1,blocked_tasks:1,overdue_tasks:1})
+  assert.deepEqual(radii,{client_id:2041,client_name:'Radii Manufacturing',total:2,meetings:1,ndas:0,rfqs:1,previous:1,booked:1,approved:0,rejected:0,shows:1,no_shows:0,pending_outcomes:0,workbooks:2,prepared_rows:50,live_campaigns:1,blocked_tasks:1,overdue_tasks:1})
   assert.equal(result.rows.find(r=>r.client_id===2046).no_shows,1)
   assert.equal(result.rows.find(r=>r.client_id===2062).total,0)
   assert.equal(result.unattributed_workbooks,2);assert.equal(result.merged_workbooks,1)
