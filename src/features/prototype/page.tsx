@@ -1,5 +1,5 @@
 import {compareMeetingSlots} from '../../lib/meeting-time-display.ts'
-import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
+import {lazy,Suspense,useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import {useSearchParams} from 'react-router-dom'
 import {Navigate,useLocation} from 'react-router-dom'
 import {StoryLink as Link,StorySpaces,StoryTools} from './story-navigation'
@@ -20,6 +20,9 @@ import {PmStory} from './story-pm'
 import {StoryCampaignPage,StoryClientCampaignPage,campaignIdFromQuery,storyCampaignHref} from './story-campaign-register'
 import {clientWorkspaceView} from './story-client-workspace-model'
 import {StoryCoeWorkspace} from './story-coe-workspace'
+import {OgSurface} from '@/features/lynx-og/appearance'
+import {canViewCoeIntelligence} from '@/features/lynx-og/navigation'
+const CoeDashboardPage=lazy(()=>import('@/features/coe-dashboard/page').then(m=>({default:m.CoeDashboardPage})))
 import {SdrManagementStory,SdrManagementPreviewGate} from './story-sdr-management'
 import {periodRange} from './story-simple-model.ts'
 import {meetingOutcomeLabel} from './meeting-outcome-label.ts'
@@ -170,6 +173,11 @@ export function PrototypePage(){
   if(!canUseCoeWorkspace(shell?.identity))return <Navigate replace to="/story/workspace"/>;
   const workspace=<StoryCoeWorkspace key={shell?.identity?.id}/>;
   return shell?.identity?.superAdmin===true?<SdrManagementPreviewGate key={shell.identity.id}>{workspace}</SdrManagementPreviewGate>:workspace;
+ }
+ // COE Intelligence inside Story: same page, same server gate (COE team or admin grant).
+ if(story&&canonical==='/story/work/coe-intelligence'){
+  if(!shell?.identity||!canViewCoeIntelligence(shell.identity))return <Navigate replace to="/story/workspace"/>;
+  return <Suspense fallback={<p role="status">Loading COE Intelligence…</p>}><OgSurface className="og-workspace"><CoeDashboardPage/></OgSurface></Suspense>;
  }
  if(story&&canonical==='/story/work/coe-delivery'){
   if(!canUseCoeWorkspace(shell?.identity))return <Navigate replace to="/story/workspace"/>;

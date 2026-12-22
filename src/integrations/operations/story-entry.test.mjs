@@ -269,7 +269,7 @@ test('COE research workspace is native for verified COE roles and explicitly dis
  assert.match(route,/ownerCoeView=\{owner\}/);
  assert.match(route,/owner\?<SdrManagementPreviewGate/);
  assert.deepEqual(workspaceRegisterLinks({...identity,role:'pm'}).map(x=>x.id),['meetings','campaigns']);
- for(const role of ['coe','coe_atl','coe_tl']){const links=workspaceRegisterLinks({...identity,role});assert.deepEqual(links.map(x=>x.id),['overview','coe']);assert.equal(links[0].href,'/story/workspace');assert.equal(links[0].title,'Workspace Overview');assert.equal(links[1].href,'/story/work/coe-delivery');assert.equal(links[1].title,'Delivery & Accounts');}
+ for(const role of ['coe','coe_atl','coe_tl']){const links=workspaceRegisterLinks({...identity,role});assert.deepEqual(links.map(x=>x.id),['overview','coe','coe-intelligence','domain-engine']);assert.equal(links[2].href,'/story/work/coe-intelligence');assert.equal(links[3].href,'/DomainEngine');assert.equal(links[0].href,'/story/workspace');assert.equal(links[0].title,'Workspace Overview');assert.equal(links[1].href,'/story/work/coe-delivery');assert.equal(links[1].title,'Delivery & Accounts');}
  for(const role of ['sdr','atl','tl','apm','management'])assert.deepEqual(workspaceRegisterLinks({...identity,role}),[]);
  assert.deepEqual(workspaceRegisterLinks({...admin,readOnly:true}),[]);
  assert.equal(canUseCoeWorkspace({...admin,readOnly:true}),false);

@@ -27,7 +27,7 @@ function WorkspaceMenu({active,identity,placement}:{active:boolean;identity:Iden
  const here=['/story/workspace','/story/work'].includes(pathname.toLowerCase().replace(/\/+$/,''))
  const coePath=pathname.toLowerCase().replace(/\/+$/,'')==='/story/work/coe';
  const pm=identity?.role==='pm'&&canUseStoryCampaigns(identity);
- const selected=coePath&&isCoeWorkspaceRole(identity)?'overview':here?(pm?pmWorkspaceRegister(search,true):'overview'):pathname.toLowerCase().replace(/\/+$/,'')==='/story/work/coe-delivery'?'coe':null;
+ const selected=coePath&&isCoeWorkspaceRole(identity)?'overview':here?(pm?pmWorkspaceRegister(search,true):'overview'):pathname.toLowerCase().replace(/\/+$/,'')==='/story/work/coe-delivery'?'coe':pathname.toLowerCase().replace(/\/+$/,'')==='/story/work/coe-intelligence'?'coe-intelligence':null;
  const links=workspaceRegisterLinks(identity,here&&pm?search:'');
  const close=(focus=false)=>{setOpen(false);if(focus)trigger.current?.focus()}
  useEffect(()=>{setOpen(false)},[key])

@@ -17,9 +17,18 @@ test('non-Super-Admins opening older pages land on the matching Story page',()=>
 })
 
 test('kept pages and Story itself stay open for everyone',()=>{
- for(const path of ['/coe/dashboard','/COE/Dashboard','/DomainEngine','/ProspectingPreview','/history','/clients','/suppression','/qbo','/analytics',
-  '/MarketIntelligence','/MarketIntelligence/evidence','/market-analytics','/SDRChat','/exports','/story','/story/workspace','/story/clients/2037','/','/Login'])
+ for(const path of ['/DomainEngine','/ProspectingPreview','/SDRChat','/exports','/story','/story/workspace','/story/work/coe-intelligence','/story/clients/2037','/','/Login'])
   assert.equal(storyRedirectFor(path,'',false),null,path)
+})
+
+test('COE Intelligence moves into Story; empty SIR pages and Market Intelligence retire for non-Super-Admins',()=>{
+ assert.equal(storyRedirectFor('/coe/dashboard','',false),'/story/work/coe-intelligence')
+ assert.equal(storyRedirectFor('/COE/Dashboard/','',false),'/story/work/coe-intelligence')
+ for(const path of ['/history','/clients','/suppression','/qbo','/analytics','/market-analytics','/MarketIntelligence','/MarketIntelligence/evidence'])
+  assert.equal(storyRedirectFor(path,'',false),'/story/workspace',path)
+ for(const path of ['/coe/dashboard','/history','/MarketIntelligence','/market-analytics'])assert.equal(storyRedirectFor(path,'',true),null,path)
+ const app=readFileSync(new URL('../../App.tsx',import.meta.url),'utf8')
+ assert.match(app,/\['\/history','\/clients','\/suppression','\/qbo','\/analytics','\/market-analytics','\/marketintelligence'\]\.includes/,'retired pages pass through the sign-in gate so the redirect runs')
 })
 
 test('Super Admins keep every older page',()=>{

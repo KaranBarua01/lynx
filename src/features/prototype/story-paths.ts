@@ -10,7 +10,8 @@ export const STORY_COE={title:'COE Workspace',href:'/story/work/coe'} as const
 /** Employee workspace navigation follows the real role, not the admin grant. */
 export function isCoeWorkspaceRole(identity:Identity|undefined):boolean{return !!identity&&!identity.readOnly&&['coe','coe_atl','coe_tl'].includes(identity.role)}
 export function canUseCoeWorkspace(identity:Identity|undefined):boolean{return !!identity&&!identity.readOnly&&(identity.superAdmin===true||isCoeWorkspaceRole(identity))}
-export function isCoeWorkspacePath(path:string):boolean{return ['/story/work/coe','/story/work/coe-delivery'].includes(path.toLowerCase().replace(/\/+$/,''))}
+export const STORY_COE_INTELLIGENCE='/story/work/coe-intelligence'
+export function isCoeWorkspacePath(path:string):boolean{return ['/story/work/coe','/story/work/coe-delivery',STORY_COE_INTELLIGENCE].includes(path.toLowerCase().replace(/\/+$/,''))}
 export const PM_WORKSPACE_REGISTERS=[{id:'meetings',title:'Meeting Register'},{id:'campaigns',title:'Campaign Register'}] as const
 export type PmWorkspaceRegister=typeof PM_WORKSPACE_REGISTERS[number]['id']
 export function pmWorkspaceRegister(search:string,allowCampaigns:boolean):PmWorkspaceRegister{
@@ -27,7 +28,7 @@ export function workspaceRegisterLinks(identity:Identity|undefined,search=''){
  const pm=identity?.role==='pm'&&canUseStoryCampaigns(identity),coe=isCoeWorkspaceRole(identity);
  if(!pm&&!coe)return [];
  const links:{id:string;title:string;href:string}[]=pm?PM_WORKSPACE_REGISTERS.map(r=>({...r,href:pmWorkspaceHref(r.id,search)})):[{id:'overview',title:'Workspace Overview',href:'/story/workspace'}];
- if(coe)links.push({id:'coe',title:'Delivery & Accounts',href:'/story/work/coe-delivery'});
+ if(coe)links.push({id:'coe',title:'Delivery & Accounts',href:'/story/work/coe-delivery'},{id:'coe-intelligence',title:'COE Intelligence',href:STORY_COE_INTELLIGENCE},{id:'domain-engine',title:'Domain Engine',href:'/DomainEngine'});
  return links;
 }
 export const STORY_CHAPTERS=[
