@@ -197,7 +197,7 @@ export type SheetStatus='DRAFT'|'CONTACTS_FOUND'|'CLEANED'
 export type SeamlessResult={status:string;error:string;creditsUsed:number|null;headers:string[];rows:Cell[][];perCompany:{company:string;domain:string;contacts:number}[]}
 export type SavedSheet={sheetId:number;version:number;name:string;clientId:number;clientName:string;campaignId:string|null;status:SheetStatus;archived:boolean
  headers:string[];companies:string[][];companyDomains?:(string|null)[];rowCompanyIds?:(number|null)[]|null;companyIds:number[]|null
- contacts:{headers:string[];rows:Cell[][];outcomes:{company:string;domain:string;note:string}[];creditsUsed:number|null;foundAt:string}|null
+ contacts:{headers:string[];rows:Cell[][];excluded?:number[];outcomes:{company:string;domain:string;note:string}[];creditsUsed:number|null;foundAt:string}|null
  seamless:{searchedDomains:Record<string,string>;jobs:{jobId:string;at:string;by:string;domains:number}[];results?:Record<string,SeamlessResult>}
  cleanerJobId:string|null;cleanedWorkbookId:number|null;createdAt:string;updatedAt:string;createdBy:{name:string};updatedBy:{name:string};canEdit:boolean;history:{at:string;by:string;action:string}[]}
 export type SheetSummary={sheetId:number;name:string;clientId:number;clientName:string;campaignId:string|null;companyIds:number[];companyCount:number;status:'draft'|'contacts_found'|'cleaned'|'archived';prospectedBy:string;createdAt:string;updatedAt:string;cleanedWorkbookId:number|null}
@@ -238,3 +238,59 @@ export function contactSourceLine(sheet:Sheet,creditsUsed:number|null):string{
 }
 /** Grid display order: Source first when present. The RAW file keeps its own order. */
 export const displayColumns=(headers:readonly string[])=>{const i=headers.indexOf('Source');const all=headers.map((_,n)=>n);return i<0?all:[i,...all.filter(n=>n!==i)]}
+
+/* Spreadsheet tools for the combined contact sheet. Each returns a new sheet and the
+ * excluded rows remapped to their new positions. */
+export type SheetState={sheet:Sheet;excluded:Set<number>}
+const remap=(excluded:ReadonlySet<number>,order:number[])=>{const out=new Set<number>();order.forEach((from,to)=>{if(excluded.has(from))out.add(to)});return out}
+export function sortSheet(s:SheetState,column:number,dir:1|-1):SheetState{
+ const cmp=(a:number,b:number)=>{
+  const x=text(s.sheet.rows[a][column]),y=text(s.sheet.rows[b][column])
+  if(!x||!y)return x===y?a-b:x?-1:1
+  const nx=Number(x),ny=Number(y)
+  const base=Number.isFinite(nx)&&Number.isFinite(ny)?nx-ny:x.localeCompare(y,undefined,{sensitivity:'base'})
+  return base*dir||a-b
+ }
+ const order=s.sheet.rows.map((_,i)=>i).sort(cmp)
+ return {sheet:{...s.sheet,rows:order.map(i=>s.sheet.rows[i])},excluded:remap(s.excluded,order)}
+}
+/** Empty cells in a column take the value above them. */
+export function fillDown(sheet:Sheet,column:number):{sheet:Sheet;count:number}{
+ let last:Cell='',count=0
+ const rows=sheet.rows.map(r=>{const v=r[column];if(text(v)){last=v;return r}if(text(last)===''){return r}count++;const n=r.slice();n[column]=last;return n})
+ return {sheet:{...sheet,rows},count}
+}
+/** Rows whose visible text contains the query, in one column or any. */
+export function filterRows(sheet:Sheet,query:string,column=-1):number[]{
+ const q=query.trim().toLowerCase()
+ const seen=(v:Cell|undefined)=>{const t=text(v);return (t+' '+(SOURCE_LABEL[t]??'')).toLowerCase()}
+ return sheet.rows.map((_,i)=>i).filter(i=>!q||(column>=0?seen(sheet.rows[i][column]).includes(q):sheet.rows[i].some(v=>seen(v).includes(q))))
+}
+export function addRow(s:SheetState):SheetState{return {sheet:{...s.sheet,rows:[...s.sheet.rows,s.sheet.headers.map(()=>'')]},excluded:new Set(s.excluded)}}
+export function deleteRows(s:SheetState,rows:ReadonlySet<number>):SheetState{
+ const order=s.sheet.rows.map((_,i)=>i).filter(i=>!rows.has(i))
+ return {sheet:{...s.sheet,rows:order.map(i=>s.sheet.rows[i])},excluded:remap(s.excluded,order)}
+}
+/** Append rows from another sheet (pasted or imported), matching columns by header name;
+ * columns the current sheet lacks are dropped. */
+export function appendSheet(sheet:Sheet,other:Sheet):{sheet:Sheet;count:number;unmatched:string[]}{
+ const map=sheet.headers.map(h=>other.headers.findIndex(o=>norm(o)===norm(h)))
+ const matched=map.some(i=>i>=0)
+ const rows=other.rows.filter(r=>r.some(v=>text(v))).map(r=>matched?map.map(i=>i>=0?r[i]??'':''):sheet.headers.map((_,i)=>r[i]??''))
+ const unmatched=matched?other.headers.filter(h=>h&&!sheet.headers.some(s=>norm(s)===norm(h))):[]
+ return {sheet:{...sheet,rows:[...sheet.rows,...rows]},count:rows.length,unmatched}
+}
+/** Tab-separated text from Excel or Google Sheets; a first line that names columns is used as headers. */
+export function pastedSheet(sheet:Sheet,textValue:string):Sheet{
+ const lines=String(textValue??'').replace(/\r/g,'').split('\n').filter(l=>l.trim()).map(l=>l.split('\t'))
+ if(!lines.length)return {...sheet,rows:[]}
+ const named=lines[0].filter(c=>sheet.headers.some(h=>norm(h)===norm(c))).length>=2
+ return named?{name:sheet.name,headers:lines[0],rows:lines.slice(1)}:{name:sheet.name,headers:sheet.headers,rows:lines}
+}
+
+/** A comparable fingerprint of a combined sheet, normalized the way CHUCK stores it
+ * (trimmed text, at most 40 columns and 500 characters a cell). */
+export function contactsKey(headers:readonly string[],rows:readonly Cell[][],excluded:Iterable<number>=[]):string{
+ const cell=(v:Cell|undefined)=>String(v??'').trim().slice(0,500)
+ return JSON.stringify([headers.slice(0,40).map(h=>String(h??'').trim().slice(0,60)),rows.map(r=>r.slice(0,40).map(cell)),[...excluded].sort((a,b)=>a-b)])
+}

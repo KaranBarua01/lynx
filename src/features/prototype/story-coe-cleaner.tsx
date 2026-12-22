@@ -1,9 +1,10 @@
-import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
-import {Download,FileSpreadsheet,RefreshCw,Undo2,Upload} from 'lucide-react';
+import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react';
+import {Download,FileSpreadsheet,RefreshCw,Upload} from 'lucide-react';
 import {getResearchRegister,getCampaignSchedule,changeCampaignSchedule,changeCampaignEvidence,getCampaignDetail,updateCampaignTask,type ResearchRow} from '../operations/campaign-client';
 import {CompanyListContacts,getSavedSheet,saveSheetPatch,type CompanyOutcome} from './story-coe-company-list';
 import {MySheets} from './story-coe-sheets';
-import {readSheet,sheetToXlsx,qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,setCell,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet,contactSourceLine,displayColumns,SOURCE_LABEL} from '../operations/coe-cleaner-model';
+import {CoeSheetEditor} from './story-coe-sheet-editor';
+import {readSheet,sheetToXlsx,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet,contactSourceLine,contactsKey} from '../operations/coe-cleaner-model';
 
 export type CleanerPrefill={clientId?:number;campaignId?:string}
 type Client={clientId:number;account:string;name:string}
@@ -16,7 +17,6 @@ const btn='inline-flex items-center gap-2 rounded-xl border border-border bg-car
 const field='rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground';
 const panel='rounded-2xl border border-border bg-card p-4 min-w-0 space-y-3';
 const PROCESSES=['Machining & fabrication','Casting','Sheet metal','Injection molding','Forging','Assembly','Other'];
-const PAGE=50;
 const REASON='Cleaned in the LYNX Cleaner';
 
 async function api<T>(path:string,init?:RequestInit):Promise<T>{
@@ -48,27 +48,14 @@ async function completeCampaignTask(campaignId:string,workbookId:number):Promise
  return 'Workbook #'+workbookId+' linked and "Prepare prospect list" completed.';
 }
 
-function Grid({sheet,excluded,issues,onlyIssues,page,selected,onSelect,onToggle}:{sheet:Sheet;excluded:Set<number>;issues:Set<number>;onlyIssues:boolean;page:number;selected:[number,number]|null;onSelect:(r:number,c:number)=>void;onToggle:(r:number)=>void}){
- const index=sheet.rows.map((_,i)=>i).filter(i=>!onlyIssues||issues.has(i));
- const shown=index.slice(page*PAGE,(page+1)*PAGE);
- const cols=displayColumns(sheet.headers),src=sheet.headers.indexOf('Source');
- return <div className="overflow-auto max-h-[480px] rounded-xl border border-border"><table className="min-w-full text-left text-xs" aria-label="RAW sheet">
-  <thead className="sticky top-0 bg-card"><tr><th className="p-2 border-b border-border">Keep</th><th className="p-2 border-b border-border">#</th>{cols.map(i=><th key={i} className="p-2 border-b border-border whitespace-nowrap">{sheet.headers[i]||'Column '+(i+1)}</th>)}</tr></thead>
-  <tbody>{shown.map(r=><tr key={r} className={'border-b border-border'+(excluded.has(r)?' opacity-40 line-through':issues.has(r)?' bg-amber-50 dark:bg-amber-950/30':'')}>
-   <td className="p-2"><input type="checkbox" aria-label={'Keep row '+(r+1)} checked={!excluded.has(r)} onChange={()=>onToggle(r)}/></td><td className="p-2 text-muted-foreground">{r+1}</td>
-   {cols.map(c=><td key={c} className={'p-2 whitespace-nowrap max-w-[220px] overflow-hidden text-ellipsis cursor-cell'+(selected?.[0]===r&&selected?.[1]===c?' outline outline-2 outline-indigo-500':'')} onClick={()=>onSelect(r,c)}>{c===src?<span className={'rounded-full px-2 py-0.5 font-semibold '+(String(sheet.rows[r][c])==='Seamless API'?'bg-amber-100 text-amber-900':'bg-emerald-100 text-emerald-900')}>{SOURCE_LABEL[String(sheet.rows[r][c]??'')]??String(sheet.rows[r][c]??'')}</span>:String(sheet.rows[r][c]??'')}</td>)}
-  </tr>)}</tbody></table>{!shown.length&&<p className="p-3 text-xs text-muted-foreground">No rows to show.</p>}</div>;
-}
-
 export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
  const [clients,setClients]=useState<Client[]>([]),[loadError,setLoadError]=useState(''),[loading,setLoading]=useState(true);
  const [clientId,setClientId]=useState(''),[campaigns,setCampaigns]=useState<ResearchRow[]>([]),[campaignId,setCampaignId]=useState('');
  const [process,setProcess]=useState(()=>localStorage.getItem('lynx-coe-cleaner-process')||''),[emailPct,setEmailPct]=useState(()=>localStorage.getItem('lynx-coe-cleaner-email')||'');
  const [source,setSource]=useState<'file'|'list'>('file'),[outcomes,setOutcomes]=useState<CompanyOutcome[]>([]);
  const [rawFile,setRawFile]=useState<File|null>(null),[mapFile,setMapFile]=useState<File|null>(null);
- const [sheet,setSheet]=useState<Sheet|null>(null),[history,setHistory]=useState<{sheet:Sheet;excluded:Set<number>}[]>([]),[excluded,setExcluded]=useState<Set<number>>(new Set());
- const [edited,setEdited]=useState(false),[onlyIssues,setOnlyIssues]=useState(false),[page,setPage]=useState(0),[selected,setSelected]=useState<[number,number]|null>(null),[cellValue,setCellValue]=useState('');
- const [find,setFind]=useState(''),[replace,setReplace]=useState(''),[findColumn,setFindColumn]=useState('-1'),[dupColumns,setDupColumns]=useState<number[]>([]);
+ const [sheet,setSheet]=useState<Sheet|null>(null),[excluded,setExcluded]=useState<Set<number>>(new Set()),[sheetSave,setSheetSave]=useState<'saved'|'saving'|'conflict'|'error'|''>(''),[sheetSavedAt,setSheetSavedAt]=useState('');
+ const [edited,setEdited]=useState(false);
  const [step,setStep]=useState<Step>('setup'),[job,setJob]=useState<Job|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
  const [pending,setPending]=useState<PendingClean[]>(()=>readPending());
  const [saved,setSaved]=useState<SavedSheet|null>(null),[sheetName,setSheetName]=useState(''),[listReload,setListReload]=useState(0);
@@ -85,11 +72,26 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   getResearchRegister({status:'open',clientId:Number(clientId)},c.signal).then(d=>{if(!c.signal.aborted)setCampaigns(d.rows.filter(r=>r.client_id===Number(clientId)&&!r.simulation))}).catch(()=>{if(!c.signal.aborted)setCampaigns([])});
   return()=>c.abort()},[clientId]);
 
- const issues=useMemo(()=>sheet?qualityFlags(sheet,excluded):null,[sheet,excluded]);
- const issueRows=useMemo(()=>issues?flaggedRows(issues):new Set<number>(),[issues]);
  const chosenCampaign=campaigns.find(c=>c.campaign_id===campaignId)||null;
- const remember=()=>{if(sheet)setHistory(h=>[...h.slice(-19),{sheet,excluded}]);setEdited(true)};
- const undo=()=>{const last=history.at(-1);if(!last)return;setSheet(last.sheet);setExcluded(last.excluded);setHistory(h=>h.slice(0,-1))};
+
+ const lastContacts=useRef('');
+ useEffect(()=>{
+  if(!saved||step!=='sheet'||!sheet||!edited||sheetSave==='conflict')return;
+  const body=contactsKey(sheet.headers,sheet.rows,excluded);
+  if(body===lastContacts.current)return;
+  setSheetSave('saving');
+  const t=setTimeout(async()=>{
+   try{
+    const cur=await getSavedSheet(saved.sheetId);
+    if(lastContacts.current&&cur.contacts&&contactsKey(cur.contacts.headers,cur.contacts.rows,cur.contacts.excluded||[])!==lastContacts.current){setSheetSave('conflict');return}
+    const next=await saveSheetPatch(cur,{contacts:{headers:sheet.headers,rows:sheet.rows,excluded:[...excluded],outcomes:cur.contacts?.outcomes||outcomes,creditsUsed:cur.contacts?.creditsUsed??null}},null);
+    lastContacts.current=body;setSaved(next);setSheetSave('saved');setSheetSavedAt(next.updatedAt);
+   }catch(e){setSheetSave((e as {status?:number}).status===409?'conflict':'error');setError(e instanceof Error?e.message:'Could not save the sheet')}
+  },1500);
+  return()=>clearTimeout(t);
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[sheet,excluded,step,saved?.sheetId,edited]);
+ const sheetSaveLabel=()=>sheetSave==='saving'?'Saving…':sheetSave==='conflict'?'Not saved: changed elsewhere':sheetSave==='error'?'Not saved':sheetSave==='saved'?'Saved'+(sheetSavedAt?' '+new Date(sheetSavedAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):''):'';
 
  const openSheet=async(e:FormEvent)=>{e.preventDefault();setError('');setNotice('');
   if(source==='list'){
@@ -105,7 +107,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   const bad=acceptedCleanerFile(rawFile.name,rawFile.size)||acceptedCleanerFile(mapFile.name,mapFile.size);if(bad)return setError(bad);
   if(!clientId||!cleanSettingsOk())return setError('Choose the client, manufacturing process and an email percentage from 0 to 100.');
   if(!rawFile)return;
-  try{setBusy(true);setSheet(readSheet(await rawFile.arrayBuffer(),rawFile.name));setExcluded(new Set());setHistory([]);setEdited(false);setPage(0);setSelected(null);setStep('sheet');
+  try{setBusy(true);setSheet(readSheet(await rawFile.arrayBuffer(),rawFile.name));setExcluded(new Set());setEdited(false);setStep('sheet');
    localStorage.setItem('lynx-coe-cleaner-process',process.trim());localStorage.setItem('lynx-coe-cleaner-email',emailPct.trim())}
   catch(err){setError(err instanceof Error?err.message:'Could not read the RAW file.')}finally{setBusy(false)}
  };
@@ -116,7 +118,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
    setSaved(s);setSource('list');setClientId(String(s.clientId));setCampaignId(s.campaignId||'');setOutcomes(s.contacts?.outcomes||[]);setJob(null);
    if(s.status==='CONTACTS_FOUND'&&s.contacts?.rows.length){
     const contacts:Sheet={name:'RAW_DATA',headers:s.contacts.headers,rows:s.contacts.rows};
-    setSheet(contacts);setRawFile(new File([sheetToXlsx(contacts)],'company-list-contacts.xlsx'));setExcluded(new Set());setHistory([]);setEdited(true);setPage(0);setSelected(null);setStep('sheet');
+    setSheet(contacts);setRawFile(new File([sheetToXlsx(contacts)],'company-list-contacts.xlsx'));lastContacts.current=contactsKey(s.contacts.headers,s.contacts.rows,s.contacts.excluded||[]);setExcluded(new Set((s.contacts.excluded||[]).filter((i:number)=>i<contacts.rows.length)));setSheetSave('saved');setSheetSavedAt(s.updatedAt);setEdited(true);setStep('sheet');
     setNotice('Opened "'+s.name+'" at Check sheet · '+contactSourceLine(contacts,s.contacts.creditsUsed)+'.');
    }else{setSheet(null);setStep('companies')}
   }catch(err){setError(err instanceof Error?err.message:'Could not open the sheet')}finally{setBusy(false)}
@@ -176,7 +178,8 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
  const applyContacts=(r:{sheet:Sheet;outcomes:CompanyOutcome[];seamlessWaiting:number;creditsUsed:number|null})=>{
   setOutcomes(r.outcomes);
   if(!r.sheet.rows.length){setNotice('No contacts found yet.'+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));return}
-  setSheet(r.sheet);setRawFile(new File([sheetToXlsx(r.sheet)],'company-list-contacts.xlsx'));setExcluded(new Set());setHistory([]);setEdited(true);setPage(0);setSelected(null);setStep('sheet');
+  lastContacts.current=saved?contactsKey(r.sheet.headers,r.sheet.rows):'';setSheetSave(saved?'saved':'');
+  setSheet(r.sheet);setRawFile(new File([sheetToXlsx(r.sheet)],'company-list-contacts.xlsx'));setExcluded(new Set());setEdited(true);setStep('sheet');
   setNotice(contactSourceLine(r.sheet,r.creditsUsed)+'. Ready to check.'+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));
  };
  const reset=()=>{setStep('setup');setOutcomes([]);setJob(null);setSheet(null);setRawFile(null);setMapFile(null);setSaved(null);setSheetName('');setNotice('');setError('');setListReload(n=>n+1)};
@@ -210,28 +213,14 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   </form>}
   {step==='companies'&&<CompanyListContacts key={saved?.sheetId??'new'} clientId={Number(clientId)} campaignId={campaignId} saved={saved} onSaved={s=>setSaved(s)} onReady={applyContacts}/>}
   {outcomes.length>0&&(step==='companies'||step==='sheet')&&<details open className={panel}><summary className="text-sm font-semibold">Company results ({outcomes.length})</summary><ul className="text-xs space-y-1">{outcomes.map((o,i)=><li key={i}><strong>{o.company||o.domain||'(no name)'}</strong> · {o.domain||'no website'} · <span className={/skipped|waiting|failed/i.test(o.note)?'text-rose-700':''}>{o.note}</span></li>)}</ul></details>}
-  {step==='sheet'&&sheet&&issues&&<div className={panel}>
-   <div className="ss-split"><div><h3 className="font-semibold">{rawFile?.name} · {sheet.name}</h3><p className="text-xs text-muted-foreground">{sheet.rows.length-excluded.size} of {sheet.rows.length} rows kept · {issueRows.size} flagged{edited?' · edited':''}</p></div>
-    <div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={!history.length} onClick={undo}><Undo2 size={14}/>Undo</button><label className="text-xs flex items-center gap-1"><input type="checkbox" checked={onlyIssues} onChange={e=>{setOnlyIssues(e.target.checked);setPage(0)}}/>Flagged rows only</label></div></div>
-   <div className="grid gap-2 sm:grid-cols-6 text-xs">{([['Missing company',issues.missingCompany],['Missing website',issues.missingDomain],['Missing email',issues.missingEmail],['Invalid email',issues.invalidEmail],['Duplicate email',issues.duplicateEmail],...(issues.doNotCall.length?[['Do-Not-Call phone',issues.doNotCall] as const]:[])] as const).map(([k,v])=><div key={k} className="rounded-xl border border-border p-2"><div className="text-muted-foreground">{k}</div><strong>{v.length}</strong></div>)}</div>
-   <div className="flex flex-wrap items-end gap-2">
-    {selected?<><span className="text-xs">Row {selected[0]+1} · {sheet.headers[selected[1]]||'Column '+(selected[1]+1)}</span><input className={field+' flex-1 min-w-40'} aria-label="Cell value" value={cellValue} onChange={e=>setCellValue(e.target.value)}/><button className={btn} type="button" onClick={()=>{remember();setSheet(setCell(sheet,selected[0],selected[1],cellValue))}}>Apply</button></>:<span className="text-xs text-muted-foreground">Click a cell to edit it. Untick a row to leave it out.</span>}
-   </div>
-   <div className="flex flex-wrap items-end gap-2">
-    <button className={btn} type="button" onClick={()=>{const r=cleanText(sheet);if(r.count){remember();setSheet(r.sheet)}setNotice(r.count+' cell(s) tidied.')}}>Clean text</button>
-    <button className={btn} type="button" disabled={!issues.duplicateEmail.length} onClick={()=>{remember();setExcluded(new Set([...excluded,...issues.duplicateEmail]))}}>Leave out duplicate emails</button>
-    <label className="grid gap-1 text-xs">Find<input className={field+' w-32'} value={find} onChange={e=>setFind(e.target.value)}/></label><label className="grid gap-1 text-xs">Replace with<input className={field+' w-32'} value={replace} onChange={e=>setReplace(e.target.value)}/></label>
-    <label className="grid gap-1 text-xs">In<select className={field} value={findColumn} onChange={e=>setFindColumn(e.target.value)}><option value="-1">All columns</option>{sheet.headers.map((h,i)=><option key={i} value={i}>{h||'Column '+(i+1)}</option>)}</select></label>
-    <button className={btn} type="button" disabled={!find} onClick={()=>{const r=findReplace(sheet,find,replace,Number(findColumn));if(r.count){remember();setSheet(r.sheet)}setNotice(r.count+' match(es) replaced.')}}>Replace all</button>
-   </div>
-   <div className="flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs">Duplicate check on<select multiple className={field+' h-20'} value={dupColumns.map(String)} onChange={e=>setDupColumns([...e.target.selectedOptions].map(o=>Number(o.value)))}>{sheet.headers.map((h,i)=><option key={i} value={i}>{h||'Column '+(i+1)}</option>)}</select></label>
-    <button className={btn} type="button" disabled={!dupColumns.length} onClick={()=>{const later=laterDuplicates(sheet,dupColumns,excluded);if(later.length){remember();setExcluded(new Set([...excluded,...later]))}setNotice(later.length+' later duplicate row(s) left out.')}}>Leave out later duplicates</button></div>
-   <Grid sheet={sheet} excluded={excluded} issues={issueRows} onlyIssues={onlyIssues} page={page} selected={selected} onSelect={(r,c)=>{setSelected([r,c]);setCellValue(String(sheet.rows[r][c]??''))}} onToggle={r=>{remember();const n=new Set(excluded);if(n.has(r))n.delete(r);else n.add(r);setExcluded(n)}}/>
-   <div className="flex flex-wrap items-center gap-2 text-xs"><button className={btn} type="button" disabled={page===0} onClick={()=>setPage(p=>p-1)}>Previous</button><span>Page {page+1} of {Math.max(1,Math.ceil((onlyIssues?issueRows.size:sheet.rows.length)/PAGE))}</span><button className={btn} type="button" disabled={(page+1)*PAGE>=(onlyIssues?issueRows.size:sheet.rows.length)} onClick={()=>setPage(p=>p+1)}>Next</button></div>
+  {step==='sheet'&&sheet&&<div className={panel}>
+   {saved&&<p className="text-xs text-muted-foreground">One combined sheet: contacts from our data and from Seamless together. Edits save to "{saved.name}" so you can come back; Clean always runs on this edited sheet.</p>}
+   <CoeSheetEditor state={{sheet,excluded}} onChange={n=>{setSheet(n.sheet);setExcluded(n.excluded);setEdited(true)}} fileLabel={(saved?saved.name:rawFile?.name)||'sheet'} status={saved?sheetSaveLabel():null}/>
+   {sheetSave==='conflict'&&<p role="alert" className="ss-error">Someone else changed this sheet. <button className={btn} type="button" onClick={()=>saved&&void openSaved(saved.sheetId)}>Reload it</button></p>}
    <p className="text-xs text-muted-foreground">These are quick checks only. CHUCK's Cleaner still applies every removal rule.</p>
    {source==='list'&&<div className="grid gap-3 sm:grid-cols-2">{cleanSettings()}<label className="grid gap-1 text-xs">AI Domain Mapping file<input className={field} type="file" accept={ACCEPTED_CLEANER_FILES} onChange={e=>setMapFile(e.target.files?.[0]||null)}/></label></div>}
-   {saved&&<button className={btn} type="button" disabled={busy} onClick={()=>setStep('companies')}>Back to the company list</button>}
-   <button className="ss-primary" type="button" disabled={busy||sheet.rows.length===excluded.size} onClick={()=>void runClean()}><Upload size={14}/>{busy?'Uploading…':'Clean with CHUCK'}</button>
+   <div className="flex flex-wrap gap-2">{saved&&<button className={btn} type="button" disabled={busy} onClick={()=>setStep('companies')}>Back to the company list</button>}
+   <button className="ss-primary" type="button" disabled={busy||!sheet.rows.length||sheet.rows.length===excluded.size||sheetSave==='saving'} onClick={()=>void runClean()}><Upload size={14}/>{busy?'Uploading…':'Clean with CHUCK'}</button></div>
   </div>}
   {step==='cleaning'&&<div className={panel}><p role="status"><RefreshCw size={14} className="inline animate-spin"/> Cleaning with CHUCK… this usually takes under a minute.</p></div>}
   {(step==='ready'||step==='saved')&&s&&job&&<div className={panel}>

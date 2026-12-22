@@ -272,3 +272,35 @@ test('contact source headline and Source-first display keep the RAW order',()=>{
  assert.deepEqual(readSheet(sheetToXlsx(sheet),'x.xlsx').headers,CONTACT_RAW_HEADERS,'file order unchanged')
  assert.deepEqual(displayColumns(['A','B']),[0,1])
 })
+
+import {sortSheet,fillDown,filterRows,addRow,deleteRows,appendSheet,pastedSheet,contactsKey} from '../src/features/operations/coe-cleaner-model.ts'
+
+test('combined sheet tools: sort keeps unticked rows with their data; blanks sort last; numbers sort as numbers',()=>{
+ const sheet={name:'RAW_DATA',headers:['Name','Rows','Source'],rows:[['Cy','10','COE Master'],['ada','9','Seamless API'],['','2','COE Master'],['Ben','100','COE Master']]}
+ const up=sortSheet({sheet,excluded:new Set([1])},0,1)
+ assert.deepEqual(up.sheet.rows.map(r=>r[0]),['ada','Ben','Cy',''])
+ assert.deepEqual([...up.excluded],[0],'ada stays unticked')
+ const down=sortSheet({sheet,excluded:new Set()},0,-1)
+ assert.deepEqual(down.sheet.rows.map(r=>r[0]),['Cy','Ben','ada',''],'blank still last')
+ assert.deepEqual(sortSheet({sheet,excluded:new Set()},1,1).sheet.rows.map(r=>r[1]),['2','9','10','100'])
+})
+
+test('combined sheet tools: fill down, filter, add and delete rows, paste and import by header',()=>{
+ const sheet={name:'RAW_DATA',headers:['Company Name','Email 1','Source'],rows:[['Acme','a@acme.com','COE Master'],['','b@acme.com','COE Master'],['Beta','c@beta.com','Seamless API'],['','d@beta.com','Seamless API']]}
+ const f=fillDown(sheet,0)
+ assert.equal(f.count,2);assert.deepEqual(f.sheet.rows.map(r=>r[0]),['Acme','Acme','Beta','Beta'])
+ assert.deepEqual(filterRows(sheet,'beta'),[2,3]);assert.deepEqual(filterRows(sheet,'seamless',2),[2,3]);assert.deepEqual(filterRows(sheet,'ours',2),[0,1],'matches the Ours label');assert.deepEqual(filterRows(sheet,''),[0,1,2,3])
+ const added=addRow({sheet,excluded:new Set([3])});assert.equal(added.sheet.rows.length,5);assert.deepEqual(added.sheet.rows[4],['','',''])
+ const del=deleteRows({sheet,excluded:new Set([1,3])},new Set([1]));assert.equal(del.sheet.rows.length,3);assert.deepEqual([...del.excluded],[2],'row 3 moved up to 2 and stays unticked')
+ const pasted=pastedSheet(sheet,'Email 1\tCompany Name\tExtra\nz@zed.com\tZed\tx\n')
+ const ap=appendSheet(sheet,pasted);assert.equal(ap.count,1);assert.deepEqual(ap.sheet.rows[4],['Zed','z@zed.com','']);assert.deepEqual(ap.unmatched,['Extra'])
+ const raw=appendSheet(sheet,pastedSheet(sheet,'Yo\ty@yo.com\tCOE Master'));assert.deepEqual(raw.sheet.rows[4],['Yo','y@yo.com','COE Master'],'no header line: columns in order')
+ const imported=appendSheet(sheet,readSheet(sheetToXlsx({name:'X',headers:['Company Name','Email 1'],rows:[['Imp','i@imp.com']]}),'x.xlsx'))
+ assert.deepEqual(imported.sheet.rows[4],['Imp','i@imp.com',''])
+})
+
+test('contactsKey matches how CHUCK stores a sheet, so a round trip is not a conflict',()=>{
+ const rows=[['Ada ',12,'COE Master']]
+ assert.equal(contactsKey(['First Name','Phone','Source'],rows,new Set([0])),contactsKey(['First Name','Phone','Source'],[['Ada','12','COE Master']],[0]))
+ assert.notEqual(contactsKey(['A'],[['x']]),contactsKey(['A'],[['y']]))
+})
