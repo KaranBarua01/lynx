@@ -21,7 +21,7 @@
     "test:stage3-admin": "node --experimental-strip-types --test src/integrations/admin-control/qbo-field-contract.test.mjs src/integrations/lynx-otp/admin-control-read.test.mjs src/integrations/lynx-otp/gateway.test.mjs src/integrations/lynx-otp/superadmin-policy.test.mjs",
     "test:sdrtl": "node --experimental-strip-types --test src/integrations/lynx-otp/sdrtl-management.test.mjs",
     "test:sdrtl-v2": "node --experimental-strip-types --test src/integrations/lynx-otp/sdrtl-v2.test.mjs src/features/sdrtl-control/org-access.test.mjs",
-    "test:operations": "node --experimental-strip-types --test src/integrations/operations/*.test.mjs operations/tests/*.test.mjs src/features/operations/*.test.mjs src/integrations/lynx-otp/pm-workspace.test.mjs && node --experimental-strip-types --test tests/coe-dashboard-gateway.test.mjs",
+    "test:operations": "node --experimental-strip-types --test src/integrations/operations/*.test.mjs operations/tests/*.test.mjs src/features/operations/*.test.mjs src/integrations/lynx-otp/pm-workspace.test.mjs && node --experimental-strip-types --test tests/coe-dashboard-gateway.test.mjs tests/coe-cleaner.test.mjs",
     "test:og": "node --experimental-strip-types --test tests/lynx-og-theme.test.mjs tests/lynx-og-navigation.test.mjs tests/lynx-og-workspaces.test.mjs tests/lynx-og-logo.test.mjs tests/lynx-og-preview.test.mjs tests/lynx-og-reference.test.mjs",
     "build:dual": "node scripts/build-lynx-dual.mjs"
   },

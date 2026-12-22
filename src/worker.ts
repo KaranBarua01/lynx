@@ -1,4 +1,5 @@
 import {handleCoeDashboard} from './integrations/coe-dashboard/gateway.ts'
+import {COE_CLEANER_PREFIX,handleCoeCleaner} from './integrations/coe-cleaner/gateway.ts'
 import {handleOgPreview} from './integrations/og-preview/gateway.ts'
 import {isPreviewPath} from './integrations/og-preview/policy.ts'
 import { checkCqiConnection } from './integrations/cqi/diagnostics.ts'
@@ -62,6 +63,7 @@ async function dispatch(request: Request, env: Env, ctx?:ExecutionContext): Prom
 
     // Independent passwordless identity layer; existing private APIs stay role-gated.
     if(pathname==='/api/coe-dashboard')return handleCoeDashboard(request,env)
+    if(pathname.startsWith(COE_CLEANER_PREFIX))return handleCoeCleaner(request,env)
     if(pathname.startsWith('/api/lynx-auth/'))return handleLynxOtp(request,env)
 
     // SAGI reports are served by CHUCK via the private service binding; no raw API keys.

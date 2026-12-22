@@ -1,0 +1,121 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as XLSX from 'xlsx'
+import {handleCoeCleaner,coeCleanerUpstreamPath} from '../src/integrations/coe-cleaner/gateway.ts'
+import {readSheet,sheetToXlsx,qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,setCell,pickDelivery,acceptedCleanerFile,mergePending} from '../src/features/operations/coe-cleaner-model.ts'
+
+const JOB='lynx-00000000-0000-4000-8000-000000000001'
+const TOKEN='t'.repeat(40)
+const COOKIE='__Host-lynx-otp='+'a'.repeat(43)
+function env(calls=[]){
+ const now=Date.now()
+ return {
+  LYNX_SLACK_OTP_ENABLED:'true',LYNX_OTP_HASH_SECRET:'s'.repeat(40),LYNX_OTP_DISPATCH_TOKEN:'d'.repeat(40),
+  LYNX_OTP_RATE_LIMITER:{async limit(){return {success:true}}},CHUCK_OTP_DELIVERY:{async fetch(){return new Response('{}')}},
+  CHUCK_INSIGHTS_INTERNAL_TOKEN:TOKEN,
+  injcoedb:{prepare(){return {bind(){return this},async first(){return {public_id:'emp_1',slack_member_id:'U0COE',display_name:'Test COE',role:'coe',active:1,token_hash:'x',created_ms:now-1000,idle_expires_ms:now+3600000,absolute_expires_ms:now+7200000,last_active_ms:now,revoked_ms:null}}}}},
+  CHUCK_DATA_ENGINE:{async fetch(r){calls.push({url:r.url,method:r.method,headers:Object.fromEntries(r.headers),body:r.body?await r.arrayBuffer():null});return r.url.includes('/file?')?new Response('a,b',{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="x.csv"','X-Secret':'no'}}):Response.json({ok:true,job:{jobId:JOB,status:'READY'}})}}
+ }
+}
+const url=p=>'https://lynx.example/api/coe-cleaner/'+p
+
+test('Cleaner gateway only forwards known actions with strict parameters',()=>{
+ assert.equal(coeCleanerUpstreamPath('options',new URLSearchParams()),'/v1/coe/lynx-cleaner/options')
+ assert.equal(coeCleanerUpstreamPath('status',new URLSearchParams({job:JOB})),'/v1/coe/lynx-cleaner/status?job='+JOB)
+ assert.equal(coeCleanerUpstreamPath('file',new URLSearchParams({job:JOB,kind:'csv'})),'/v1/coe/lynx-cleaner/file?job='+JOB+'&kind=csv')
+ assert.equal(coeCleanerUpstreamPath('file',new URLSearchParams({job:JOB,kind:'pdf'})),null)
+ assert.equal(coeCleanerUpstreamPath('status',new URLSearchParams({job:'../etc'})),null)
+ assert.equal(coeCleanerUpstreamPath('status',new URLSearchParams({job:JOB,extra:'1'})),null)
+ assert.equal(coeCleanerUpstreamPath('options',new URLSearchParams({x:'1'})),null)
+ assert.equal(coeCleanerUpstreamPath('delete',new URLSearchParams()),null)
+})
+
+test('Cleaner gateway refuses wrong methods, cross-origin writes and missing sign-in',async()=>{
+ assert.equal((await handleCoeCleaner(new Request(url('nope')),env())).status,404)
+ assert.equal((await handleCoeCleaner(new Request(url('start')),env())).status,405)
+ assert.equal((await handleCoeCleaner(new Request(url('save?job='+JOB),{method:'POST'}),env())).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('save?job='+JOB),{method:'POST',headers:{Origin:'https://evil.example'}}),env())).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('options')),env())).status,401)
+ const noEngine={...env(),CHUCK_DATA_ENGINE:undefined}
+ assert.equal((await handleCoeCleaner(new Request(url('options'),{headers:{Cookie:COOKIE}}),noEngine)).status,503)
+})
+
+test('Cleaner gateway passes the session hash and token to CHUCK, never to the browser',async()=>{
+ const calls=[]
+ const res=await handleCoeCleaner(new Request(url('status?job='+JOB),{headers:{Cookie:COOKIE}}),env(calls))
+ assert.equal(res.status,200)
+ assert.equal(calls[0].url,'https://chuck-data-engine.internal/v1/coe/lynx-cleaner/status?job='+JOB)
+ assert.equal(calls[0].headers['x-chuck-insights-token'],TOKEN)
+ assert.match(calls[0].headers['x-lynx-session-hash'],/^[a-f0-9]{64}$/)
+ const body=await res.text()
+ assert.doesNotMatch(body,new RegExp(TOKEN))
+ assert.equal(res.headers.get('Cache-Control'),'private, no-store')
+ const file=await handleCoeCleaner(new Request(url('file?job='+JOB+'&kind=csv'),{headers:{Cookie:COOKIE}}),env())
+ assert.equal(file.headers.get('Content-Disposition'),'attachment; filename="x.csv"')
+ assert.equal(file.headers.get('X-Secret'),null)
+})
+
+test('Cleaner gateway forwards multipart uploads and refuses oversized ones',async()=>{
+ const calls=[]
+ const form=new FormData();form.set('raw',new File(['a'],'raw.csv'));form.set('mapping',new File(['b'],'map.csv'));form.set('clientId','2001')
+ const upload=new Request(url('start'),{method:'POST',body:form,headers:{Origin:'https://lynx.example',Cookie:COOKIE}})
+ const res=await handleCoeCleaner(upload,env(calls))
+ assert.equal(res.status,200)
+ assert.match(calls[0].headers['content-type'],/^multipart\/form-data; boundary=/)
+ assert.ok(calls[0].body.byteLength>0)
+ const big=new Request(url('start'),{method:'POST',body:'x',headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'multipart/form-data; boundary=x','Content-Length':String(30*1024*1024)}})
+ assert.equal((await handleCoeCleaner(big,env())).status,413)
+ const json=new Request(url('start'),{method:'POST',body:'{}',headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'application/json'}})
+ assert.equal((await handleCoeCleaner(json,env())).status,415)
+})
+
+function rawBook(){
+ const wb=XLSX.utils.book_new()
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Notes'],['ignore']]),'README')
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([
+  ['First Name','Company Name','Website','Email 1','Contact Phone 1'],
+  ['Ada','  Harbor   Pump ','harborpump.example','ada@harborpump.example',3125550101],
+  ['Grace','','ridge.example','not-an-email',2065550102],
+  ['Alan','Westfield','','ADA@harborpump.example',''],
+  ['Ada','  Harbor   Pump ','harborpump.example','ada@harborpump.example',3125550101]
+ ]),'RAW_DATA')
+ return new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}))
+}
+
+test('pre-clean sheet reads RAW_DATA, flags quality issues and keeps cell types on export',()=>{
+ const sheet=readSheet(rawBook(),'raw.xlsx')
+ assert.equal(sheet.name,'RAW_DATA')
+ assert.deepEqual(sheet.headers,['First Name','Company Name','Website','Email 1','Contact Phone 1'])
+ const f=qualityFlags(sheet)
+ assert.deepEqual(f.missingCompany,[1]);assert.deepEqual(f.missingDomain,[2]);assert.deepEqual(f.invalidEmail,[1]);assert.deepEqual(f.duplicateEmail,[2,3])
+ assert.deepEqual([...flaggedRows(qualityFlags(sheet,new Set([3])))].sort(),[1,2])
+ const out=readSheet(sheetToXlsx(sheet,new Set([3])),'x.xlsx')
+ assert.equal(out.name,'RAW_DATA');assert.equal(out.rows.length,3)
+ assert.equal(typeof out.rows[0][4],'number','phone numbers stay numbers')
+})
+
+test('pre-clean tools: duplicates, find and replace, clean text and cell edit',()=>{
+ const sheet=readSheet(rawBook(),'raw.xlsx')
+ assert.deepEqual(laterDuplicates(sheet,[0,3]),[3])
+ assert.deepEqual(laterDuplicates(sheet,[]),[])
+ const r=findReplace(sheet,'HARBOR','Harbour',1)
+ assert.equal(r.count,2);assert.equal(r.sheet.rows[0][1],'  Harbour   Pump ');assert.equal(r.sheet.rows[0][2],'harborpump.example')
+ assert.equal(findReplace(sheet,'a.b','x').count,0,'literal, not regex')
+ const c=cleanText(sheet)
+ assert.equal(c.sheet.rows[0][1],'Harbor Pump');assert.equal(c.sheet.rows[0][4],3125550101)
+ assert.equal(setCell(sheet,1,1,'Ridge Valve').rows[1][1],'Ridge Valve');assert.equal(sheet.rows[1][1],'')
+})
+
+test('file checks, weekly delivery choice and pending list',()=>{
+ assert.equal(acceptedCleanerFile('a.xlsx',10),'')
+ assert.match(acceptedCleanerFile('a.pdf',10),/Use an/)
+ assert.match(acceptedCleanerFile('a.csv',11*1024*1024),/10 MB/)
+ const cycles=[{recordVersion:3,cycle:{cycleNumber:1,state:'COMPLETED',deliveries:[]}},{recordVersion:7,cycle:{cycleNumber:2,state:'ACTIVE',deliveries:[{id:'w3',week:3,status:'PENDING'},{id:'w1',week:1,status:'COMPLETED'},{id:'w2',week:2,status:'IN_PROGRESS'}]}}]
+ assert.deepEqual(pickDelivery(cycles),{cycleNumber:2,expectedVersion:7,deliveryId:'w2'})
+ cycles[1].cycle.deliveries.forEach(d=>{d.status='COMPLETED'})
+ assert.equal(pickDelivery(cycles).deliveryId,'w3','all done: extra sheet on the latest week')
+ assert.equal(pickDelivery([{recordVersion:1,cycle:{cycleNumber:1,state:'CANCELLED',deliveries:[]}}]),null)
+ const old={jobId:'a',campaignId:null,clientId:1,createdAt:new Date(Date.now()-20*86400000).toISOString()}
+ const list=mergePending([old,{jobId:'b',campaignId:'c',clientId:1,createdAt:new Date().toISOString()}],{jobId:'b',campaignId:'c',clientId:1,createdAt:new Date().toISOString(),done:true})
+ assert.deepEqual(list.map(x=>[x.jobId,!!x.done]),[['b',true]])
+})
