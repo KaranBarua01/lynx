@@ -55,21 +55,31 @@ const accessRolesCanonicalSql =
  accessRolesSql.replace('FROM org_people p ','FROM v_canonical_org_people_current p ')
 // Stage 3: one read model over new admin_event_log_v1 plus immutable legacy mapping_audit_log.
 // No raw legacy LYNX/Domain audit table lookups; view presence is required.
-const unifiedAuditSql=
+// Audit sources only Super Admins may list (CHUCK_ANONYMOUS: Karan, 22 Dec 2026). The rows stay
+// in the append-only ledger; everyone else gets them filtered out of lists and counts here.
+export const SUPER_ADMIN_ONLY_AUDIT_SOURCES=Object.freeze(['CHUCK_ANONYMOUS'])
+const restrictedSql=SUPER_ADMIN_ONLY_AUDIT_SOURCES.map(x=>"'"+x+"'").join(',')
+const unifiedAuditSql=(superAdmin:boolean)=>
  'SELECT v.event_id,v.request_id,v.actor_member_id,v.entity_type,v.entity_key,'+
  'v.action,v.source_system,v.before_json,v.after_json,v.reason,v.recorded_at_utc '+
  'FROM v_admin_history_unified_v1 v '+
- "WHERE v.source_system<>'LEGACY_MAPPING' OR NOT EXISTS ("+
+ "WHERE (v.source_system<>'LEGACY_MAPPING' OR NOT EXISTS ("+
  'SELECT 1 FROM admin_event_log_v1 e WHERE e.request_id=v.request_id '+
- 'AND e.event_sequence=v.event_sequence) '+
+ 'AND e.event_sequence=v.event_sequence)) '+
+ (superAdmin?'':'AND v.source_system NOT IN ('+restrictedSql+') ')+
  'ORDER BY v.recorded_at_utc DESC,v.event_id DESC LIMIT 121'
+async function adminEventCount(db:D1Database,superAdmin:boolean){
+ const row=await db.prepare('SELECT COUNT(*) AS n FROM admin_event_log_v1'+
+  (superAdmin?'':' WHERE source_system NOT IN ('+restrictedSql+')')).first<{n:number}>()
+ return Number(row?.n||0)
+}
 async function rows(db:D1Database,sql:string):Promise<Row[]>{
  const output=await db.prepare(sql).all<Row>()
  if(!output.success)throw Error('Database query failed')
  return output.results||[]
 }
 async function count(db:D1Database,table:
- 'account_team_mapping'|'org_people'|'sdr_reporting_mapping'|'v_canonical_account_team_current'|'v_canonical_org_people_current'|'v_canonical_sdr_reporting_current'|'admin_event_log_v1'|'mapping_audit_log'){
+ 'account_team_mapping'|'org_people'|'sdr_reporting_mapping'|'v_canonical_account_team_current'|'v_canonical_org_people_current'|'v_canonical_sdr_reporting_current'|'mapping_audit_log'){
  const row=await db.prepare('SELECT COUNT(*) AS n FROM '+table).first<{n:number}>()
  return Number(row?.n||0)
 }
@@ -113,7 +123,7 @@ function fromUnifiedAudit(row:Row){
  }
 }
 export async function getAdminControlSnapshot(db:D1Database,operatorId:string,
- {canonical=false}:{canonical?:boolean}={}){
+ {canonical=false,superAdmin=false}:{canonical?:boolean,superAdmin?:boolean}={}){
  const [accountRows,peopleRows,sdrRows,allAccounts,allPeople,allSdrs,hasAudit,hasMappingAudit]=
   await Promise.all([
    rows(db,canonical?accountCanonicalSql:accountSql),
@@ -149,7 +159,7 @@ export async function getAdminControlSnapshot(db:D1Database,operatorId:string,
  const atls=people.filter(x=>x.role==='ATL'&&bool(x.active))
   .map(x=>({memberId:x.member_id,name:x.name}))
  const [auditTotal,mappingAuditTotal]=await Promise.all([
-  hasAudit?count(db,'admin_event_log_v1'):Promise.resolve(null),
+  hasAudit?adminEventCount(db,superAdmin):Promise.resolve(null),
   hasMappingAudit?count(db,'mapping_audit_log'):Promise.resolve(null)
  ])
  return {
@@ -170,7 +180,7 @@ export async function getAdminControlSnapshot(db:D1Database,operatorId:string,
   }
  }
 }
-export async function getAdminControlAudit(db:D1Database){
+export async function getAdminControlAudit(db:D1Database,{superAdmin=false}:{superAdmin?:boolean}={}){
  const [hasAdmin,hasMapping,ready]=await Promise.all([
   hasTable(db,'admin_event_log_v1'),hasTable(db,'mapping_audit_log'),
   hasUnifiedAuditView(db)
@@ -181,7 +191,7 @@ export async function getAdminControlAudit(db:D1Database){
   mappingHistoryCount:null,historyTruncated:false
  }
  const [raw,adminCount,mappingCount]=await Promise.all([
-  rows(db,unifiedAuditSql),count(db,'admin_event_log_v1'),
+  rows(db,unifiedAuditSql(superAdmin)),adminEventCount(db,superAdmin),
   count(db,'mapping_audit_log')
  ])
  const events=short(raw,120).map(fromUnifiedAudit)

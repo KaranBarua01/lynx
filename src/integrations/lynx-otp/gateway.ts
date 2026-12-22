@@ -1182,13 +1182,15 @@ export async function handleLynxOtp(request:Request,env:OtpEnv,{
       !await grantedManagementRead(db,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'))
     return reply({ok:false,error:'Administrator access required'},403)
    const viewer=await grantedManagementRead(db,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true')
+   const superAdmin=exposed(found.row,false,
+    await grantedFullAdmin(db,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'),viewer).superAdmin
    const cookie=await refresh(found,env,now)
    if(!cookie)return reply({ok:false,error:'Session expired'},401)
    const result=path.endsWith('/snapshot')
     ?await getAdminControlSnapshot(db,'slack:'+found.row.slack_member_id,{
-      canonical:env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true'
+      canonical:env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true',superAdmin
     })
-    :await getAdminControlAudit(db)
+    :await getAdminControlAudit(db,{superAdmin})
    return reply({...result,viewerMode:viewer},200,{'Set-Cookie':cookie})
   }catch{
    return reply({ok:false,error:'Admin data temporarily unavailable'},503)
