@@ -185,3 +185,22 @@ test('COE data writes are same-origin JSON and reach CHUCK with the session',asy
  assert.equal((await handleCoeCleaner(new Request(url('data/bridge/apply'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
  assert.equal((await handleCoeCleaner(new Request(url('data/outreach/apply'),{method:'POST',body:'x',headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'text/plain'}}),env())).status,415)
 })
+
+function roleEnv(role,superAdmin,calls=[]){
+ const base=env(calls),now=Date.now()
+ return {...base,injcoedb:{prepare(sql){return {bind(){return this},async first(){
+  if(sql.includes('lynx_admin_full_grants'))return superAdmin?{allowed:1}:null
+  if(sql.includes('lynx_management_read_grants'))return null
+  return {public_id:'emp_1',slack_member_id:superAdmin?'U0AVDCE4CNB':'U0PM',display_name:'X',role,active:1,token_hash:'x',created_ms:now-1000,idle_expires_ms:now+3600000,absolute_expires_ms:now+7200000,last_active_ms:now,revoked_ms:null}
+ }}}}}
+}
+test('server rule: Super Admins may use the Cleaner and Find contacts, not COE data; other roles are refused',async()=>{
+ const calls=[]
+ assert.equal((await handleCoeCleaner(new Request(url('options'),{headers:{Cookie:COOKIE}}),roleEnv('pm',true,calls))).status,200)
+ assert.equal((await handleCoeCleaner(new Request(url('contacts/availability'),{headers:{Cookie:COOKIE}}),roleEnv('pm',true))).status,200)
+ assert.equal((await handleCoeCleaner(new Request(url('data/access'),{headers:{Cookie:COOKIE}}),roleEnv('pm',true))).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('options'),{headers:{Cookie:COOKIE}}),roleEnv('pm',false))).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('options'),{headers:{Cookie:COOKIE}}),roleEnv('sdr',false))).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('data/access'),{headers:{Cookie:COOKIE}}),roleEnv('coe_atl',false))).status,200)
+ assert.equal(calls.length,1,'refusals never reach CHUCK')
+})

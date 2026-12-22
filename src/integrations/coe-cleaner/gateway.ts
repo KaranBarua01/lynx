@@ -1,4 +1,4 @@
-import {currentLynxInsightsSession,type OtpEnv} from '../lynx-otp/gateway.ts'
+import {currentLynxInsightsSession,currentLynxOrgRole,currentLynxCampaignSuperAdmin,type OtpEnv} from '../lynx-otp/gateway.ts'
 
 /** LYNX Cleaner: a thin, same-origin proxy to CHUCK's existing Cleaner.
  * CHUCK re-checks the live COE session, client assignment and job owner on
@@ -48,6 +48,10 @@ export async function handleCoeCleaner(r:Request,env:OtpEnv):Promise<Response>{
  if(!upstream)return reply({ok:false,error:'Invalid request'},400)
  const sessionHash=await currentLynxInsightsSession(r,env)
  if(!sessionHash)return reply({ok:false,error:'Sign in to LYNX with Slack OTP'},401)
+ // Cleaner and Find contacts: COE team or a verified Super Admin. COE data actions: COE team only.
+ // CHUCK re-checks the same rules (and the client) on every call.
+ const coe=['coe','coe_atl','coe_tl'].includes(await currentLynxOrgRole(r,env)??'')
+ if(!coe&&(action.startsWith('data/')||!await currentLynxCampaignSuperAdmin(r,env)))return reply({ok:false,error:'Verified COE team member or Super Admin required'},403)
  if(!env.CHUCK_DATA_ENGINE?.fetch||!env.CHUCK_INSIGHTS_INTERNAL_TOKEN||env.CHUCK_INSIGHTS_INTERNAL_TOKEN.length<32)return reply({ok:false,error:'Cleaner unavailable'},503)
  const forward:Record<string,string>={'x-chuck-insights-token':env.CHUCK_INSIGHTS_INTERNAL_TOKEN,'x-lynx-session-hash':sessionHash}
  let body:ArrayBuffer|string|undefined
