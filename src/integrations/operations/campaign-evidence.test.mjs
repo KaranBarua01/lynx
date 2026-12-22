@@ -456,7 +456,8 @@ test('structured campaign creation commits planning receipts and audit atomicall
   assert.equal(task('LIST-01').status,'PENDING');
   const counts=()=>f.sql.prepare("SELECT record_type,count(*) n FROM campaign_records WHERE campaign_id=? GROUP BY record_type ORDER BY record_type").all(id);
   const initialCounts=counts();
-  assert.equal(f.sql.prepare("SELECT count(*) n FROM campaign_records WHERE campaign_id=? AND title='TASK_DELIVERABLE_CONFIRMED' AND record_type='EVENT'").get(id).n,2);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM campaign_records WHERE campaign_id=? AND title='TASK_DELIVERABLE_CONFIRMED' AND record_type='EVENT'").get(id).n,3,'two content receipts plus LIST-02 not required');
+  assert.equal(JSON.parse(task('LIST-02').payload_json).workflowReceipt.completionSource,'NOT_REQUIRED');assert.equal(task('LIST-02').status,'COMPLETED');
   const replay=await createCampaign(db,actor,request(),f.env);
   assert.equal(replay.status,200);assert.equal((await replay.json()).campaign_id,id);assert.deepEqual(counts(),initialCounts);
   // A D1 statement failure during initial completion must roll back the entire root,

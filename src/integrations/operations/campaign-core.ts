@@ -9,6 +9,8 @@ export function defaultCampaignTaskOwner(role:CampaignRole,creator:number,atl:nu
  return role==='COE'?coe:role==='ATL'?(atl??creator):creator;
 }
 export type CampaignTaskTemplate={code:string;stage:string;title:string;responsibility:CampaignRole;daysFromLaunch:number;requiresApproval:boolean};
+export const LIST_APPROVAL_NOT_REQUIRED='Not required: no list approval for now (Karan, 22 Dec 2026)';
+export const isNotRequiredTask=(payload:unknown)=>!!payload&&typeof payload==='object'&&(payload as {workflowReceipt?:{completionSource?:unknown}}).workflowReceipt?.completionSource==='NOT_REQUIRED';
 export const CAMPAIGN_TASKS:readonly CampaignTaskTemplate[]=[
  {code:'PLAN-01',stage:'Planning',title:'Finalize campaign objective and hypothesis',responsibility:'OWNER',daysFromLaunch:-10,requiresApproval:false},
  {code:'PLAN-02',stage:'Planning',title:'Confirm ICP, industry and geography',responsibility:'ATL',daysFromLaunch:-9,requiresApproval:false},

@@ -319,8 +319,9 @@ export async function weeklyLaunchReadiness(db:D1Database,env:ScheduleEnv,root:S
  }
  const initial=cycle.deliveries.find(d=>d.week===1);
  const accepted=initial?.submissions.filter(r=>r.verification?.status!=='REJECTED')??[];
+ // No list approval for now (Karan, 22 Dec 2026): an unverified initial workbook is not a readiness warning.
  if(!initial||!accepted.length||accepted.some(r=>r.verification?.status!=='VERIFIED')){
-  warnings.push('Current initial workbook verification outstanding');
+  // Nothing to check until an ATL chooses to verify.
  }else{
   try{
    const mappings=await db.prepare("SELECT record_id,payload_json FROM campaign_records WHERE campaign_id=? AND client_id=? AND record_type='METRIC' AND status='LINKED' AND record_id IN (SELECT value FROM json_each(?))").bind(root.campaign_id,root.client_id,JSON.stringify(accepted.map(r=>r.mappingRecordId))).all<{record_id:string;payload_json:string}>();

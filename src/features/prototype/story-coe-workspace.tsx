@@ -11,6 +11,7 @@ import type {CoeTaskCard} from './coe-linear-canvas-model';
 import {CampaignEvidencePanel} from '../operations/campaign-evidence-panel';
 import {CampaignAdminPanel} from '../operations/campaign-admin-panel';
 import {legacyBrief,type Brief} from '../../integrations/operations/campaign-content.ts';
+import {isNotRequiredTask} from '../../integrations/operations/campaign-core.ts';
 import {ResizableCanvas} from './resizable-canvas';
 import {campaignIdFromQuery,storyCampaignHref} from './story-client-workspace-model';
 import {canUseCoeWorkspace} from './story-paths';
@@ -45,7 +46,7 @@ function ResearchCanvas({detail,snapshot}:{detail:CampaignDetail;snapshot:Eviden
      <ArrowRight className="mt-16 text-muted-foreground" aria-hidden="true"/>
      <article className={panel}><span className="ss-kicker">02 / Prospect research</span><h3 className="font-semibold">{human(research?.status)}</h3><p className="text-xs">{research?.owner_name||'Unassigned'} · Due {date(research?.due_date)}</p><p className="text-sm">{snapshot?fmt(snapshot.metrics.preparedRows)+' prepared rows':'Evidence not loaded'}</p>{snapshot?.workbookUnavailable&&<p className="text-xs">Cleaner source unavailable.</p>}{books.map(e=><div key={e.link.record_id} className="rounded-xl border border-border p-3 text-xs space-y-1"><strong className="block break-words">{e.source?.label||'Source not verified'}</strong><div>#{e.link.sourceId} · {fmt(e.source?.preparedRows)} rows</div><div>{human(e.source?.sharing)} · {human(e.source?.verification)}</div></div>)}{snapshot&&!books.length&&<p className="text-xs text-muted-foreground">No mapped workbooks returned.</p>}{snapshot?.truncated&&<p className="text-xs">Evidence list is truncated.</p>}</article>
      <ArrowRight className="mt-16 text-muted-foreground" aria-hidden="true"/>
-     <article className={panel}><span className="ss-kicker">03 / ATL review</span><h3 className="font-semibold">{human(review?.status)}</h3><p className="text-xs">{review?.owner_name||'Unassigned'} · Due {date(review?.due_date)}</p><p className="text-sm">{gate?.validated?'Validated list review':gate?.historicalGap?'Review evidence changed; revalidate':gate?'Awaiting current validated approval':'Review evidence unavailable'}</p><div className="border-t border-border pt-3"><span className="ss-kicker">Launch</span><p>{human(detail.campaign.status)}</p><small>Planned {date(detail.campaign.due_date)} · Actual {date(txt(detail.campaign.payload.actualLaunchDate))}</small></div></article>
+     <article className={panel}><span className="ss-kicker">03 / ATL review</span><h3 className="font-semibold">{isNotRequiredTask(review?.payload)?'Not required':human(review?.status)}</h3><p className="text-xs">{review?.owner_name||'Unassigned'} · Due {date(review?.due_date)}</p><p className="text-sm">{gate?.validated?'Validated list review':gate?.historicalGap?'Review evidence changed; revalidate':gate?'Awaiting current validated approval':'Review evidence unavailable'}</p><div className="border-t border-border pt-3"><span className="ss-kicker">Launch</span><p>{human(detail.campaign.status)}</p><small>Planned {date(detail.campaign.due_date)} · Actual {date(txt(detail.campaign.payload.actualLaunchDate))}</small></div></article>
     </div>
    </div>
   </ResizableCanvas>

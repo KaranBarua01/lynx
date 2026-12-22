@@ -3,7 +3,7 @@
  *  No R2 bucket is created here: CAMPAIGN_ARCHIVE_BUCKET is an OPTIONAL future binding.
  */
 import {currentLynxCampaignSession,type OtpEnv} from '../lynx-otp/gateway.ts';
-import {CAMPAIGN_TASKS,isPortfolioManager,defaultCampaignTaskOwner,campaignBaseId,campaignCandidate,dateShift,numericId,storagePrefix,taskTransition,validDate,istParts,campaignVisibility,campaignClientRegisterQuery,type TaskState} from './campaign-core.ts';
+import {CAMPAIGN_TASKS,LIST_APPROVAL_NOT_REQUIRED,isPortfolioManager,defaultCampaignTaskOwner,campaignBaseId,campaignCandidate,dateShift,numericId,storagePrefix,taskTransition,validDate,istParts,campaignVisibility,campaignClientRegisterQuery,type TaskState} from './campaign-core.ts';
 
 import {normalizeBrief,normalizeScript,legacyBrief,SCRIPT_KINDS,type Brief,type ScriptKind} from './campaign-content.ts';
 import {campaignIntelligenceGaps} from './campaign-intelligence-import.ts';
@@ -387,9 +387,12 @@ export async function createCampaign(db:D1Database,actor:Actor,req:Request,env:C
    // exception or a simulation does not receive an employee attestation.
    const taskId=candidate+':TASK:'+task.code;
    const proof=initialSubmissions[task.code];
-   const receipt=proof?{policyVersion:1,fingerprint:proof.fingerprint,completedVersion:1,
+   // No list approval for now (Karan, 22 Dec 2026): LIST-02 starts completed as not required.
+   const notRequired=task.code==='LIST-02'?{policyVersion:1,fingerprint:'NOT_REQUIRED',completedVersion:1,actorUserId:actor.user_id,confirmedAt:stamp,
+    confirmation:LIST_APPROVAL_NOT_REQUIRED,completionSource:'NOT_REQUIRED'}:null;
+   const receipt=notRequired??(proof?{policyVersion:1,fingerprint:proof.fingerprint,completedVersion:1,
     actorUserId:proof.actorUserId,confirmedAt:stamp,confirmation:contentConfirmation[task.code as ContentCheckpoint],
-    briefVersion:1,completionSource:'CONTENT_SUBMISSION',submittedAtUtc:proof.submittedAtUtc}:null;
+    briefVersion:1,completionSource:'CONTENT_SUBMISSION',submittedAtUtc:proof.submittedAtUtc}:null);
    statements.push(db.prepare("INSERT INTO campaign_records"+
      "(record_id,campaign_id,client_id,record_type,title,owner_user_id,status,due_date,payload_json,created_by_user_id,record_version,updated_by_user_id) "+
      "VALUES (?,?,?,'TASK',?,?,?,?,?,?,?,?)")

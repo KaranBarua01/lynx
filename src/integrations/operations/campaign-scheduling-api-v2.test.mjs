@@ -186,7 +186,7 @@ test('standard weekly model: independent start, early and extra sheets, separate
   assert.equal(f.root(id+':TASK:LAUNCH-01').status,'COMPLETED');
   assert.equal(f.root(id+':TASK:LIST-01').status,'PENDING');
   const startAudit=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_START'").get(id);
-  assert.ok(JSON.parse(startAudit.payload_json).readinessWarnings.includes('Current initial workbook verification outstanding'));
+  assert.ok(!JSON.parse(startAudit.payload_json).readinessWarnings.includes('Current initial workbook verification outstanding'),'no list approval for now');
   const active=(await f.detail(id)).cycles[0].cycle;
   assert.equal(active.actualLaunchDate,today);
   assert.deepEqual(active.reviews.map(r=>r.forecastDue),[dateShift(today,14),dateShift(today,21)]);
@@ -354,7 +354,7 @@ test('launch audit includes completed strategy and content without blocking inde
  const event=f.sql.prepare("SELECT payload_json FROM campaign_records WHERE campaign_id=? AND record_type='EVENT' AND json_extract(payload_json,'$.action')='CAMPAIGN_WEEKLY_START'").get(id);
  const warnings=JSON.parse(event.payload_json).readinessWarnings;
  for(const title of ['Finalize campaign objective and hypothesis','Confirm ICP, industry and geography','Prepare campaign email copy','Prepare calling script'])assert.ok(!warnings.includes(title),title);
- assert.ok(warnings.includes('Current initial workbook verification outstanding'));
+ assert.ok(!warnings.includes('Current initial workbook verification outstanding'),'no list approval for now');
  assert.equal(f.root(id).status,'LIVE');
  }finally{f.sql.close()}
 });
