@@ -1,13 +1,14 @@
 import {useCallback,useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
 import {Download,FileSpreadsheet,RefreshCw,Undo2,Upload} from 'lucide-react';
 import {getResearchRegister,getCampaignSchedule,changeCampaignSchedule,changeCampaignEvidence,getCampaignDetail,updateCampaignTask,type ResearchRow} from '../operations/campaign-client';
+import {CompanyListContacts,type CompanyOutcome} from './story-coe-company-list';
 import {readSheet,sheetToXlsx,qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,setCell,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean} from '../operations/coe-cleaner-model';
 
 export type CleanerPrefill={clientId?:number;campaignId?:string}
 type Client={clientId:number;account:string;name:string}
 type Summary={client:string;campaign:string;tag:string;callRows:number;emailRows:number;qboRemoved:number;wrongNumbersRemoved:number;undeliveredEmailsRemoved:number;unmappedRowsPreserved:number;workbookFileName:string;csvFileName:string;warnings:string[]}
 type Job={jobId:string;status:'QUEUED'|'READY'|'FAILED'|'SAVED';error:string;summary:Summary|null;notificationSent:boolean;databaseQueued:boolean;import:{stage:string;status:string;canonicalWorkbookId:number|null}|null}
-type Step='setup'|'sheet'|'cleaning'|'ready'|'saved'
+type Step='setup'|'companies'|'sheet'|'cleaning'|'ready'|'saved'
 
 const btn='inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-40';
 const field='rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground';
@@ -60,6 +61,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
  const [clients,setClients]=useState<Client[]>([]),[loadError,setLoadError]=useState(''),[loading,setLoading]=useState(true);
  const [clientId,setClientId]=useState(''),[campaigns,setCampaigns]=useState<ResearchRow[]>([]),[campaignId,setCampaignId]=useState('');
  const [process,setProcess]=useState(()=>localStorage.getItem('lynx-coe-cleaner-process')||''),[emailPct,setEmailPct]=useState(()=>localStorage.getItem('lynx-coe-cleaner-email')||'');
+ const [source,setSource]=useState<'file'|'list'>('file'),[outcomes,setOutcomes]=useState<CompanyOutcome[]>([]);
  const [rawFile,setRawFile]=useState<File|null>(null),[mapFile,setMapFile]=useState<File|null>(null);
  const [sheet,setSheet]=useState<Sheet|null>(null),[history,setHistory]=useState<{sheet:Sheet;excluded:Set<number>}[]>([]),[excluded,setExcluded]=useState<Set<number>>(new Set());
  const [edited,setEdited]=useState(false),[onlyIssues,setOnlyIssues]=useState(false),[page,setPage]=useState(0),[selected,setSelected]=useState<[number,number]|null>(null),[cellValue,setCellValue]=useState('');
@@ -86,9 +88,11 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
  const undo=()=>{const last=history.at(-1);if(!last)return;setSheet(last.sheet);setExcluded(last.excluded);setHistory(h=>h.slice(0,-1))};
 
  const openSheet=async(e:FormEvent)=>{e.preventDefault();setError('');setNotice('');
-  if(!rawFile||!mapFile)return setError('Attach the RAW file and the AI Domain Mapping file.');
-  const bad=acceptedCleanerFile(rawFile.name,rawFile.size)||acceptedCleanerFile(mapFile.name,mapFile.size);if(bad)return setError(bad);
+  if((source==='file'&&!rawFile)||!mapFile)return setError(source==='file'?'Attach the RAW file and the AI Domain Mapping file.':'Attach the AI Domain Mapping file.');
+  const bad=(rawFile&&source==='file'?acceptedCleanerFile(rawFile.name,rawFile.size):'')||acceptedCleanerFile(mapFile.name,mapFile.size);if(bad)return setError(bad);
   if(!clientId||!process.trim()||emailPct.trim()===''||!(Number(emailPct)>=0&&Number(emailPct)<=100))return setError('Choose the client, manufacturing process and an email percentage from 0 to 100.');
+  if(source==='list'){localStorage.setItem('lynx-coe-cleaner-process',process.trim());localStorage.setItem('lynx-coe-cleaner-email',emailPct.trim());setOutcomes([]);setStep('companies');return}
+  if(!rawFile)return;
   try{setBusy(true);setSheet(readSheet(await rawFile.arrayBuffer(),rawFile.name));setExcluded(new Set());setHistory([]);setEdited(false);setPage(0);setSelected(null);setStep('sheet');
    localStorage.setItem('lynx-coe-cleaner-process',process.trim());localStorage.setItem('lynx-coe-cleaner-email',emailPct.trim())}
   catch(err){setError(err instanceof Error?err.message:'Could not read the RAW file.')}finally{setBusy(false)}
@@ -138,7 +142,13 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
    setNotice('Saved. #new_sheet was notified and the workbook is being added to the COE database.'+(campaignId?' The campaign task updates as soon as the import finishes.':''));
   }catch(err){setError(err instanceof Error?err.message:'Save failed.')}finally{setBusy(false)}
  };
- const reset=()=>{setStep('setup');setJob(null);setSheet(null);setRawFile(null);setMapFile(null);setNotice('');setError('')};
+ const applyContacts=(r:{sheet:Sheet;outcomes:CompanyOutcome[];seamlessWaiting:number;creditsUsed:number|null})=>{
+  setOutcomes(r.outcomes);
+  if(!r.sheet.rows.length){setNotice('No contacts found yet.'+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));return}
+  setSheet(r.sheet);setRawFile(new File([sheetToXlsx(r.sheet)],'company-list-contacts.xlsx'));setExcluded(new Set());setHistory([]);setEdited(true);setPage(0);setSelected(null);setStep('sheet');
+  setNotice(r.sheet.rows.length+' contacts ready to check.'+(r.creditsUsed!=null?' About '+r.creditsUsed+' Seamless credits used.':'')+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));
+ };
+ const reset=()=>{setStep('setup');setOutcomes([]);setJob(null);setSheet(null);setRawFile(null);setMapFile(null);setNotice('');setError('')};
 
  if(loading)return <p role="status">Loading the Cleaner…</p>;
  if(loadError)return <p role="alert" className="ss-error">{loadError}</p>;
@@ -146,7 +156,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
  const s=job?.summary;
  return <section className="space-y-4" data-story-section="coe-cleaner">
   <div className={panel}><div className="ss-split"><div><h2 className="text-lg font-semibold">Cleaner</h2><p className="text-xs text-muted-foreground">Same CHUCK Cleaner as Slack: the same rules, removals and #new_sheet message. The Slack Cleaner keeps working.</p></div>{step!=='setup'&&<button className={btn} type="button" disabled={busy} onClick={reset}>Start over</button>}</div>
-   <ol className="flex flex-wrap gap-2 text-xs" aria-label="Cleaner steps">{(['setup','sheet','cleaning','ready','saved'] as Step[]).map((k,i)=><li key={k} className={'rounded-full border border-border px-3 py-1'+(k===step?' bg-indigo-600 text-white':'')}>{i+1}. {({setup:'Choose files',sheet:'Check sheet',cleaning:'Cleaning',ready:'Review & save',saved:'Saved'})[k]}</li>)}</ol>
+   <ol className="flex flex-wrap gap-2 text-xs" aria-label="Cleaner steps">{(['setup','sheet','cleaning','ready','saved'] as Step[]).map((k,i)=><li key={k} className={'rounded-full border border-border px-3 py-1'+(k===step||(k==='setup'&&step==='companies')?' bg-indigo-600 text-white':'')}>{i+1}. {({setup:source==='list'?'Company list':'Choose files',companies:'',sheet:'Check sheet',cleaning:'Cleaning',ready:'Review & save',saved:'Saved'})[k]}</li>)}</ol>
   </div>
   {notice&&<p role="status" className="ss-status">{notice}</p>}{error&&<p role="alert" className="ss-error">{error}</p>}
   {step==='setup'&&<form className={panel} onSubmit={e=>void openSheet(e)}>
@@ -155,16 +165,19 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
     <label className="grid gap-1 text-xs">Campaign (optional)<select className={field} value={campaignId} onChange={e=>setCampaignId(e.target.value)} disabled={!clientId}><option value="">No campaign</option>{campaignId&&!chosenCampaign&&<option value={campaignId}>{campaignId}</option>}{campaigns.map(c=><option key={c.campaign_id} value={c.campaign_id}>{c.title} · {c.campaign_id}</option>)}</select><small className="text-muted-foreground">Picking a campaign completes its "Prepare prospect list" work when you save.</small></label>
     <label className="grid gap-1 text-xs">Manufacturing process<input className={field} required list="coe-cleaner-processes" maxLength={200} value={process} onChange={e=>setProcess(e.target.value)}/><datalist id="coe-cleaner-processes">{PROCESSES.map(p=><option key={p} value={p}/>)}</datalist></label>
     <label className="grid gap-1 text-xs">Email percentage<input className={field} required inputMode="numeric" pattern="(100|[1-9]?[0-9])" placeholder="60" value={emailPct} onChange={e=>setEmailPct(e.target.value.replace(/[^0-9]/g,'').slice(0,3))}/></label>
-    <label className="grid gap-1 text-xs">RAW file (Seamless export)<input className={field} type="file" accept={ACCEPTED_CLEANER_FILES} onChange={e=>setRawFile(e.target.files?.[0]||null)}/></label>
+    <fieldset className="grid gap-1 text-xs"><legend>Start from</legend><label className="flex items-center gap-2"><input type="radio" name="cleaner-source" checked={source==='list'} onChange={()=>setSource('list')}/>Paste a company list (find contacts)</label><label className="flex items-center gap-2"><input type="radio" name="cleaner-source" checked={source==='file'} onChange={()=>setSource('file')}/>Upload a RAW file (Seamless export)</label></fieldset>
+    {source==='file'&&<label className="grid gap-1 text-xs">RAW file (Seamless export)<input className={field} type="file" accept={ACCEPTED_CLEANER_FILES} onChange={e=>setRawFile(e.target.files?.[0]||null)}/></label>}
     <label className="grid gap-1 text-xs">AI Domain Mapping file<input className={field} type="file" accept={ACCEPTED_CLEANER_FILES} onChange={e=>setMapFile(e.target.files?.[0]||null)}/></label>
    </div>
    <p className="text-xs text-muted-foreground">Up to 10 MB each. Your sheet stays in this browser until you press Clean.</p>
-   <button className="ss-primary" type="submit" disabled={busy}><FileSpreadsheet size={14}/>{busy?'Reading…':'Open sheet'}</button>
+   <button className="ss-primary" type="submit" disabled={busy}><FileSpreadsheet size={14}/>{busy?'Reading…':source==='list'?'Next: company list':'Open sheet'}</button>
   </form>}
+  {step==='companies'&&<CompanyListContacts clientId={Number(clientId)} campaignId={campaignId} onReady={applyContacts}/>}
+  {outcomes.length>0&&(step==='companies'||step==='sheet')&&<details className={panel}><summary className="text-sm font-semibold">Company results ({outcomes.length})</summary><ul className="text-xs space-y-1">{outcomes.map((o,i)=><li key={i}><strong>{o.company||o.domain||'(no name)'}</strong> · {o.domain||'no website'} · <span className={/skipped|waiting|failed/i.test(o.note)?'text-rose-700':''}>{o.note}</span></li>)}</ul></details>}
   {step==='sheet'&&sheet&&issues&&<div className={panel}>
    <div className="ss-split"><div><h3 className="font-semibold">{rawFile?.name} · {sheet.name}</h3><p className="text-xs text-muted-foreground">{sheet.rows.length-excluded.size} of {sheet.rows.length} rows kept · {issueRows.size} flagged{edited?' · edited':''}</p></div>
     <div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={!history.length} onClick={undo}><Undo2 size={14}/>Undo</button><label className="text-xs flex items-center gap-1"><input type="checkbox" checked={onlyIssues} onChange={e=>{setOnlyIssues(e.target.checked);setPage(0)}}/>Flagged rows only</label></div></div>
-   <div className="grid gap-2 sm:grid-cols-5 text-xs">{([['Missing company',issues.missingCompany],['Missing website',issues.missingDomain],['Missing email',issues.missingEmail],['Invalid email',issues.invalidEmail],['Duplicate email',issues.duplicateEmail]] as const).map(([k,v])=><div key={k} className="rounded-xl border border-border p-2"><div className="text-muted-foreground">{k}</div><strong>{v.length}</strong></div>)}</div>
+   <div className="grid gap-2 sm:grid-cols-6 text-xs">{([['Missing company',issues.missingCompany],['Missing website',issues.missingDomain],['Missing email',issues.missingEmail],['Invalid email',issues.invalidEmail],['Duplicate email',issues.duplicateEmail],...(issues.doNotCall.length?[['Do-Not-Call phone',issues.doNotCall] as const]:[])] as const).map(([k,v])=><div key={k} className="rounded-xl border border-border p-2"><div className="text-muted-foreground">{k}</div><strong>{v.length}</strong></div>)}</div>
    <div className="flex flex-wrap items-end gap-2">
     {selected?<><span className="text-xs">Row {selected[0]+1} · {sheet.headers[selected[1]]||'Column '+(selected[1]+1)}</span><input className={field+' flex-1 min-w-40'} aria-label="Cell value" value={cellValue} onChange={e=>setCellValue(e.target.value)}/><button className={btn} type="button" onClick={()=>{remember();setSheet(setCell(sheet,selected[0],selected[1],cellValue))}}>Apply</button></>:<span className="text-xs text-muted-foreground">Click a cell to edit it. Untick a row to leave it out.</span>}
    </div>

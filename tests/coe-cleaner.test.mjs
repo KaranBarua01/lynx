@@ -119,3 +119,47 @@ test('file checks, weekly delivery choice and pending list',()=>{
  const list=mergePending([old,{jobId:'b',campaignId:'c',clientId:1,createdAt:new Date().toISOString()}],{jobId:'b',campaignId:'c',clientId:1,createdAt:new Date().toISOString(),done:true})
  assert.deepEqual(list.map(x=>[x.jobId,!!x.done]),[['b',true]])
 })
+
+import {parseCompanyPaste,checkCompanies,normalizeDomain,coeMasterToRaw,mergeContactRows,CONTACT_RAW_HEADERS,blankCompanySheet} from '../src/features/operations/coe-cleaner-model.ts'
+
+test('company paste: header dropped, empty websites wait, duplicates and bad websites flagged',()=>{
+ const s=parseCompanyPaste('Company\tWebsite\nHarbor Pump\thttps://www.HarborPump.com/about\nNo Site Inc\t\nRidge Valve\tridgevalve.com\nHarbor again\tharborpump.com\nBad\tnot a site\n\n')
+ assert.deepEqual(s.headers,['Company','Website'])
+ assert.equal(s.rows.length,5)
+ assert.deepEqual(checkCompanies(s).map(c=>c.state),['ready','no-website','ready','duplicate','bad-website'])
+ assert.equal(checkCompanies(s)[0].domain,'harborpump.com')
+ assert.equal(parseCompanyPaste('Acme\nBeta').rows[1][1],'','single-column paste keeps the website empty')
+ assert.deepEqual(checkCompanies(blankCompanySheet(2)).map(c=>c.state),['blank','blank'])
+ assert.equal(normalizeDomain('buyer@WWW.acme.com'),'acme.com')
+})
+
+test('COE Master rows map to the RAW layout and merge ahead of Seamless without duplicate emails',()=>{
+ const own=coeMasterToRaw({first_name:'Ada',last_name:'L',job_title:'Buyer',company_name:'Harbor',company_domain_name:'harborpump.com',email_id:'ada@harborpump.com',contact_phone:'+1 312 555 0101',company_phone:null,state:'Illinois',country:'United States',linkedin_url:''})
+ const at=h=>CONTACT_RAW_HEADERS.indexOf(h)
+ assert.equal(own[at('Title')],'Buyer');assert.equal(own[at('Website')],'harborpump.com');assert.equal(own[at('Source')],'COE Master');assert.equal(own[at('Company Phone 1')],'')
+ const seamless=[...own];seamless[at('Source')]='Seamless API'
+ const other=CONTACT_RAW_HEADERS.map(()=>'');other[at('Email 1')]='new@ridge.com'
+ const merged=mergeContactRows([own],[seamless,other])
+ assert.equal(merged.name,'RAW_DATA');assert.equal(merged.rows.length,2);assert.equal(merged.rows[0][at('Source')],'COE Master')
+ const dncRow=[...other];dncRow[at('Email 1')]='dnc@ridge.com';dncRow[at('Contact Phone 1 Do Not Call')]='Yes'
+ assert.deepEqual(qualityFlags(mergeContactRows([],[dncRow])).doNotCall,[0])
+ const cleanerPicksUp=readSheet(sheetToXlsx(merged),'x.xlsx')
+ assert.deepEqual(cleanerPicksUp.headers,CONTACT_RAW_HEADERS)
+})
+
+test('contact routes forward only to the CHUCK contacts service with strict parameters',async()=>{
+ const CJ='contacts-00000000-0000-4000-8000-000000000001'
+ assert.equal(coeCleanerUpstreamPath('contacts/availability',new URLSearchParams()),'/v1/coe/lynx-contacts/availability')
+ assert.equal(coeCleanerUpstreamPath('contacts/start',new URLSearchParams()),'/v1/coe/lynx-contacts/start')
+ assert.equal(coeCleanerUpstreamPath('contacts/status',new URLSearchParams({job:CJ})),'/v1/coe/lynx-contacts/status?job='+CJ)
+ assert.equal(coeCleanerUpstreamPath('contacts/status',new URLSearchParams({job:JOB})),null)
+ assert.equal(coeCleanerUpstreamPath('contacts/delete',new URLSearchParams()),null)
+ const calls=[]
+ const res=await handleCoeCleaner(new Request(url('contacts/start'),{method:'POST',body:JSON.stringify({clientId:2001,companies:[]}),headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env(calls))
+ assert.equal(res.status,200)
+ assert.equal(calls[0].url,'https://chuck-data-engine.internal/v1/coe/lynx-contacts/start')
+ assert.equal(calls[0].headers['content-type'],'application/json')
+ const big=new Request(url('contacts/start'),{method:'POST',body:'x'.repeat(60001),headers:{Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'application/json'}})
+ assert.equal((await handleCoeCleaner(big,env())).status,413)
+ assert.equal((await handleCoeCleaner(new Request(url('contacts/start'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
+})

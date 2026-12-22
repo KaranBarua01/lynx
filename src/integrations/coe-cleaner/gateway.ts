@@ -6,9 +6,10 @@ import {currentLynxInsightsSession,type OtpEnv} from '../lynx-otp/gateway.ts'
 export const COE_CLEANER_PREFIX='/api/coe-cleaner/'
 export const COE_CLEANER_MAX_UPLOAD_BYTES=2*10*1024*1024+65536
 const JOB=/^lynx-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const CONTACTS_JOB=/^contacts-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Vary':'Cookie'}
 const reply=(v:unknown,status=200)=>Response.json(v,{status,headers})
-const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST'}
+const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST','contacts/availability':'GET','contacts/start':'POST','contacts/status':'GET'}
 
 function sameOrigin(r:Request){
  const u=new URL(r.url)
@@ -17,6 +18,8 @@ function sameOrigin(r:Request){
 
 export function coeCleanerUpstreamPath(action:string,params:URLSearchParams):string|null{
  if(!Object.hasOwn(ROUTES,action))return null
+ if(action==='contacts/availability'||action==='contacts/start')return [...params.keys()].length?null:'/v1/coe/lynx-contacts/'+action.slice(9)
+ if(action==='contacts/status'){const job=params.get('job')||'';return CONTACTS_JOB.test(job)&&[...params.keys()].length===1?'/v1/coe/lynx-contacts/status?'+new URLSearchParams({job}):null}
  if(action==='options'||action==='start')return [...params.keys()].length?null:'/v1/coe/lynx-cleaner/'+action
  const job=params.get('job')||''
  if(!JOB.test(job)||params.getAll('job').length!==1)return null
@@ -40,7 +43,13 @@ export async function handleCoeCleaner(r:Request,env:OtpEnv):Promise<Response>{
  if(!sessionHash)return reply({ok:false,error:'Sign in to LYNX with Slack OTP'},401)
  if(!env.CHUCK_DATA_ENGINE?.fetch||!env.CHUCK_INSIGHTS_INTERNAL_TOKEN||env.CHUCK_INSIGHTS_INTERNAL_TOKEN.length<32)return reply({ok:false,error:'Cleaner unavailable'},503)
  const forward:Record<string,string>={'x-chuck-insights-token':env.CHUCK_INSIGHTS_INTERNAL_TOKEN,'x-lynx-session-hash':sessionHash}
- let body:ArrayBuffer|undefined
+ let body:ArrayBuffer|string|undefined
+ if(action==='contacts/start'){
+  if(!(r.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return reply({ok:false,error:'JSON required'},415)
+  body=await r.text()
+  if(body.length>60000)return reply({ok:false,error:'At most 200 companies per run'},413)
+  forward['Content-Type']='application/json'
+ }
  if(action==='start'){
   const type=r.headers.get('Content-Type')||''
   if(!type.toLowerCase().startsWith('multipart/form-data'))return reply({ok:false,error:'Multipart upload required'},415)

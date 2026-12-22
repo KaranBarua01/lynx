@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx'
  * a server; CHUCK's Cleaner remains the authority for cleaning and removals. */
 export type Cell=string|number|boolean
 export type Sheet={name:string;headers:string[];rows:Cell[][]}
-export type QualityFlags={missingCompany:number[];missingDomain:number[];missingEmail:number[];invalidEmail:number[];duplicateEmail:number[]}
+export type QualityFlags={missingCompany:number[];missingDomain:number[];missingEmail:number[];invalidEmail:number[];duplicateEmail:number[];doNotCall:number[]}
 
 export const MAX_CLEANER_FILE_BYTES=10*1024*1024
 export const ACCEPTED_CLEANER_FILES='.xlsx,.xls,.xlsm,.csv,.tsv'
@@ -51,10 +51,12 @@ export const EMAIL_COLUMNS=['Email 1','Email1','Primary Email','Email','Email ID
 
 export function qualityFlags(sheet:Sheet,excluded:ReadonlySet<number>=new Set()):QualityFlags{
  const company=findColumn(sheet.headers,COMPANY_COLUMNS),domain=findColumn(sheet.headers,DOMAIN_COLUMNS),email=findColumn(sheet.headers,EMAIL_COLUMNS)
- const out:QualityFlags={missingCompany:[],missingDomain:[],missingEmail:[],invalidEmail:[],duplicateEmail:[]}
+ const out:QualityFlags={missingCompany:[],missingDomain:[],missingEmail:[],invalidEmail:[],duplicateEmail:[],doNotCall:[]}
+ const dnc=sheet.headers.map((h,i)=>/do\s*not\s*call|\bdnc\b/i.test(h)?i:-1).filter(i=>i>=0)
  const seen=new Map<string,number>()
  sheet.rows.forEach((row,i)=>{
   if(excluded.has(i))return
+  if(dnc.some(c=>/^(yes|true|1|dnc)$/i.test(text(row[c]))))out.doNotCall.push(i)
   if(company>=0&&!text(row[company]))out.missingCompany.push(i)
   if(domain>=0&&!text(row[domain]))out.missingDomain.push(i)
   if(email<0)return
@@ -65,7 +67,7 @@ export function qualityFlags(sheet:Sheet,excluded:ReadonlySet<number>=new Set())
  })
  return out
 }
-export const flaggedRows=(f:QualityFlags)=>new Set([...f.missingCompany,...f.missingDomain,...f.missingEmail,...f.invalidEmail,...f.duplicateEmail])
+export const flaggedRows=(f:QualityFlags)=>new Set([...f.missingCompany,...f.missingDomain,...f.missingEmail,...f.invalidEmail,...f.duplicateEmail,...f.doNotCall])
 
 /** Later rows whose chosen identity columns repeat an earlier row. Blank identities never match. */
 export function laterDuplicates(sheet:Sheet,columns:number[],excluded:ReadonlySet<number>=new Set()):number[]{
@@ -132,4 +134,52 @@ export const PENDING_KEY='lynx-coe-cleaner-jobs-v1'
 export function mergePending(list:PendingClean[],item:PendingClean,now=Date.now()):PendingClean[]{
  const fresh=list.filter(p=>p.jobId!==item.jobId&&now-Date.parse(p.createdAt)<14*86400000)
  return [item,...fresh].slice(0,20)
+}
+
+/** RAW layout shared with CHUCK's contact fill (lynxContacts.js RAW_HEADERS). */
+export const CONTACT_RAW_HEADERS=['First Name','Last Name','Title','Company Name','Website','Email 1','Email 1 Validation','Email 1 Total AI','Email 2','Email 2 Validation','Email 2 Total AI','Contact Phone 1','Contact Phone 1 Type','Contact Phone 1 Do Not Call','Contact Phone 2','Contact Phone 2 Type','Contact Phone 2 Do Not Call','Company Phone 1','Contact City','Contact State','Contact Country','LinkedIn URL','Source']
+export const COMPANY_HEADERS=['Company','Website']
+export const COE_MASTER_EXPORT_FIELDS=['first_name','last_name','job_title','company_name','company_domain_name','email_id','contact_phone','company_phone','state','country','linkedin_url']
+
+/** Domain Engine permanent domain v1 normalization (same as CHUCK normalizeDomain). */
+export function normalizeDomain(input:string):string{
+ let v=String(input??'').trim().toLowerCase()
+ if(!v)return ''
+ if(v.includes('@')&&!v.includes('/'))v=v.slice(v.lastIndexOf('@')+1)
+ try{const host=new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(v)?v:'https://'+v).hostname.toLowerCase().replace(/\.$/,'').replace(/^www\./,'');return host.includes('.')?host:''}catch{return ''}
+}
+
+/** Pasted cells from Excel or Sheets: tab-separated, or one company per line.
+ * A header row (Company / Website) is dropped. Column B is the website. */
+export function parseCompanyPaste(text:string):Sheet{
+ const lines=String(text??'').replace(/\r/g,'').split('\n').map(l=>l.split('\t').map(c=>c.trim())).filter(c=>c.some(Boolean))
+ if(lines.length&&/^(company|company name|account)$/i.test(lines[0][0]||'')&&/^(website|domain|company website|url)?$/i.test(lines[0][1]||''))lines.shift()
+ return {name:'COMPANIES',headers:[...COMPANY_HEADERS],rows:lines.map(c=>[c[0]||'',c[1]||''])}
+}
+export function blankCompanySheet(rows=10):Sheet{return {name:'COMPANIES',headers:[...COMPANY_HEADERS],rows:Array.from({length:rows},()=>['',''])}}
+
+export type CompanyCheck={row:number;company:string;website:string;domain:string;state:'ready'|'no-website'|'bad-website'|'duplicate'|'blank'}
+/** Rows without a usable website wait: no lookup and no Seamless spend. */
+export function checkCompanies(sheet:Sheet):CompanyCheck[]{
+ const seen=new Set<string>()
+ return sheet.rows.map((r,row)=>{
+  const company=text(r[0]),website=text(r[1]),domain=normalizeDomain(website)
+  const state:CompanyCheck['state']=!company&&!website?'blank':!website?'no-website':!domain?'bad-website':seen.has(domain)?'duplicate':'ready'
+  if(state==='ready')seen.add(domain)
+  return {row,company,website,domain,state}
+ })
+}
+
+/** COE_MASTER rows from the Domain Engine export, in the RAW layout. */
+export function coeMasterToRaw(row:Record<string,string|number|null>):Cell[]{
+ const v=(k:string)=>row[k]==null?'':String(row[k])
+ const map:Record<string,string>={'First Name':v('first_name'),'Last Name':v('last_name'),Title:v('job_title'),'Company Name':v('company_name'),Website:v('company_domain_name'),'Email 1':v('email_id'),'Contact Phone 1':v('contact_phone'),'Company Phone 1':v('company_phone'),'Contact State':v('state'),'Contact Country':v('country'),'LinkedIn URL':v('linkedin_url'),Source:'COE Master'}
+ return CONTACT_RAW_HEADERS.map(h=>map[h]??'')
+}
+
+/** One RAW sheet: contacts we hold first, then Seamless; one row per email. */
+export function mergeContactRows(own:Cell[][],seamless:Cell[][]):Sheet{
+ const email=CONTACT_RAW_HEADERS.indexOf('Email 1'),seen=new Set<string>(),rows:Cell[][]=[]
+ for(const r of [...own,...seamless]){const e=text(r[email]).toLowerCase();if(e&&seen.has(e))continue;if(e)seen.add(e);rows.push(r)}
+ return {name:'RAW_DATA',headers:[...CONTACT_RAW_HEADERS],rows}
 }
