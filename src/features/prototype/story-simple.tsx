@@ -14,6 +14,7 @@ import {StoryChart,StoryClientReport,productionItems} from './story-charts'
 import {ProgressiveFrame,SectionRailLink} from './story-progressive'
 import './story-workbench.css'
 import {DailyAllocationView} from './call-allocation-daily'
+import {meetingOutcomeLabel} from './meeting-outcome-label.ts'
 const fmt=(n:number|null|undefined)=>n===null||n===undefined?'—':n.toLocaleString('en-US',{maximumFractionDigits:1})
 const percent=(n:number|null|undefined)=>n===null||n===undefined?'—':n+'%'
 const dates=(r:Range)=>r.from===r.to?r.from:r.from+' — '+r.to
@@ -117,7 +118,7 @@ export function SdrPersonalStory({intelligence=false}:{intelligence?:boolean}={}
  const selectedMeetings=(meetingData?.meetings||[]).filter(r=>!clusterMode||!clusterSdr||String(r.sdr_user_id)===clusterSdr)
  const personalStreak=live&&!live.qbo_truncated?streaks(live.qbos,qRange):null,clients=live&&!live.qbo_truncated?clientPerformance(live.qbos,qRange,live.assigned||[]):[],projection=live&&!live.qbo_truncated?monthlyProjection(live.qbos,qRange,today):null
  const followupChips=[['due_today','Due today'],['overdue','Overdue'],['upcoming_callback','Upcoming callbacks'],['awaiting_confirmation','Awaiting call confirmation'],['call_confirmed','Call confirmed'],['followup_exhausted','Escalate to ATL/TL']] as const
- const meetingRows=selectedMeetings.filter(r=>followupFilter==='all'||Number(r[followupFilter])===1).map(r=>({...r,last_followup:typeof r.last_followup==='string'?eventLabel(r.last_followup):null,next_followup:typeof r.next_followup==='string'&&r.next_followup?ist(r.next_followup):null}))||[]
+ const meetingRows=selectedMeetings.filter(r=>followupFilter==='all'||Number(r[followupFilter])===1).map(r=>({...r,outcome:meetingOutcomeLabel(typeof r.outcome==='string'?r.outcome:null,r.needs_rescheduling),last_followup:typeof r.last_followup==='string'?eventLabel(r.last_followup):null,next_followup:typeof r.next_followup==='string'&&r.next_followup?ist(r.next_followup):null}))||[]
  useEffect(()=>{setFollowupFilter('all');setClusterSdr('')},[mRange.from,mRange.to])
  const summary=meetingData?.schedule,dayCount=(day:string)=>summary?summary.find(x=>x.day===day)?.total??0:null
  const qRows=live&&!live.qbo_truncated?(qView==='client'?clients.map(c=>({...c,share:c.share===null?null:c.share+'%'})):periodPerformance(live.qbos,qRange,group,today).map(r=>({...r,approval:r.approval===null?null:r.approval+'%',pace:r.pace===null?null:Math.round(r.pace*100)/100}))):[]

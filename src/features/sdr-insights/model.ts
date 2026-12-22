@@ -11,7 +11,7 @@ export type QboInsightRecord = {
   actual_date:string|null; meeting_time?:string|null; time_zone?:string|null
   qbo:QboKind; record_type:'Meeting'|'NonMeeting'; account:string|null
   company_name:string|null; prospect_name:string|null; job_title?:string|null
-  approved:string|null; verdict:string|null; event:string|null
+  approved:string|null; verdict:string|null; event:string|null; needs_rescheduling?:boolean
   call_summary:string|null; call_recording?:string|null; material?:string|null
   volume?:string|null; commodity_offered?:string|null; specific_part?:string|null
   urgency?:string|null; os_update?:string|null; source?:string|null
@@ -139,3 +139,6 @@ export function weeklyTrend(records:readonly QboInsightRecord[],month:string):{l
  }
  return weeks
 }
+
+/** Display only: a Show whose current attempt had the client absent reads 'Show (needs rescheduling)'. */
+export const outcomePillText=(kind:string|null,record:{needs_rescheduling?:boolean}):string|undefined=>kind==='show'&&record.needs_rescheduling===true?'Show (needs rescheduling)':undefined

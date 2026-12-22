@@ -292,3 +292,9 @@ test('organization-wide export labels unresolved SDR attribution without claimin
  assert.equal(row.attribution_quality,'Unresolved')
  assert.equal(row.attribution_basis,'SDR attribution unresolved or conflicting')
 })
+test('a recorded Show with the client absent exports as Show (needs rescheduling), even after an earlier reschedule',()=>{
+ const raw={response_id:'261209020',qbo_type:'Meeting',achievement_date:'2026-12-09',scheduled_date:'2026-12-21',is_show:1,is_no_show:0,is_cancelled:0,is_rescheduled:1,source_verdict:'Show',activity_present:1,master_approval:'Yes',workflow_approval:'APPROVED',attribution_basis:'INTAKE_RECORDED_SDR',sdr_name:'Sunil Gupta',pm_prospect_showed:1,pm_client_showed:0}
+ assert.equal(normalizeQboExportRow(raw,'2026-12-22').meeting_outcome,'Show (needs rescheduling)')
+ assert.equal(normalizeQboExportRow({...raw,pm_client_showed:1},'2026-12-22').meeting_outcome,'Show')
+ assert.equal(normalizeQboExportRow({...raw,pm_prospect_showed:null,pm_client_showed:null},'2026-12-22').meeting_outcome,'Rescheduled')
+})

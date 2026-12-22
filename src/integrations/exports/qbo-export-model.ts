@@ -1,6 +1,7 @@
 import {ALL_QBO_COLUMNS,resolveQboExportColumns,type QboExportColumnId,type QboExportRow,type QboExportCell} from '../../features/exports/qbo-export-columns.ts'
 import {qboLegacyDataQuality} from '../../features/exports/qbo-export-policy.ts'
 import {normalizeMeetingOutcome} from '../../features/sdr-insights/model.ts'
+import {NEEDS_RESCHEDULING_LABEL} from '../../features/prototype/meeting-outcome-label.ts'
 
 export type RawQboExportRow=Record<string,unknown>
 const withheld=new Set<string>(['call_summary','pm_notes',...Array.from({length:5},(_,i)=>'followup_'+(i+1)),...Array.from({length:3},(_,i)=>'reschedule_'+(i+1))])
@@ -126,6 +127,8 @@ export function normalizeQboExportRow(raw:RawQboExportRow,today:string):QboExpor
  let outcome='N/A'
  if(meeting)outcome=conflict?'Unresolved':cancelled?'Cancelled':rescheduled?'Rescheduled':
   date&&date>today?'Unresolved':show?'Show':noShow?'No Show':'Unresolved'
+ // A recorded PM attendance (prospect present) on a Show wins over the old reschedule flag.
+ if(meeting&&!cancelled&&show&&!noShow&&Number(raw.pm_prospect_showed)===1)outcome=Number(raw.pm_client_showed)===0?NEEDS_RESCHEDULING_LABEL:'Show'
  const name=label(raw.sdr_name),recordedAtl=label(raw.recorded_atl_name),recordedTl=label(raw.recorded_tl_name)
  const basis=raw.attribution_basis==='INTAKE_RECORDED_SDR'?'Historical record':
   raw.attribution_basis==='CURRENT_EMAIL_CANDIDATE_ONLY'?'Current email candidate':

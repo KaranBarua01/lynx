@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {meetingOutcomeSql,attemptOutcomeSql} from './meeting-outcome-sql.ts'
+import {meetingOutcomeSql,attemptOutcomeSql,needsReschedulingSql} from './meeting-outcome-sql.ts'
+import {meetingOutcomeLabel,NEEDS_RESCHEDULING_LABEL} from '../../features/prototype/meeting-outcome-label.ts'
+import {outcomePillText} from '../../features/sdr-insights/model.ts'
 import {cohort} from '../../features/prototype/story-pm-model.ts'
 import {meetingMetrics} from '../../features/prototype/story-simple-model.ts'
 import {performanceTotals} from '../../features/prototype/call-allocation-model.ts'
@@ -15,8 +17,9 @@ function db(){
   sql.prepare('INSERT INTO qbo_records VALUES(?,?,?,?,?,?,?,?,?)').run(id,run,'2026-12-21','2:00 PM','America/New_York',verdict,status,cancelled,rescheduled)
   sql.prepare('INSERT INTO qbo_activity VALUES(?,?,?,?,?)').run(id,p,c,p===null?null:key,JSON.stringify(history))
  }
+ const flag=id=>sql.prepare("SELECT "+needsReschedulingSql+" n FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id WHERE q.id=?").get(id).n
  const read=id=>({...sql.prepare("SELECT "+meetingOutcomeSql+" credited,"+attemptOutcomeSql+" attempt FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id WHERE q.id=?").get(id)})
- return {add,read}
+ return {add,read,flag}
 }
 const h=(key,date,p,c)=>({event_id:key+date,attempt_key:key,date,prospect_showed:p,client_showed:c})
 
@@ -27,6 +30,18 @@ test('all four attendance combinations: Show = prospect attended, in every view'
  assert.deepEqual(d.read(2),{credited:'Show',attempt:'Show'})
  assert.deepEqual(d.read(3),{credited:'No Show',attempt:'No Show'})
  assert.deepEqual(d.read(4),{credited:'No Show',attempt:'No Show'})
+})
+
+test('needs rescheduling: label only for a current-attempt Show with the client absent',()=>{
+ const d=db()
+ d.add(1,{p:1,c:1,verdict:'Show'});d.add(2,{p:1,c:0,verdict:'Show'});d.add(3,{p:0,c:1,verdict:'No Show'});d.add(4,{p:0,c:0,verdict:'No Show'})
+ d.add(5,{p:1,c:0,verdict:'Show',cancelled:1})
+ d.add(6,{status:'Rescheduled',rescheduled:1,history:[h('original','2026-12-21T17:00:00Z',1,0)]})
+ assert.deepEqual([1,2,3,4,5,6].map(d.flag),[0,1,0,0,0,0])
+ assert.equal(d.read(2).credited,'Show');assert.equal(d.read(6).credited,'Show')
+ assert.equal(meetingOutcomeLabel('Show',1),NEEDS_RESCHEDULING_LABEL);assert.equal(NEEDS_RESCHEDULING_LABEL,'Show (needs rescheduling)')
+ assert.equal(meetingOutcomeLabel('Show',0),'Show');assert.equal(meetingOutcomeLabel('No Show',1),'No Show');assert.equal(meetingOutcomeLabel('Rescheduled',0),'Rescheduled')
+ assert.equal(outcomePillText('show',{needs_rescheduling:true}),'Show (needs rescheduling)');assert.equal(outcomePillText('show',{needs_rescheduling:false}),undefined)
 })
 
 test('stored No Show from the old rule reads as Show when the PM recorded prospect present',()=>{
@@ -68,7 +83,7 @@ test('show-rate denominators: prospect attended = Show, with no separate client 
  assert.equal(performanceTotals([{sdrId:1,clientId:2,booked:0,approved:0,nda:0,rfq:0,shows:6,noShows:3,calls:null}]).showRate,67)
 })
 
-test('AM meeting page: prospect attended with client absent reads Show; no rebook action',async()=>{
+test('AM meeting page: prospect attended with client absent reads Show (needs rescheduling); no rebook action',async()=>{
  const row={id:'261209020',account:'Phillips Precision',company_name:'Kochek',prospect_name:'Marcio',prospect_email:'m@kochek.test',phone_number:null,sdr_email:'sunil.g@x.test',
   client_invited:'Yes',invite_accepted:null,atl:'Karan P',atl_name:'Karan P',actual_date:'2026-12-21',meeting_datetime_ct:'2026-12-21T13:00:00',meeting_datetime_ist:'2026-12-22T00:30:00',
   meeting_time:'2:00 PM',time_zone:'America/New_York',verdict:'Show',canonical_status:'Show',is_approved:1,is_show:1,is_no_show:0,is_cancelled:0,is_rescheduled:1,
@@ -81,7 +96,7 @@ test('AM meeting page: prospect attended with client absent reads Show; no reboo
  const r=await listPmMeetings(d1,{from:'2026-12-21',to:'2026-12-21',pageSize:50,status:'show'},{LYNX_PM_TEST_CHANNEL_ID:'C0CGFMA9E4E'})
  assert.equal(r.status,200,JSON.stringify(r.body))
  const m=r.body.rows[0]
- assert.equal(m.status,'Show');assert.equal('rebookingNeeded' in m,false);assert.equal('clientNoShow' in m,false);assert.equal(m.rescheduleAllowed,false);assert.equal(m.pmUpdateRequired,false)
+ assert.equal(m.status,'Show (needs rescheduling)');assert.equal('rebookingNeeded' in m,false);assert.equal('clientNoShow' in m,false);assert.equal(m.rescheduleAllowed,false);assert.equal(m.pmUpdateRequired,false)
  assert.equal(m.pmOutcome.clientShowed,false)
  const where=calls.find(x=>x.sql.startsWith('SELECT COUNT(*)')).sql
  assert.match(where,/a\.pm_prospect_showed=1\) OR/)

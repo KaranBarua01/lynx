@@ -22,6 +22,7 @@ import {clientWorkspaceView} from './story-client-workspace-model'
 import {StoryCoeWorkspace} from './story-coe-workspace'
 import {SdrManagementStory,SdrManagementPreviewGate} from './story-sdr-management'
 import {periodRange} from './story-simple-model.ts'
+import {meetingOutcomeLabel} from './meeting-outcome-label.ts'
 
 const ROOT='/prototype'
 const routes=[
@@ -42,7 +43,7 @@ type Outcome={client_id:number;outcome:string;n:number}
 type Workbook={workbook_id:number|null;client_id:number|null;client_name:string|null;workbook_name:string|null;processed_at:string|null;total_rows:number|null;sharing_status:string|null;verification_status:string|null}
 type Delivery={client_id:number;client_name:string;next_due:string|null}
 type Verification={client_id:number|null;client_name:string;filename:string|null;uploaded_at:string|null;sent_at:string|null}
-type Meeting={response_id:number;client_id:number|null;client_name:string;company:string|null;date_ct:string;time_ct:string|null;pm:string;approval:string;outcome:string;outcome_source:string;rating:number|null}
+type Meeting={needs_rescheduling?:number|null;response_id:number;client_id:number|null;client_name:string;company:string|null;date_ct:string;time_ct:string|null;pm:string;approval:string;outcome:string;outcome_source:string;rating:number|null}
 type Data={ok:true;from:string;to:string;today:string;generated_at:string;clients:Client[];assignments?:Assignment[];campaigns?:Campaign[];tasks?:Task[];qbos?:Qbo[];bookings?:Booking[];outcomes?:Outcome[];workbooks?:Workbook[]|null;delivery?:Delivery[]|null;verifications?:Verification[]|null;meetings?:Meeting[];truncated?:boolean}
 const format=(n:number|null|undefined)=>n==null?'—':n.toLocaleString('en-US')
 const val=(s:unknown)=>s===null||s===undefined||s===''?'Not recorded':String(s)
@@ -61,7 +62,7 @@ function stats(d:Data,id:number){
 type Portfolio=Client&ReturnType<typeof stats>
 type Match=(...s:unknown[])=>boolean
 const isOpen=(t:Task)=>t.status!=='COMPLETED'
-const status=(s:string|null)=><span className={'p2-status '+(['LIVE','COMPLETED','Approved','Show','SHARED','APPROVED'].includes(s||'')?'good':['BLOCKED','Rejected','No Show','CHANGES_REQUESTED'].includes(s||'')?'bad':'')}><i aria-hidden="true"/>{human(s)}</span>
+const status=(s:string|null)=><span className={'p2-status '+(['LIVE','COMPLETED','Approved','Show','Show (needs rescheduling)','SHARED','APPROVED'].includes(s||'')?'good':['BLOCKED','Rejected','No Show','CHANGES_REQUESTED'].includes(s||'')?'bad':'')}><i aria-hidden="true"/>{human(s)}</span>
 function Section({number,title,description,aside,children,className=''}:{number?:string;title:string;description?:string;aside?:ReactNode;children:ReactNode;className?:string}){
  return <section className={'p2-section '+className}><header className="p2-section-head"><div>{number&&<span className="p2-eyebrow">{number}</span>}<h2>{title}</h2>{description&&<p>{description}</p>}</div>{aside&&<div className="p2-section-aside">{aside}</div>}</header>{children}</section>
 }
@@ -144,7 +145,7 @@ function Meetings({d,items:source}:{d:Data;items:Meeting[]}){
  const approved=items.filter(m=>m.approval==='Approved'),shows=approved.filter(m=>m.outcome==='Show').length,noShows=approved.filter(m=>m.outcome==='No Show').length,days=[...new Set(items.map(m=>m.date_ct))],times=items.filter(m=>m.date_ct===d.today&&m.time_ct).map(m=>m.time_ct),byDay=days.map(day=>({day,items:items.filter(m=>m.date_ct===day)}))
  return <><div className="p2-agenda-head"><div><span className="p2-eyebrow">Schedule / Central Time</span><strong className="p2-hero-number">{items.length} <small>meetings</small></strong><p>{d.from===d.to?dayLabel(d.from):dayLabel(d.from)+' — '+dayLabel(d.to)}</p>{times.length>0&&<small>Today's recorded slots: {clockLabel(times[0])} – {clockLabel(times[times.length-1])}</small>}</div><Measures label="Meeting status"><Measure label="Approved" value={approved.length}/><Measure label="Show" value={shows}/><Measure label="No show" value={noShows}/></Measures></div>
   {d.truncated&&<Note>More than 2,000 records. Narrow the period; displayed totals cover returned records only.</Note>}
-  <Section number="Daily register" title="Meeting agenda" description="Earliest CT slot first; missing times last. Read-only meeting register with source evidence."><div className="p2-day-list">{byDay.slice(0,7).map(({day,items:group})=><div key={day}><span>{dayLabel(day)}</span><strong>{group.length}</strong></div>)}{byDay.length>7&&<span>+ {byDay.length-7} other dates</span>}</div><Table sticky pageSize={30} headers={['Response ID','Meeting (CT)','Client / prospect company','Assigned PM','Approval','Outcome','Evidence','Rating']} rows={items.map(m=>[<span className="p2-id">{m.response_id}</span>,<div className="p2-primary-cell"><strong>{clockLabel(m.time_ct)}</strong><small>{dayLabel(m.date_ct)}</small></div>,<div className="p2-primary-cell">{m.client_id&&d.clients.some(c=>c.client_id===m.client_id)?<Link to={clientLink(m.client_id)}>{m.client_name}</Link>:m.client_name}<small>{val(m.company)}</small></div>,m.pm,status(m.approval),status(m.outcome),m.outcome_source,format(m.rating)])}/></Section></>
+  <Section number="Daily register" title="Meeting agenda" description="Earliest CT slot first; missing times last. Read-only meeting register with source evidence."><div className="p2-day-list">{byDay.slice(0,7).map(({day,items:group})=><div key={day}><span>{dayLabel(day)}</span><strong>{group.length}</strong></div>)}{byDay.length>7&&<span>+ {byDay.length-7} other dates</span>}</div><Table sticky pageSize={30} headers={['Response ID','Meeting (CT)','Client / prospect company','Assigned PM','Approval','Outcome','Evidence','Rating']} rows={items.map(m=>[<span className="p2-id">{m.response_id}</span>,<div className="p2-primary-cell"><strong>{clockLabel(m.time_ct)}</strong><small>{dayLabel(m.date_ct)}</small></div>,<div className="p2-primary-cell">{m.client_id&&d.clients.some(c=>c.client_id===m.client_id)?<Link to={clientLink(m.client_id)}>{m.client_name}</Link>:m.client_name}<small>{val(m.company)}</small></div>,m.pm,status(m.approval),status(meetingOutcomeLabel(m.outcome,m.needs_rescheduling)),m.outcome_source,format(m.rating)])}/></Section></>
 }
 function Campaigns({d,items,open}:{d:Data;items:Campaign[];open:(id:string)=>void}){
  const ids=new Set(items.map(c=>c.campaign_id)),tasks=(d.tasks||[]).filter(t=>ids.has(t.campaign_id)),done=tasks.filter(t=>!isOpen(t)).length,live=items.filter(c=>c.status==='LIVE').length

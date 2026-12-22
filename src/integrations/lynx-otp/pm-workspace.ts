@@ -1,6 +1,7 @@
 import {atlQboScopeSql} from './atl-qbo-scope.ts'
 import {SUPER_ADMIN_OWNER_SLACK_ID} from './superadmin-policy.ts'
 import {projectViktorMeetingIntelligence,isViktorTimelineEvent,viktorTimelineNotes} from './viktor-meeting-intelligence.ts'
+import {NEEDS_RESCHEDULING_LABEL} from '../../features/prototype/meeting-outcome-label.ts'
 /**
  * PM workspace: live Meeting-only projection of qbo_records + qbo_activity.
  *
@@ -119,8 +120,8 @@ const safeRecord=(row:any,env:{LYNX_PM_TEST_CHANNEL_ID?:string})=>{
  const hasCurrentOutcome=row.pm_prospect_showed!==null&&row.pm_prospect_showed!==undefined&&
   row.pm_client_showed!==null&&row.pm_client_showed!==undefined&&
   (!attemptKey||row.pm_attempt_key===attemptKey)
- // Show = the prospect attended, whether or not the client joined.
- let status=hasCurrentOutcome?(Number(row.pm_prospect_showed)===1?'Show':'No Show'):
+ // Show = the prospect attended; with the client absent it reads 'Show (needs rescheduling)' (display only).
+ let status=hasCurrentOutcome?(Number(row.pm_prospect_showed)===1?(Number(row.pm_client_showed)===0?NEEDS_RESCHEDULING_LABEL:'Show'):'No Show'):
   clean(row.verdict)||clean(row.canonical_status)||'Pending'
  const cancelled=Number(row.is_cancelled)===1||[row.verdict,row.canonical_status].some(v=>/^(cancelled|canceled)$/i.test(clean(v)))
  const declined=!cancelled&&[row.verdict,row.canonical_status].some(v=>/^declined$/i.test(clean(v)))

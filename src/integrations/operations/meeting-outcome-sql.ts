@@ -1,6 +1,7 @@
 /** The one meeting outcome rule (Karan, 22 Dec 2026), as SQL over `qbo_records q`
- * LEFT JOIN `qbo_activity a`: Show means the prospect attended, in every view, whether or
- * not the client joined (the client answer stays stored, never displayed as an outcome).
+ * LEFT JOIN `qbo_activity a`: Show means the prospect attended, in every view and count,
+ * whether or not the client joined; with the client absent it is labelled
+ * 'Show (needs rescheduling)'.
  * A rescheduled meeting keeps one Show per Response ID: an earlier attempt whose final PM
  * entry had the prospect present keeps it. Mirrors CHUCK `meetingOutcomeRule.js`. */
 
@@ -31,6 +32,9 @@ const outcomeSql=(earlierShow:string)=>"CASE WHEN "+cancelledSql+" THEN 'Cancell
  " WHEN "+sourceVerdict+" IN ('no show','no-show','noshow') THEN 'No Show'"+
  " WHEN coalesce(q.is_rescheduled,0)=1 OR lower(coalesce(q.canonical_status,'')) LIKE '%reschedul%' OR lower(coalesce(q.verdict,'')) LIKE '%reschedul%' THEN 'Rescheduled'"+
  " ELSE 'Pending / other' END"
+/** Display only: 1 when the current attempt had the prospect present and the client absent,
+ * shown as 'Show (needs rescheduling)' while still counting as a Show. */
+export const needsReschedulingSql="CASE WHEN NOT "+cancelledSql+" AND NOT "+declinedSql+" AND "+currentOutcomeSql+" AND a.pm_prospect_showed=1 AND a.pm_client_showed=0 THEN 1 ELSE 0 END"
 /** The meeting's current attempt: registers, agendas and client/AM lists. A rescheduled
  * meeting reads as Rescheduled until its new attempt is recorded. */
 export const attemptOutcomeSql=outcomeSql("")

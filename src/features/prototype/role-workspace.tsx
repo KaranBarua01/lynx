@@ -13,10 +13,11 @@ import {percentage,dayLabel,clockLabel,dateOffset,weekAgenda} from './presentati
 import {periodRange} from './story-simple-model.ts'
 import {useStoryColumnFilters,useStoryFiltersEnabled,storyCellText,storyTextColumns} from './story-column-filters'
 import './prototype.css'
+import {meetingOutcomeLabel} from './meeting-outcome-label.ts'
 type Client={client_id:number;client_name:string}
 type Task={client_id:number;campaign_id:string;record_id:string;title:string;status:string;due_date:string|null;owner_user_id:number|null;owner:string|null;stage:string|null}
 type Campaign={client_id:number;campaign_id:string;title:string;status:string}
-type Meeting={response_id:number;client_id:number|null;client_name:string;company:string|null;date_ct:string;time_ct:string|null;pm_user_id:number|null;pm:string;approval:string;outcome:string;outcome_source:string;rating:number|null}
+type Meeting={needs_rescheduling?:number|null;response_id:number;client_id:number|null;client_name:string;company:string|null;date_ct:string;time_ct:string|null;pm_user_id:number|null;pm:string;approval:string;outcome:string;outcome_source:string;rating:number|null}
 type Book={workbook_id:number|null;client_id:number|null;client_name:string|null;workbook_name:string|null;processed_at:string|null;total_rows:number|null;sharing_status:string|null;verification_status:string|null}
 type Delivery={client_id:number;client_name:string;next_due:string|null}
 type Followup={response_id:number;client_id:number|null;client_name:string;company:string|null;owner_user_id:number;due_at:string}
@@ -32,7 +33,7 @@ const clientName=(d:Data,id:number)=>d.clients.find(c=>c.client_id===id)?.client
 const name=(d:Data,id:number|null)=>d.people.find(p=>p.user_id===id)?.display_name||'Unassigned / unavailable'
 const linkClient=(id:number)=>ROOT+'/Client360/'+id
 const clientLink=(d:Data,id:number|null,title:string)=>id&&d.clients.some(c=>c.client_id===id)?<Link to={linkClient(id)}>{title} <ArrowUpRight size={11}/></Link>:title
-const status=(value:string|null|undefined)=><span className={'p2-status '+(['Approved','Show','SHARED','LIVE','COMPLETED','RECORDED'].includes(value||'')?'good':['Rejected','No Show','BLOCKED','NOT_SHARED'].includes(value||'')?'bad':'')}><i/>{human(value)}</span>
+const status=(value:string|null|undefined)=><span className={'p2-status '+(['Approved','Show','Show (needs rescheduling)','SHARED','LIVE','COMPLETED','RECORDED'].includes(value||'')?'good':['Rejected','No Show','BLOCKED','NOT_SHARED'].includes(value||'')?'bad':'')}><i/>{human(value)}</span>
 function Section({id,title,kicker,description,children}:{id?:string;title:string;kicker:string;description?:string;children:ReactNode}){
  return <section id={id} tabIndex={id?-1:undefined} className="p2-section rw-section"><header className="p2-section-head"><div><span className="p2-eyebrow">{kicker}</span><h2>{title}</h2>{description&&<p>{description}</p>}</div></header>{children}</section>
 }
@@ -68,7 +69,7 @@ function QboRegister({d,rows}:{d:Data;rows:Qbo[]}){
  return <Table headers={['Response ID / type','Client / company','Booked','Achievement','Approval','Owner evidence']} rows={rows.map(q=>[<div className="p2-primary-cell"><strong>#{q.response_id}</strong><small>{q.qbo}</small></div>,<div className="p2-primary-cell">{clientLink(d,q.client_id,q.client_name)}<small>{q.company||'Not recorded'}</small></div>,q.booked_date||'—',q.achievement_date||'—',q.qbo==='Meeting'?status(q.approval):'—',<div>{human(q.sdr_evidence)}<small>{name(d,q.sdr_user_id)}</small></div>])}/>
 }
 function MeetingRegister({d,items}:{d:Data;items:Meeting[]}){
- return <Table headers={['Response ID','Schedule (CT)','Client / company','Assigned PM','Approval','Outcome']} rows={[...items].sort((a,b)=>compareMeetingSlots({date:a.date_ct,time:a.time_ct,id:a.response_id},{date:b.date_ct,time:b.time_ct,id:b.response_id})).map(m=>['#'+m.response_id,<div className="p2-primary-cell"><strong>{clockLabel(m.time_ct)}</strong><small>{dayLabel(m.date_ct)}</small></div>,<div className="p2-primary-cell">{clientLink(d,m.client_id,m.client_name)}<small>{m.company||'Not recorded'}</small></div>,m.pm,status(m.approval),<div>{status(m.outcome)}<small>{m.outcome_source}</small></div>])}/>
+ return <Table headers={['Response ID','Schedule (CT)','Client / company','Assigned PM','Approval','Outcome']} rows={[...items].sort((a,b)=>compareMeetingSlots({date:a.date_ct,time:a.time_ct,id:a.response_id},{date:b.date_ct,time:b.time_ct,id:b.response_id})).map(m=>['#'+m.response_id,<div className="p2-primary-cell"><strong>{clockLabel(m.time_ct)}</strong><small>{dayLabel(m.date_ct)}</small></div>,<div className="p2-primary-cell">{clientLink(d,m.client_id,m.client_name)}<small>{m.company||'Not recorded'}</small></div>,m.pm,status(m.approval),<div>{status(meetingOutcomeLabel(m.outcome,m.needs_rescheduling))}<small>{m.outcome_source}</small></div>])}/>
 }
 function SdrWork({d,role,scope,clientIds,query}:{d:Data;role:Role;scope:Set<number>;clientIds:Set<number>;query:(...s:unknown[])=>boolean}){
  const p=production(d.qbos,scope,d.from,d.to),followups=d.followups.filter(f=>scope.has(f.owner_user_id)),review=p.bookings.filter(q=>q.approval_status==='PENDING'),members=d.people.filter(x=>scope.has(x.user_id)&&x.role==='SDR')

@@ -90,7 +90,7 @@ const short=(day:string)=>day?new Date(day+'T12:00:00Z').toLocaleDateString('en-
 const clock=(time:string)=>formatMeetingClock(time)||'Time unavailable'
 const tone=(value:string)=>{
  const text=value.toLowerCase()
- if(text==='show')return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+ if(text==='show'||text.startsWith('show ('))return 'border-emerald-200 bg-emerald-50 text-emerald-800'
  if(text.includes('no show')||text.includes('cancel')||text.includes('declin'))return 'border-rose-200 bg-rose-50 text-rose-800'
  if(text.includes('resched'))return 'border-amber-200 bg-amber-50 text-amber-800'
  return 'border-slate-200 bg-slate-100 text-slate-600'
@@ -416,10 +416,10 @@ export function PmWorkspacePage({embeddedMeeting}:{embeddedMeeting?:EmbeddedMeet
   setSort('date');setDirection('asc');setOffset(0)
  }
  const pageCounts=useMemo(()=>({
-  shown:rows.filter(x=>x.status.toLowerCase()==='show').length,
+  shown:rows.filter(x=>/^show( \(|$)/.test(x.status.toLowerCase())).length,
   noShow:rows.filter(x=>x.status.toLowerCase()==='no show').length,
   closed:rows.filter(x=>['declined','cancelled'].includes(x.status.toLowerCase())).length,
-   pending:rows.filter(x=>!['show','no show','declined','cancelled'].includes(x.status.toLowerCase())).length
+   pending:rows.filter(x=>!/^show( \(|$)/.test(x.status.toLowerCase())&&!['no show','declined','cancelled'].includes(x.status.toLowerCase())).length
  }),[rows])
  const filterFor=(key:ColumnKey):ReactNode=>{
   if(key==='client')return <input aria-label="Filter client or company" className={input}
