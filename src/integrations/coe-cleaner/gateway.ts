@@ -5,11 +5,13 @@ import {currentLynxInsightsSession,currentLynxOrgRole,currentLynxCampaignSuperAd
  * every call; the internal token and session hash never reach the browser. */
 export const COE_CLEANER_PREFIX='/api/coe-cleaner/'
 export const COE_CLEANER_MAX_UPLOAD_BYTES=2*10*1024*1024+65536
+export const COE_SHEET_MAX_BYTES=6*1024*1024
 const JOB=/^lynx-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const CONTACTS_JOB=/^contacts-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Vary':'Cookie'}
 const reply=(v:unknown,status=200)=>Response.json(v,{status,headers})
 const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST','contacts/availability':'GET','contacts/start':'POST','contacts/status':'GET',
+ 'sheets/list':'GET','sheets/get':'GET','sheets/create':'POST','sheets/save':'POST','sheets/archive':'POST','sheets/restore':'POST',
  'data/access':'GET','data/upload':'POST','data/bridge/preview':'POST','data/bridge/apply':'POST','data/outreach/preview':'POST','data/outreach/apply':'POST','data/reuse/prepare':'POST','data/reuse/apply':'POST','data/file':'GET','data/job':'GET'}
 
 function sameOrigin(r:Request){
@@ -21,6 +23,12 @@ export function coeCleanerUpstreamPath(action:string,params:URLSearchParams):str
  if(!Object.hasOwn(ROUTES,action))return null
  if(action==='contacts/availability'||action==='contacts/start')return [...params.keys()].length?null:'/v1/coe/lynx-contacts/'+action.slice(9)
  if(action==='contacts/status'){const job=params.get('job')||'';return CONTACTS_JOB.test(job)&&[...params.keys()].length===1?'/v1/coe/lynx-contacts/status?'+new URLSearchParams({job}):null}
+ if(action.startsWith('sheets/')){
+  const sub=action.slice(7),keys=[...params.keys()]
+  if(sub==='list'){if(!keys.length)return '/v1/coe/lynx-sheets/list';return keys.length===1&&params.getAll('archived').length===1&&params.get('archived')==='1'?'/v1/coe/lynx-sheets/list?archived=1':null}
+  if(sub==='get'){const id=params.get('id')||'';return /^[1-9][0-9]{0,11}$/.test(id)&&keys.length===1&&params.getAll('id').length===1?'/v1/coe/lynx-sheets/get?'+new URLSearchParams({id}):null}
+  return keys.length?null:'/v1/coe/lynx-sheets/'+sub
+ }
  if(action.startsWith('data/')){
   const sub=action.slice(5)
   if(sub==='file'){const k=params.get('key')||'';return /^cleaner\/lynx-files\/[0-9a-f-]{36}\/reuse\/[A-Za-z0-9._() -]{1,200}$/.test(k)&&[...params.keys()].length===1?'/v1/coe/lynx-data/file?'+new URLSearchParams({key:k}):null}
@@ -48,7 +56,7 @@ export async function handleCoeCleaner(r:Request,env:OtpEnv):Promise<Response>{
  if(!upstream)return reply({ok:false,error:'Invalid request'},400)
  const sessionHash=await currentLynxInsightsSession(r,env)
  if(!sessionHash)return reply({ok:false,error:'Sign in to LYNX with Slack OTP'},401)
- // Cleaner and Find contacts: COE team or a verified Super Admin. COE data actions: COE team only.
+ // Cleaner, saved sheets and Find contacts: COE team or a verified Super Admin. COE data actions: COE team only.
  // CHUCK re-checks the same rules (and the client) on every call.
  const coe=['coe','coe_atl','coe_tl'].includes(await currentLynxOrgRole(r,env)??'')
  if(!coe&&(action.startsWith('data/')||!await currentLynxCampaignSuperAdmin(r,env)))return reply({ok:false,error:'Verified COE team member or Super Admin required'},403)
@@ -59,6 +67,13 @@ export async function handleCoeCleaner(r:Request,env:OtpEnv):Promise<Response>{
   if(!(r.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return reply({ok:false,error:'JSON required'},415)
   body=await r.text()
   if(body.length>8000)return reply({ok:false,error:'Request too large'},413)
+  forward['Content-Type']='application/json'
+ }
+ if(action.startsWith('sheets/')&&ROUTES[action]==='POST'){
+  if(!(r.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return reply({ok:false,error:'JSON required'},415)
+  if(Number(r.headers.get('Content-Length')||0)>COE_SHEET_MAX_BYTES)return reply({ok:false,error:'The sheet is too large to save'},413)
+  body=await r.text()
+  if(body.length>COE_SHEET_MAX_BYTES)return reply({ok:false,error:'The sheet is too large to save'},413)
   forward['Content-Type']='application/json'
  }
  if(action==='contacts/start'){

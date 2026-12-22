@@ -1,7 +1,7 @@
 import * as XLSX from 'xlsx'
 
-/** Browser-only pre-clean sheet for the LYNX Cleaner. Nothing here is stored on
- * a server; CHUCK's Cleaner remains the authority for cleaning and removals. */
+/** Pre-clean sheet helpers for the LYNX Cleaner. Saved company sheets are stored by
+ * CHUCK; CHUCK's Cleaner remains the authority for cleaning and removals. */
 export type Cell=string|number|boolean
 export type Sheet={name:string;headers:string[];rows:Cell[][]}
 export type QualityFlags={missingCompany:number[];missingDomain:number[];missingEmail:number[];invalidEmail:number[];duplicateEmail:number[];doNotCall:number[]}
@@ -183,3 +183,39 @@ export function mergeContactRows(own:Cell[][],seamless:Cell[][]):Sheet{
  for(const r of [...own,...seamless]){const e=text(r[email]).toLowerCase();if(e&&seen.has(e))continue;if(e)seen.add(e);rows.push(r)}
  return {name:'RAW_DATA',headers:[...CONTACT_RAW_HEADERS],rows}
 }
+
+export type SheetStatus='DRAFT'|'CONTACTS_FOUND'|'CLEANED'
+export type SeamlessResult={status:string;error:string;creditsUsed:number|null;headers:string[];rows:Cell[][];perCompany:{company:string;domain:string;contacts:number}[]}
+export type SavedSheet={sheetId:number;version:number;name:string;clientId:number;clientName:string;campaignId:string|null;status:SheetStatus;archived:boolean
+ headers:string[];companies:string[][];companyDomains?:(string|null)[];rowCompanyIds?:(number|null)[]|null;companyIds:number[]|null
+ contacts:{headers:string[];rows:Cell[][];outcomes:{company:string;domain:string;note:string}[];creditsUsed:number|null;foundAt:string}|null
+ seamless:{searchedDomains:Record<string,string>;jobs:{jobId:string;at:string;by:string;domains:number}[];results?:Record<string,SeamlessResult>}
+ cleanerJobId:string|null;cleanedWorkbookId:number|null;createdAt:string;updatedAt:string;createdBy:{name:string};updatedBy:{name:string};canEdit:boolean;history:{at:string;by:string;action:string}[]}
+export type SheetSummary={sheetId:number;name:string;clientId:number;clientName:string;campaignId:string|null;companyIds:number[];companyCount:number;status:'draft'|'contacts_found'|'cleaned'|'archived';prospectedBy:string;createdAt:string;updatedAt:string;cleanedWorkbookId:number|null}
+
+/** Karan's sheet line: "Sheet A | 123,324,545". */
+export const companyIdLine=(name:string,ids:readonly number[]|null|undefined)=>name+' | '+(ids||[]).join(',')
+
+/** Seamless contacts already paid for on this sheet, for the websites still on it,
+ * laid out in the RAW column order. */
+export function storedSeamlessRows(sheet:Pick<SavedSheet,'seamless'>,domains:ReadonlySet<string>):Cell[][]{
+ const out:Cell[][]=[]
+ for(const r of Object.values(sheet.seamless.results||{})){
+  if(r.status!=='READY')continue
+  const idx=CONTACT_RAW_HEADERS.map(h=>r.headers.indexOf(h)),web=r.headers.indexOf('Website')
+  for(const row of r.rows)if(domains.has(normalizeDomain(String(row[web]??''))))out.push(idx.map(i=>i<0?'':row[i]??''))
+ }
+ return out
+}
+/** Seamless runs started from this sheet whose results have not come back yet. */
+export const waitingSeamlessJobs=(sheet:Pick<SavedSheet,'seamless'>)=>sheet.seamless.jobs.filter(j=>!sheet.seamless.results?.[j.jobId])
+
+/** Export: a SUMMARY tab with the sheet line and a COMPANIES tab with each row's company ID. */
+export function companySheetXlsx(sheet:Pick<SavedSheet,'name'|'companies'|'rowCompanyIds'|'companyIds'>):Uint8Array{
+ const wb=XLSX.utils.book_new()
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Sheet | Company IDs'],[companyIdLine(sheet.name,sheet.companyIds)]]),'SUMMARY')
+ const rows=sheet.companies.map((r,i)=>[sheet.rowCompanyIds?.[i]??'',r[0]??'',r[1]??''])
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Company ID','Company','Website'],...rows]),'COMPANIES')
+ return new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}) as ArrayBuffer)
+}
+export const SHEET_STATUS_LABEL:Record<SheetSummary['status'],string>={draft:'Draft',contacts_found:'Contacts found',cleaned:'Cleaned',archived:'Archived'}

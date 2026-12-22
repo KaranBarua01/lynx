@@ -204,3 +204,45 @@ test('server rule: Super Admins may use the Cleaner and Find contacts, not COE d
  assert.equal((await handleCoeCleaner(new Request(url('data/access'),{headers:{Cookie:COOKIE}}),roleEnv('coe_atl',false))).status,200)
  assert.equal(calls.length,1,'refusals never reach CHUCK')
 })
+
+import {companyIdLine,storedSeamlessRows,waitingSeamlessJobs,companySheetXlsx} from '../src/features/operations/coe-cleaner-model.ts'
+
+test('saved sheet routes: strict parameters, same-origin JSON writes, COE or Super Admin only',async()=>{
+ assert.equal(coeCleanerUpstreamPath('sheets/list',new URLSearchParams()),'/v1/coe/lynx-sheets/list')
+ assert.equal(coeCleanerUpstreamPath('sheets/list',new URLSearchParams({archived:'1'})),'/v1/coe/lynx-sheets/list?archived=1')
+ assert.equal(coeCleanerUpstreamPath('sheets/list',new URLSearchParams({archived:'yes'})),null)
+ assert.equal(coeCleanerUpstreamPath('sheets/get',new URLSearchParams({id:'42'})),'/v1/coe/lynx-sheets/get?id=42')
+ for(const id of ['0','-1','4.2','sheet-1','1e3','../x'])assert.equal(coeCleanerUpstreamPath('sheets/get',new URLSearchParams({id})),null,id)
+ assert.equal(coeCleanerUpstreamPath('sheets/save',new URLSearchParams({id:'1'})),null)
+ assert.equal(coeCleanerUpstreamPath('sheets/delete',new URLSearchParams()),null)
+ const calls=[],h={Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'application/json'}
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/save'),{method:'POST',body:JSON.stringify({sheetId:1,expectedVersion:1,patch:{name:'A'}}),headers:h}),env(calls))).status,200)
+ assert.equal(calls[0].url,'https://chuck-data-engine.internal/v1/coe/lynx-sheets/save')
+ assert.equal(calls[0].headers['content-type'],'application/json')
+ assert.match(calls[0].headers['x-lynx-session-hash'],/^[a-f0-9]{64}$/)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/get?id=1')),env())).status,401)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/save'),{method:'POST',body:'{}',headers:{...h,Origin:'https://evil.example'}}),env())).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/save'),{method:'POST',body:'x',headers:{...h,'Content-Type':'text/plain'}}),env())).status,415)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/save'),{method:'POST',body:'x',headers:{...h,'Content-Length':String(7*1024*1024)}}),env())).status,413)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/get'),{method:'POST',body:'{}',headers:h}),env())).status,405)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/list'),{headers:{Cookie:COOKIE}}),roleEnv('pm',true))).status,200)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/list'),{headers:{Cookie:COOKIE}}),roleEnv('pm',false))).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('sheets/list'),{headers:{Cookie:COOKIE}}),roleEnv('sdr',false))).status,403)
+})
+
+test('sheet line, stored Seamless contacts and export',()=>{
+ assert.equal(companyIdLine('Sheet A',[123,324,545]),'Sheet A | 123,324,545')
+ assert.equal(companyIdLine('Sheet B',null),'Sheet B | ')
+ const at=h=>CONTACT_RAW_HEADERS.indexOf(h)
+ const row=(email,site)=>{const r=CONTACT_RAW_HEADERS.map(()=>'');r[at('Email 1')]=email;r[at('Website')]=site;r[at('Source')]='Seamless API';return r}
+ const sheet={seamless:{searchedDomains:{},jobs:[{jobId:'j1',at:'',by:'',domains:2},{jobId:'j2',at:'',by:'',domains:1},{jobId:'j3',at:'',by:'',domains:1}],results:{
+  j1:{status:'READY',error:'',creditsUsed:7,headers:CONTACT_RAW_HEADERS,rows:[row('a@acme.com','acme.com'),row('b@gone.com','gone.com')],perCompany:[]},
+  j2:{status:'FAILED',error:'x',creditsUsed:null,headers:CONTACT_RAW_HEADERS,rows:[row('c@acme.com','acme.com')],perCompany:[]}}}}
+ const rows=storedSeamlessRows(sheet,new Set(['acme.com']))
+ assert.deepEqual(rows.map(r=>r[at('Email 1')]),['a@acme.com'],'only READY results for websites still on the sheet')
+ assert.deepEqual(waitingSeamlessJobs(sheet).map(j=>j.jobId),['j3'])
+ const book=XLSX.read(companySheetXlsx({name:'Sheet A',companies:[['Acme','acme.com'],['No site','']],rowCompanyIds:[123,null],companyIds:[123]}),{type:'array'})
+ assert.deepEqual(book.SheetNames,['SUMMARY','COMPANIES'])
+ assert.equal(book.Sheets.SUMMARY.A2.v,'Sheet A | 123')
+ assert.deepEqual(XLSX.utils.sheet_to_json(book.Sheets.COMPANIES,{header:1,defval:''}),[['Company ID','Company','Website'],[123,'Acme','acme.com'],['','No site','']])
+})
