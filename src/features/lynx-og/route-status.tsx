@@ -25,7 +25,7 @@ export class OgRouteBoundary extends Component<BoundaryProps,BoundaryState>{
    <span className="og-route-status-icon"><AlertCircle size={23} aria-hidden="true"/></span>
    <p className="og-route-status-kicker">LYNX / WORKSPACE</p><h2>Workspace unavailable</h2>
    <p>The selected view could not be loaded. Your current access permissions have not changed.</p>
-   <div className="og-route-status-actions"><button type="button" onClick={()=>window.location.reload()}>Reload page</button><Link to="/MyWorkspace">My workspace</Link></div>
+   <div className="og-route-status-actions"><button type="button" onClick={()=>window.location.reload()}>Reload page</button><Link to="/story/workspace">My workspace</Link></div>
   </section>
  }
 }

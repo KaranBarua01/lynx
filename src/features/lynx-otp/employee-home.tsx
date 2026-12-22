@@ -3,7 +3,7 @@ import {Link} from 'react-router-dom'
 import {ArrowRight,BriefcaseBusiness,CheckCircle2,LockKeyhole,UsersRound,Clock3,Compass,LayoutGrid,BarChart3,Trophy} from 'lucide-react'
 import {useOgAppearance} from '@/features/lynx-og/appearance'
 import {referenceVariables} from '@/features/lynx-og/reference-palette'
-import {employeeDestinations,visibleSavedPaths,type Destination} from '@/features/lynx-og/navigation'
+import {HOME,employeeDestinations,visibleSavedPaths,type Destination} from '@/features/lynx-og/navigation'
 import {isOgPreview,ogStoragePrefix} from '@/features/lynx-og/preview-client'
 
 type Employee = {
@@ -59,7 +59,7 @@ export function EmployeeHomePage(){
  if(state==='error'||!person)return <main className="og-home og-home-lede">Session could not be verified. <Link to="/Login" className="ml-2 font-semibold underline">Sign in again</Link></main>
  const label=roleLabels[person.role]||'Employee'
  const scope=person.superAdmin?'Super Admin':person.readOnly?'Management viewer':person.admin?'Administrator':'Employee'
- const links=employeeDestinations(person,sdrtlAccess,insightsAccess).filter(x=>x.href!=='/MyWorkspace')
+ const links=employeeDestinations(person,sdrtlAccess,insightsAccess).filter(x=>x.href!==HOME.href)
  const work=links.filter(x=>x.category!=='Personal')
  const date=new Intl.DateTimeFormat('en-IN',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date())
  const focus=person.readOnly||person.role==='management'?'Operational intelligence':person.role==='sdr'?'Prospects and outcomes':['atl','tl'].includes(person.role)?'Teams and priorities':['coe','coe_atl','coe_tl'].includes(person.role)?'Research and delivery':'Your verified workspace'

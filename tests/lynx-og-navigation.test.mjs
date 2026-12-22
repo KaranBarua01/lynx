@@ -5,7 +5,7 @@ import {employeeDestinations,legacyDestinations,visibleSavedPaths,searchDestinat
 const person={id:'synthetic',name:'Synthetic Employee',role:'sdr',admin:false,readOnly:false}
 const paths=(p,allowed=false)=>employeeDestinations(p,allowed).map(d=>d.href)
 test('verified home does not infer admin, SDRTL or COE access',()=>{
- assert.ok(paths(person).includes('/MyWorkspace'))
+ assert.ok(paths(person).includes('/story/workspace'))
  assert.ok(paths(person).includes('/SDR/Workspaces'))
  assert.ok(paths(person).includes('/SDRChat'))
  assert.equal(paths(person).includes('/AdminControl'),false)
@@ -24,7 +24,7 @@ test('admin and management visibility follow existing verified claims',()=>{
 })
 test('stored paths cannot add destinations',()=>{
  const d=employeeDestinations(person,false)
- assert.deepEqual(visibleSavedPaths(['/AdminControl','/SDRTL','/MyWorkspace','/MyWorkspace',42],d),['/MyWorkspace'])
+ assert.deepEqual(visibleSavedPaths(['/AdminControl','/SDRTL','/story/workspace','/story/workspace',42],d),['/story/workspace'])
  assert.deepEqual(visibleSavedPaths(null,d),[])
  assert.ok(searchDestinations(d,'sdr workspace').some(item=>item.href==='/SDR/Workspaces'))
  assert.equal(searchDestinations(d,'meeting workspace').some(item=>item.href==='/PM'),false)
@@ -117,8 +117,8 @@ test('COE dashboard navigation is available to verified COE staff and Admins onl
 
 
 test('PM gains Operations Hub only; APM and unrelated roles remain unchanged',()=>{
- assert.deepEqual(paths({...person,role:'pm'}),['/MyWorkspace','/PM','/COEOps']);
- assert.deepEqual(paths({...person,role:'apm'}),['/MyWorkspace','/PM']);
+ assert.deepEqual(paths({...person,role:'pm'}),['/story/workspace','/PM','/COEOps']);
+ assert.deepEqual(paths({...person,role:'apm'}),['/story/workspace','/PM']);
  assert.ok(paths({...person,role:'pm',admin:true}).includes('/COEOps'));
  for(const role of ['sdr','coe','apm','management'])assert.equal(paths({...person,role}).includes('/COEOps'),false,role);
  for(const role of ['atl','tl','coe_atl','coe_tl'])assert.ok(paths({...person,role}).includes('/COEOps'),role);

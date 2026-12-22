@@ -55,7 +55,7 @@ test('standard PM/APM identities retain minimal navigation, with COE Ops availab
  for(const role of ['pm','apm']){
   const person={id:'emp-test',name:'Verified PM',role,admin:false,readOnly:false}
   const destinations=employeeDestinations(person,false,false)
-  const expected=role==='pm'?['/MyWorkspace','/PM','/COEOps']:['/MyWorkspace','/PM']
+  const expected=role==='pm'?['/story/workspace','/PM','/COEOps']:['/story/workspace','/PM']
   assert.deepEqual(destinations.map(d=>d.href),expected)
   // Navigation stays minimal even when an unrelated insights flag is present.
   assert.deepEqual(employeeDestinations(person,false,true).map(d=>d.href),expected)

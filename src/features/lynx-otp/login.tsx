@@ -4,6 +4,7 @@ import {OgLoginStatus,OgLoginView} from '@/features/lynx-og/magnetic-login'
 import {OgAuthenticatedShell} from '@/features/lynx-og/shell'
 import {canViewCoeIntelligence} from '@/features/lynx-og/navigation'
 import {isOgPreview} from '@/features/lynx-og/preview-client'
+import {storyRedirectFor} from './story-only.ts'
 
 type Person={id:string;name:string;previewAllowed?:boolean}
 type Self={id:string;name:string;role:'sdr'|'atl'|'tl'|'coe'|'coe_atl'|'coe_tl'|'apm'|'pm'|'management';admin:boolean;readOnly:boolean;superAdmin:boolean}
@@ -146,7 +147,10 @@ export function SlackOtpGate({children,allowedRoles,allowSuperAdmin=false,requir
  if(mode==='error')return <OgLoginStatus message={error} error/>
  if(self&&requireCoeIntelligence&&!canViewCoeIntelligence(self))return <main className="grid min-h-dvh place-items-center bg-slate-50 px-5 text-center text-sm text-slate-700"><section><h1 className="text-lg font-semibold">COE Intelligence access restricted</h1><p className="mt-2">Active, verified COE team membership or an Admin grant is required.</p><button type="button" className="mt-4 text-indigo-700 underline" onClick={()=>navigate(workspaceHome)}>Back to my workspace</button></section></main>
  if(self && allowedRoles && !allowedRoles.includes(self.role) && !(allowSuperAdmin&&self.superAdmin))return <main className="grid min-h-dvh place-items-center bg-slate-50 px-5 text-center text-sm text-slate-700"><section><h1 className="text-lg font-semibold">Operations Hub access restricted</h1><p className="mt-2">Your verified role does not have access to this workspace.</p><button type="button" className="mt-4 text-indigo-700 underline" onClick={()=>navigate(workspaceHome)}>Back to my workspace</button></section></main>
- // Verified default entry only. Direct links retain the original gated destination.
+ // Story-only workspace: signed-in non-Super-Admins opening an older page go to Story.
+ const storyOnly=self&&!isOgPreview?storyRedirectFor(location.pathname,location.search,self.superAdmin===true):null
+ if(storyOnly)return <Navigate to={storyOnly} replace/>
+ // Verified default entry only.
  if(self&&['/','/login'].includes(location.pathname.toLowerCase().replace(/\/+$/,'')||'/'))return <Navigate to={workspaceHome} replace/>
  if(self)return <OgAuthenticatedShell person={self} onLogout={()=>void logout()}>{children}</OgAuthenticatedShell>
  return <OgLoginView people={people} selected={selected} search={search} challenge={challenge} code={code} busy={busy} error={error}
