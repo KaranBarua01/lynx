@@ -139,7 +139,7 @@ export function mergePending(list:PendingClean[],item:PendingClean,now=Date.now(
 /** RAW layout shared with CHUCK's contact fill (lynxContacts.js RAW_HEADERS). */
 export const CONTACT_RAW_HEADERS=['First Name','Last Name','Title','Company Name','Website','Email 1','Email 1 Validation','Email 1 Total AI','Email 2','Email 2 Validation','Email 2 Total AI','Contact Phone 1','Contact Phone 1 Type','Contact Phone 1 Do Not Call','Contact Phone 2','Contact Phone 2 Type','Contact Phone 2 Do Not Call','Company Phone 1','Contact City','Contact State','Contact Country','LinkedIn URL','Source']
 export const COMPANY_HEADERS=['Company','Website']
-export const COE_MASTER_EXPORT_FIELDS=['first_name','last_name','job_title','company_name','company_domain_name','email_id','contact_phone','company_phone','state','country','linkedin_url']
+export const COE_MASTER_EXPORT_FIELDS=['first_name','last_name','job_title','company_name','company_domain_name','email_id','contact_phone','contact_e164','company_phone','company_e164','state','country','linkedin_url']
 
 /** Domain Engine permanent domain v1 normalization (same as CHUCK normalizeDomain). */
 export function normalizeDomain(input:string):string{
@@ -171,9 +171,18 @@ export function checkCompanies(sheet:Sheet):CompanyCheck[]{
 }
 
 /** COE_MASTER rows from the Domain Engine export, in the RAW layout. */
+/** COE_MASTER holds some phones as Excel scientific notation ("3.12556E+9") or "0"; their
+ * digits are lost. Use the stored phone when it is real, else the normalized e164 copy unless
+ * it looks rebuilt from a rounded value (trailing 0000). */
+export function coeMasterPhone(phone:unknown,e164:unknown):string{
+ const p=String(phone??'').trim(),digits=p.replace(/\D/g,'')
+ if(p&&!/e\+?\d+$/i.test(p)&&digits.length>=7)return p
+ const e=String(e164??'').replace(/\D/g,'')
+ return e.length>=10&&e.length<=15&&!/0000$/.test(e)?'+'+e:''
+}
 export function coeMasterToRaw(row:Record<string,string|number|null>):Cell[]{
  const v=(k:string)=>row[k]==null?'':String(row[k])
- const map:Record<string,string>={'First Name':v('first_name'),'Last Name':v('last_name'),Title:v('job_title'),'Company Name':v('company_name'),Website:v('company_domain_name'),'Email 1':v('email_id'),'Contact Phone 1':v('contact_phone'),'Company Phone 1':v('company_phone'),'Contact State':v('state'),'Contact Country':v('country'),'LinkedIn URL':v('linkedin_url'),Source:'COE Master'}
+ const map:Record<string,string>={'First Name':v('first_name'),'Last Name':v('last_name'),Title:v('job_title'),'Company Name':v('company_name'),Website:v('company_domain_name'),'Email 1':v('email_id'),'Contact Phone 1':coeMasterPhone(row.contact_phone,row.contact_e164),'Company Phone 1':coeMasterPhone(row.company_phone,row.company_e164),'Contact State':v('state'),'Contact Country':v('country'),'LinkedIn URL':v('linkedin_url'),Source:'COE Master'}
  return CONTACT_RAW_HEADERS.map(h=>map[h]??'')
 }
 
@@ -219,3 +228,13 @@ export function companySheetXlsx(sheet:Pick<SavedSheet,'name'|'companies'|'rowCo
  return new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}) as ArrayBuffer)
 }
 export const SHEET_STATUS_LABEL:Record<SheetSummary['status'],string>={draft:'Draft',contacts_found:'Contacts found',cleaned:'Cleaned',archived:'Archived'}
+
+export const SOURCE_LABEL:Record<string,string>={'COE Master':'Ours','Seamless API':'Seamless'}
+/** "177 contacts: 168 from our data, 9 from Seamless · 57 credits" */
+export function contactSourceLine(sheet:Sheet,creditsUsed:number|null):string{
+ const at=sheet.headers.indexOf('Source'),count=(v:string)=>at<0?0:sheet.rows.filter(r=>text(r[at])===v).length
+ const ours=count('COE Master'),seamless=count('Seamless API'),other=sheet.rows.length-ours-seamless
+ return sheet.rows.length+' contacts: '+ours+' from our data, '+seamless+' from Seamless'+(other>0?', '+other+' other':'')+(creditsUsed!=null?' · '+creditsUsed+' credits':'')
+}
+/** Grid display order: Source first when present. The RAW file keeps its own order. */
+export const displayColumns=(headers:readonly string[])=>{const i=headers.indexOf('Source');const all=headers.map((_,n)=>n);return i<0?all:[i,...all.filter(n=>n!==i)]}

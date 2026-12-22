@@ -246,3 +246,29 @@ test('sheet line, stored Seamless contacts and export',()=>{
  assert.equal(book.Sheets.SUMMARY.A2.v,'Sheet A | 123')
  assert.deepEqual(XLSX.utils.sheet_to_json(book.Sheets.COMPANIES,{header:1,defval:''}),[['Company ID','Company','Website'],[123,'Acme','acme.com'],['','No site','']])
 })
+
+import {coeMasterPhone,contactSourceLine,displayColumns} from '../src/features/operations/coe-cleaner-model.ts'
+
+test('COE Master phones: scientific-notation and "0" values fall back to a trustworthy e164 copy',()=>{
+ assert.equal(coeMasterPhone('(312) 555-0101','13125550101'),'(312) 555-0101','a real stored phone is kept as is')
+ assert.equal(coeMasterPhone('3.12556E+9','13125550101'),'+13125550101')
+ assert.equal(coeMasterPhone('3.12556E+9','13125560000'),'','e164 rebuilt from the rounded value is not trusted')
+ assert.equal(coeMasterPhone('0','13125550101'),'+13125550101')
+ assert.equal(coeMasterPhone('0',''),'')
+ assert.equal(coeMasterPhone(null,null),'')
+ const at=h=>CONTACT_RAW_HEADERS.indexOf(h)
+ const raw=coeMasterToRaw({email_id:'a@b.com',contact_phone:'3.12556E+9',contact_e164:'13125550101',company_phone:'1.8005E+10',company_e164:null})
+ assert.equal(raw[at('Contact Phone 1')],'+13125550101');assert.equal(raw[at('Company Phone 1')],'')
+})
+
+test('contact source headline and Source-first display keep the RAW order',()=>{
+ const at=h=>CONTACT_RAW_HEADERS.indexOf(h)
+ const row=(src,email)=>{const r=CONTACT_RAW_HEADERS.map(()=>'');r[at('Source')]=src;r[at('Email 1')]=email;return r}
+ const sheet=mergeContactRows([row('COE Master','a@x.com'),row('COE Master','b@x.com')],[row('Seamless API','c@y.com')])
+ assert.equal(contactSourceLine(sheet,57),'3 contacts: 2 from our data, 1 from Seamless · 57 credits')
+ assert.equal(contactSourceLine(sheet,null),'3 contacts: 2 from our data, 1 from Seamless')
+ const cols=displayColumns(CONTACT_RAW_HEADERS)
+ assert.equal(CONTACT_RAW_HEADERS[cols[0]],'Source');assert.equal(cols.length,CONTACT_RAW_HEADERS.length)
+ assert.deepEqual(readSheet(sheetToXlsx(sheet),'x.xlsx').headers,CONTACT_RAW_HEADERS,'file order unchanged')
+ assert.deepEqual(displayColumns(['A','B']),[0,1])
+})

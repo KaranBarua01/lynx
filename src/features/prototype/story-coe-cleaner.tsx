@@ -3,12 +3,13 @@ import {Download,FileSpreadsheet,RefreshCw,Undo2,Upload} from 'lucide-react';
 import {getResearchRegister,getCampaignSchedule,changeCampaignSchedule,changeCampaignEvidence,getCampaignDetail,updateCampaignTask,type ResearchRow} from '../operations/campaign-client';
 import {CompanyListContacts,getSavedSheet,saveSheetPatch,type CompanyOutcome} from './story-coe-company-list';
 import {MySheets} from './story-coe-sheets';
-import {readSheet,sheetToXlsx,qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,setCell,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet} from '../operations/coe-cleaner-model';
+import {readSheet,sheetToXlsx,qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,setCell,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet,contactSourceLine,displayColumns,SOURCE_LABEL} from '../operations/coe-cleaner-model';
 
 export type CleanerPrefill={clientId?:number;campaignId?:string}
 type Client={clientId:number;account:string;name:string}
 type Summary={client:string;campaign:string;tag:string;callRows:number;emailRows:number;qboRemoved:number;wrongNumbersRemoved:number;undeliveredEmailsRemoved:number;unmappedRowsPreserved:number;workbookFileName:string;csvFileName:string;warnings:string[]}
-type Job={jobId:string;status:'QUEUED'|'READY'|'FAILED'|'SAVED';error:string;summary:Summary|null;notificationSent:boolean;databaseQueued:boolean;import:{stage:string;status:string;canonicalWorkbookId:number|null}|null}
+type RowAccounting={inputRows:number;keptRows:number;droppedRows:number;dropped:{reason:string;count:number}[];emailNotUsed:{reason:string;count:number}[];removedAfter:{qbo:number;wrongNumbers:number;undeliveredEmails:number};callRows:number;emailRows:number}
+type Job={jobId:string;status:'QUEUED'|'READY'|'FAILED'|'SAVED';error:string;summary:Summary|null;rowAccounting?:RowAccounting|null;notificationSent:boolean;databaseQueued:boolean;import:{stage:string;status:string;canonicalWorkbookId:number|null}|null}
 type Step='setup'|'companies'|'sheet'|'cleaning'|'ready'|'saved'
 
 const btn='inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-40';
@@ -50,11 +51,12 @@ async function completeCampaignTask(campaignId:string,workbookId:number):Promise
 function Grid({sheet,excluded,issues,onlyIssues,page,selected,onSelect,onToggle}:{sheet:Sheet;excluded:Set<number>;issues:Set<number>;onlyIssues:boolean;page:number;selected:[number,number]|null;onSelect:(r:number,c:number)=>void;onToggle:(r:number)=>void}){
  const index=sheet.rows.map((_,i)=>i).filter(i=>!onlyIssues||issues.has(i));
  const shown=index.slice(page*PAGE,(page+1)*PAGE);
+ const cols=displayColumns(sheet.headers),src=sheet.headers.indexOf('Source');
  return <div className="overflow-auto max-h-[480px] rounded-xl border border-border"><table className="min-w-full text-left text-xs" aria-label="RAW sheet">
-  <thead className="sticky top-0 bg-card"><tr><th className="p-2 border-b border-border">Keep</th><th className="p-2 border-b border-border">#</th>{sheet.headers.map((h,i)=><th key={i} className="p-2 border-b border-border whitespace-nowrap">{h||'Column '+(i+1)}</th>)}</tr></thead>
+  <thead className="sticky top-0 bg-card"><tr><th className="p-2 border-b border-border">Keep</th><th className="p-2 border-b border-border">#</th>{cols.map(i=><th key={i} className="p-2 border-b border-border whitespace-nowrap">{sheet.headers[i]||'Column '+(i+1)}</th>)}</tr></thead>
   <tbody>{shown.map(r=><tr key={r} className={'border-b border-border'+(excluded.has(r)?' opacity-40 line-through':issues.has(r)?' bg-amber-50 dark:bg-amber-950/30':'')}>
    <td className="p-2"><input type="checkbox" aria-label={'Keep row '+(r+1)} checked={!excluded.has(r)} onChange={()=>onToggle(r)}/></td><td className="p-2 text-muted-foreground">{r+1}</td>
-   {sheet.headers.map((_,c)=><td key={c} className={'p-2 whitespace-nowrap max-w-[220px] overflow-hidden text-ellipsis cursor-cell'+(selected?.[0]===r&&selected?.[1]===c?' outline outline-2 outline-indigo-500':'')} onClick={()=>onSelect(r,c)}>{String(sheet.rows[r][c]??'')}</td>)}
+   {cols.map(c=><td key={c} className={'p-2 whitespace-nowrap max-w-[220px] overflow-hidden text-ellipsis cursor-cell'+(selected?.[0]===r&&selected?.[1]===c?' outline outline-2 outline-indigo-500':'')} onClick={()=>onSelect(r,c)}>{c===src?<span className={'rounded-full px-2 py-0.5 font-semibold '+(String(sheet.rows[r][c])==='Seamless API'?'bg-amber-100 text-amber-900':'bg-emerald-100 text-emerald-900')}>{SOURCE_LABEL[String(sheet.rows[r][c]??'')]??String(sheet.rows[r][c]??'')}</span>:String(sheet.rows[r][c]??'')}</td>)}
   </tr>)}</tbody></table>{!shown.length&&<p className="p-3 text-xs text-muted-foreground">No rows to show.</p>}</div>;
 }
 
@@ -115,7 +117,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
    if(s.status==='CONTACTS_FOUND'&&s.contacts?.rows.length){
     const contacts:Sheet={name:'RAW_DATA',headers:s.contacts.headers,rows:s.contacts.rows};
     setSheet(contacts);setRawFile(new File([sheetToXlsx(contacts)],'company-list-contacts.xlsx'));setExcluded(new Set());setHistory([]);setEdited(true);setPage(0);setSelected(null);setStep('sheet');
-    setNotice('Opened "'+s.name+'" at Check sheet with its '+s.contacts.rows.length+' saved contacts.');
+    setNotice('Opened "'+s.name+'" at Check sheet · '+contactSourceLine(contacts,s.contacts.creditsUsed)+'.');
    }else{setSheet(null);setStep('companies')}
   }catch(err){setError(err instanceof Error?err.message:'Could not open the sheet')}finally{setBusy(false)}
  };
@@ -175,7 +177,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   setOutcomes(r.outcomes);
   if(!r.sheet.rows.length){setNotice('No contacts found yet.'+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));return}
   setSheet(r.sheet);setRawFile(new File([sheetToXlsx(r.sheet)],'company-list-contacts.xlsx'));setExcluded(new Set());setHistory([]);setEdited(true);setPage(0);setSelected(null);setStep('sheet');
-  setNotice(r.sheet.rows.length+' contacts ready to check.'+(r.creditsUsed!=null?' About '+r.creditsUsed+' Seamless credits used.':'')+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));
+  setNotice(contactSourceLine(r.sheet,r.creditsUsed)+'. Ready to check.'+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));
  };
  const reset=()=>{setStep('setup');setOutcomes([]);setJob(null);setSheet(null);setRawFile(null);setMapFile(null);setSaved(null);setSheetName('');setNotice('');setError('');setListReload(n=>n+1)};
 
@@ -207,7 +209,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
    <button className="ss-primary" type="submit" disabled={busy}><FileSpreadsheet size={14}/>{busy?'Working…':source==='list'?'Create sheet':'Open sheet'}</button>
   </form>}
   {step==='companies'&&<CompanyListContacts key={saved?.sheetId??'new'} clientId={Number(clientId)} campaignId={campaignId} saved={saved} onSaved={s=>setSaved(s)} onReady={applyContacts}/>}
-  {outcomes.length>0&&(step==='companies'||step==='sheet')&&<details className={panel}><summary className="text-sm font-semibold">Company results ({outcomes.length})</summary><ul className="text-xs space-y-1">{outcomes.map((o,i)=><li key={i}><strong>{o.company||o.domain||'(no name)'}</strong> · {o.domain||'no website'} · <span className={/skipped|waiting|failed/i.test(o.note)?'text-rose-700':''}>{o.note}</span></li>)}</ul></details>}
+  {outcomes.length>0&&(step==='companies'||step==='sheet')&&<details open className={panel}><summary className="text-sm font-semibold">Company results ({outcomes.length})</summary><ul className="text-xs space-y-1">{outcomes.map((o,i)=><li key={i}><strong>{o.company||o.domain||'(no name)'}</strong> · {o.domain||'no website'} · <span className={/skipped|waiting|failed/i.test(o.note)?'text-rose-700':''}>{o.note}</span></li>)}</ul></details>}
   {step==='sheet'&&sheet&&issues&&<div className={panel}>
    <div className="ss-split"><div><h3 className="font-semibold">{rawFile?.name} · {sheet.name}</h3><p className="text-xs text-muted-foreground">{sheet.rows.length-excluded.size} of {sheet.rows.length} rows kept · {issueRows.size} flagged{edited?' · edited':''}</p></div>
     <div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={!history.length} onClick={undo}><Undo2 size={14}/>Undo</button><label className="text-xs flex items-center gap-1"><input type="checkbox" checked={onlyIssues} onChange={e=>{setOnlyIssues(e.target.checked);setPage(0)}}/>Flagged rows only</label></div></div>
@@ -235,6 +237,11 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   {(step==='ready'||step==='saved')&&s&&job&&<div className={panel}>
    <h3 className="font-semibold">{s.client} · {s.campaign} · {s.tag}</h3>
    <div className="grid gap-2 sm:grid-cols-3 text-xs">{([['CALL_DATA',s.callRows],['EMAIL_DATA',s.emailRows],['Unmapped rows kept',s.unmappedRowsPreserved],['QBOs removed',s.qboRemoved],['Wrong numbers removed',s.wrongNumbersRemoved],['Undelivered emails removed',s.undeliveredEmailsRemoved]] as const).map(([k,v])=><div key={k} className="rounded-xl border border-border p-2"><div className="text-muted-foreground">{k}</div><strong>{v}</strong></div>)}</div>
+   {job.rowAccounting&&<div className="rounded-xl border border-border p-3 text-xs space-y-1" data-row-accounting>
+    <p><strong>{job.rowAccounting.inputRows} rows in</strong> · {job.rowAccounting.keptRows} kept ({job.rowAccounting.callRows} CALL_DATA, {job.rowAccounting.emailRows} EMAIL_DATA; a contact can be in both) · <strong>{job.rowAccounting.droppedRows} dropped by the Cleaner's rules</strong>{job.rowAccounting.removedAfter.qbo+job.rowAccounting.removedAfter.wrongNumbers+job.rowAccounting.removedAfter.undeliveredEmails>0?' · then removed: '+[job.rowAccounting.removedAfter.qbo?job.rowAccounting.removedAfter.qbo+' QBO':'',job.rowAccounting.removedAfter.wrongNumbers?job.rowAccounting.removedAfter.wrongNumbers+' wrong number':'',job.rowAccounting.removedAfter.undeliveredEmails?job.rowAccounting.removedAfter.undeliveredEmails+' undelivered email':''].filter(Boolean).join(', '):''}</p>
+    {job.rowAccounting.dropped.length>0&&<ul className="list-disc pl-5">{job.rowAccounting.dropped.map(d=><li key={d.reason}>{d.count} · {d.reason}</li>)}</ul>}
+    {job.rowAccounting.emailNotUsed.some(e=>e.reason==='email has no Seamless score')&&<p className="text-muted-foreground">EMAIL_DATA only takes emails with a Seamless score at or above the email percentage. Contacts from our data (COE Master) have no Seamless score, so they can only go to CALL_DATA, which needs a usable Contact Phone 1.</p>}
+   </div>}
    {s.warnings.length>0&&<ul className="list-disc pl-5 text-xs text-amber-700">{s.warnings.map(w=><li key={w}>{w}</li>)}</ul>}
    <div className="flex flex-wrap gap-2"><a className={btn} href={'/api/coe-cleaner/file?job='+encodeURIComponent(job.jobId)+'&kind=xlsx'}><Download size={14}/>{s.workbookFileName}</a><a className={btn} href={'/api/coe-cleaner/file?job='+encodeURIComponent(job.jobId)+'&kind=csv'}><Download size={14}/>{s.csvFileName}</a></div>
    {step==='ready'&&<><p className="text-xs text-muted-foreground">Save posts the result to #new_sheet, adds it to the COE database{campaignId?' and completes the campaign task':''}, the same as "Send Notification to Team" in Slack.</p><div className="flex flex-wrap gap-2"><button className="ss-primary" type="button" disabled={busy} onClick={()=>void save()}>{busy?'Saving…':'Save'}</button><button className={btn} type="button" disabled={busy} onClick={()=>{setStep('sheet');setJob(null)}}>Clean again</button></div></>}
