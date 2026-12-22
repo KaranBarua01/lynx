@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
-import {ArrowRight,BookOpen,ClipboardList,Database,RefreshCw,Sparkles} from 'lucide-react';
+import {ArrowRight,BookOpen,ClipboardList,Database,RefreshCw,Sparkles,Users} from 'lucide-react';
 import {useOgShell} from '@/features/lynx-og/shell';
 import {useStoryColumnFilters,storyTextColumns} from './story-column-filters';
 import {getResearchRegister,getCampaignDetail,updateCampaignTask,addCampaignNote,type ResearchRegister,type ResearchRow,type CampaignDetail,type CampaignRecord,type EvidenceSnapshot,type ResearchNoteCategory,type TaskStatus} from '../operations/campaign-client';
@@ -17,6 +17,7 @@ import {campaignIdFromQuery,storyCampaignHref} from './story-client-workspace-mo
 import {canUseCoeWorkspace,isCoeWorkspaceRole} from './story-paths';
 import {StoryCoeCleaner,type CleanerPrefill} from './story-coe-cleaner';
 import {StoryCoeData} from './story-coe-data';
+import {StoryCoeTeam} from './story-coe-team';
 import {listSheets} from './story-coe-sheets';
 import {SHEET_STATUS_LABEL,type SheetSummary} from '../operations/coe-cleaner-model';
 import './story-client-canvas.css';
@@ -165,8 +166,9 @@ async function getStoryResearchSnapshot(filters:Parameters<typeof getResearchReg
 }
 export function StoryCoeWorkspace(){
  const shell=useOgShell(),allowed=canUseCoeWorkspace(shell?.identity),[params,setParams]=useSearchParams();
+ const teamLead=!!shell?.identity&&!shell.identity.readOnly&&(['coe_atl','coe_tl'].includes(shell.identity.role)||shell.identity.superAdmin===true);
  const id=campaignIdFromQuery(params.get('campaign'));
- const [mode,setMode]=useState<'work'|'campaigns'|'cleaner'|'data'>(()=>params.get('tab')==='cleaner'?'cleaner':params.get('tab')==='data'?'data':'work'),[prefill,setPrefill]=useState<CleanerPrefill|null>(null),[status,setStatus]=useState('all'),[input,setInput]=useState(''),[search,setSearch]=useState(''),[client,setClient]=useState(''),[page,setPage]=useState(0);
+ const [mode,setMode]=useState<'work'|'campaigns'|'cleaner'|'data'|'team'>(()=>params.get('tab')==='cleaner'?'cleaner':params.get('tab')==='data'?'data':params.get('tab')==='team'?'team':'work'),[prefill,setPrefill]=useState<CleanerPrefill|null>(null),[status,setStatus]=useState('all'),[input,setInput]=useState(''),[search,setSearch]=useState(''),[client,setClient]=useState(''),[page,setPage]=useState(0);
  const [data,setData]=useState<ResearchRegister|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[revision,setRevision]=useState(0);
  const [focus,setFocus]=useState<CoeTaskCard|null>(null),[locateRevision,setLocateRevision]=useState(0);
  const guard=useRef({busy:false,dirty:false});
@@ -190,8 +192,9 @@ export function StoryCoeWorkspace(){
   {params.has('campaign')&&!id?<p role="alert">Invalid campaign identifier. <button className={btn} onClick={()=>select(null)}>Return to work queue</button></p>:id&&data?<CampaignResearchDetail key={id} id={id} viewer={data} onBack={()=>select(null)} onChanged={refresh}/>:<>
   <header className="ss-header"><div><span className="ss-kicker">LYNX / Research execution</span><h1>COE Workspace</h1><p>From campaign strategy to verified prospect delivery and feedback.</p></div><div className="flex flex-wrap gap-2"><Link to="/story/work/coe-delivery" className={btn}>Delivery & accounts</Link><Link to="/story/work/coe-intelligence" className={btn}>COE Intelligence</Link><Link to="/DomainEngine" className={btn}>Domain Engine</Link><button className={btn} disabled={loading} onClick={refresh}><RefreshCw size={14}/>Refresh</button></div></header>
   {data?.canAdmin&&<p className="ss-foot">Verified Super Admin · All clients, including inactive-client history, archived campaigns and private simulations. Use the Super Admin tab to edit any selected campaign.</p>}
-  <nav className="cs-tabbar" aria-label="COE workspace sections"><button type="button" aria-pressed={mode==='work'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('work');resetPage()}}}><ClipboardList size={15}/>My Work</button><button type="button" aria-pressed={mode==='campaigns'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('campaigns');resetPage()}}}><BookOpen size={15}/>Campaigns</button><button type="button" aria-pressed={mode==='cleaner'} onClick={()=>{if(leaveFocus()){setFocus(null);setPrefill(null);setMode('cleaner')}}}><Sparkles size={15}/>Cleaner</button>{isCoeWorkspaceRole(shell?.identity)&&<button type="button" aria-pressed={mode==='data'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('data')}}}><Database size={15}/>COE data</button>}</nav>
+  <nav className="cs-tabbar" aria-label="COE workspace sections"><button type="button" aria-pressed={mode==='work'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('work');resetPage()}}}><ClipboardList size={15}/>My Work</button><button type="button" aria-pressed={mode==='campaigns'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('campaigns');resetPage()}}}><BookOpen size={15}/>Campaigns</button><button type="button" aria-pressed={mode==='cleaner'} onClick={()=>{if(leaveFocus()){setFocus(null);setPrefill(null);setMode('cleaner')}}}><Sparkles size={15}/>Cleaner</button>{teamLead&&<button type="button" aria-pressed={mode==='team'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('team')}}}><Users size={15}/>Team</button>}{isCoeWorkspaceRole(shell?.identity)&&!teamLead&&<button type="button" aria-pressed={mode==='data'} onClick={()=>{if(leaveFocus()){setFocus(null);setMode('data')}}}><Database size={15}/>COE data</button>}</nav>
   {mode==='data'&&isCoeWorkspaceRole(shell?.identity)&&<StoryCoeData/>}
+  {mode==='team'&&teamLead&&<StoryCoeTeam showDataActions={isCoeWorkspaceRole(shell?.identity)} onOpenSheet={s=>{setPrefill({clientId:s.clientId,campaignId:s.campaignId||undefined,sheetId:s.sheetId});setMode('cleaner')}}/>}
   {mode==='cleaner'&&<StoryCoeCleaner key={prefill?JSON.stringify(prefill):'blank'} prefill={prefill}/>}
   {mode==='work'&&data&&<><CoeWorkCanvas research={data} revision={revision} selected={focus} onOpen={openFocus} locateRevision={locateRevision}/>{focus&&<CampaignResearchDetail key={focus.key} id={focus.campaignId} viewer={data} focus={focus} onBack={()=>setFocus(null)} onFull={()=>{setFocus(null);select(focus.campaignId)}} onLocate={()=>setLocateRevision(n=>n+1)} onGuardChange={recordGuard} onChanged={refresh} onClean={p=>{setFocus(null);setPrefill(p);setMode('cleaner')}}/>}</>}
   {mode==='work'&&loading&&!data&&<p role="status">Loading research tasks…</p>}{mode==='work'&&error&&<p role="alert" className="ss-error">{error} <button className={btn} onClick={refresh}>Retry</button></p>}
