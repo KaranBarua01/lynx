@@ -6,7 +6,7 @@ import {getSavedSheet} from './story-coe-company-list';
 const btn='inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2 py-1 text-xs font-semibold disabled:opacity-40';
 const panel='rounded-2xl border border-border bg-card p-4 min-w-0 space-y-3';
 
-async function listSheets(archived:boolean):Promise<SheetSummary[]>{
+export async function listSheets(archived:boolean):Promise<SheetSummary[]>{
  const r=await fetch('/api/coe-cleaner/sheets/list'+(archived?'?archived=1':''),{cache:'no-store',credentials:'same-origin'});
  let d:{ok?:boolean;error?:string;sheets?:SheetSummary[]}={};try{d=await r.json()}catch{/* handled below */}
  if(!r.ok||d.ok!==true)throw Error(d.error||'Sheets unavailable (HTTP '+r.status+')');
