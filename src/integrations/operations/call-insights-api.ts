@@ -6,7 +6,7 @@ import {datedDirectorySql,datedHierarchySql,datedRolesSql,datedLinesSql,periodBi
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {ctToday} from './prototype.ts'
 import {BLANK_DISPOSITION_SQL,CONNECTED_SQL,CONVERSATION_OVER_SECONDS,DISPOSITION_KEY_SQL,NOT_CONNECTED_SQL,WRONG_NUMBER_SQL} from '../../features/prototype/sagi-disposition-outcomes.ts'
-import {buildCallInsights,teamCallerNames,chicagoDayWindow,dayRange,shiftDay,validDay,type DispositionRow,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,teamAverage,teamCallerNames,chicagoDayWindow,dayRange,shiftDay,validDay,type DispositionRow,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
 
 export const CALL_INSIGHTS_PATH='/api/lynx-call-insights'
 export const MINUTE_ROW_LIMIT=150000
@@ -132,6 +132,23 @@ async function readContacts(db:D1Database,dates:string,window:{fromUtc:string;to
  return {team:counts((total.results as Row[])[0]??{}),sdrs}
 }
 
+/** An SDR's own view: the SDR alone, plus their ATL cluster on each selected day
+ * for the team-average comparison. Never widens beyond that cluster. */
+export function sdrSelfScope(membership:ReturnType<typeof datedMembership>,days:string[],root:number,currentRoot?:Person){
+ const atls=new Set<number>(),sdrs=new Set<number>(),people=new Map<number,Person>()
+ let atlId:number|null=null
+ for(const day of days){
+  const d=membership.on(day)
+  for(const p of d.people)if(['SDR','ATL','TL'].includes(p.role))people.set(p.user_id,{user_id:p.user_id,display_name:p.display_name,role:p.role})
+  const atl=membership.managerOn(root,'SDR_ATL','ATL',day)
+  if(atl===null)continue
+  atlId=atl;atls.add(atl)
+  membership.scopeOn(day,'ATL',atl)?.sdrs.forEach(x=>sdrs.add(x))
+ }
+ if(currentRoot&&!people.has(root))people.set(root,currentRoot)
+ return {atlId,atls:[...atls],clusterSdrs:[...sdrs],directory:[...people.values()]}
+}
+
 async function rateLimit(env:Pick<OtpEnv,'LYNX_ALLOCATION_RATE_LIMITER'|'LYNX_OTP_RATE_LIMITER'>,hash:string):Promise<Response|null>{
  const limiter=env.LYNX_ALLOCATION_RATE_LIMITER??env.LYNX_OTP_RATE_LIMITER
  if(!limiter)return fail('Call insights rate protection unavailable',503)
@@ -151,14 +168,17 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const preview=params.get('preview'),managerParam=params.get('manager')
   if(preview!==null){
    if(preview!=='ATL'&&preview!=='TL'||!managerParam||!validId(Number(managerParam))||!await currentLynxPreviewOwner(request,env))return fail('Verified owner preview required',403)
-  }else if(managerParam!==null||role!=='atl'&&role!=='tl')return fail('Verified active SDR ATL or TL required for this view',403)
+  }else if(managerParam!==null||role!=='atl'&&role!=='tl'&&role!=='sdr')return fail('Verified active SDR, ATL or TL required for this view',403)
+  // An SDR sees only their own calls; selections are locked to themselves.
+  const sdrSelf=preview===null&&role==='sdr'
+  if(sdrSelf&&params.has('focus'))return fail('Selection is outside your verified team',403)
   if(!env.injcoedb)return fail('Call data unavailable',503)
   const db=env.injcoedb,today=ctToday(),day=params.get('from')??params.get('day')??today,to=params.get('to')??day
   if(!validDay(day)||!validDay(to)||day>to||to>today||day<shiftDay(today,-400))return fail('Choose valid US Central days up to today')
   const days=dayRange(day,to)
   if(days.length>MAX_RANGE_DAYS)return fail('Choose at most '+MAX_RANGE_DAYS+' days')
   const limited=await rateLimit(env,hash);if(limited)return limited
-  const verifiedRole=(preview??role.toUpperCase()) as ManagementRole
+  const verifiedRole=(preview??role.toUpperCase()) as ManagementRole|'SDR'
   const window={fromUtc:chicagoDayWindow(day).fromUtc,toUtc:chicagoDayWindow(to).toUtc},dates=JSON.stringify(dayRange(window.fromUtc.slice(0,10),new Date(Date.parse(window.toUtc)-1).toISOString().slice(0,10)))
   const [actorResult,currentResult,peopleResult,linesResult,workspaceResult]=await db.batch([
    preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(actorSql).bind(hash,verifiedRole,verifiedRole),
@@ -173,11 +193,13 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const membership=datedMembership(toDatedRoles(peopleResult.results as Row[]),toDatedLines(linesResult.results as Row[]),['SDR'])
   // The viewer is verified as of today; keep them as the root even on days before they held the role.
   const currentRoot=(currentResult.results as Row[]).map(person).find(p=>p.user_id===root)
-  const {scope,directory}=rangeScope(membership,days,verifiedRole,root,currentRoot)
-  if(!scope)return fail('Verified SDR management scope unavailable',403)
-  const name=(id:number)=>directory.find(p=>p.user_id===id)?.display_name??null
   const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]
-  const selection=resolveFocus(params.get('focus'),verifiedRole,scope,name,workspaces)
+  let directory:Person[],scope:Scope|null=null,cluster:{atls:number[];sdrs:number[]}|null=null
+  if(sdrSelf){const self=sdrSelfScope(membership,days,root,currentRoot);directory=self.directory;cluster=self.clusterSdrs.length?{atls:self.atls,sdrs:self.clusterSdrs}:null}
+  else{const r=rangeScope(membership,days,verifiedRole as ManagementRole,root,currentRoot);directory=r.directory;scope=r.scope;if(!scope)return fail('Verified SDR management scope unavailable',403)}
+  const name=(id:number)=>directory.find(p=>p.user_id===id)?.display_name??null
+  const selfAtl=sdrSelf?sdrSelfScope(membership,[to],root,currentRoot).atlId:null
+  const selection=sdrSelf?{focus:{type:'sdr' as const,id:root,name:name(root)},level:'SDR' as const,team:[{id:root,name:name(root)??'SDR #'+root,atlId:selfAtl,atlName:selfAtl===null?null:name(selfAtl)}],teamAtls:[],workspaceFilter:null}:resolveFocus(params.get('focus'),verifiedRole as ManagementRole,scope!,name,workspaces)
   if(!selection)return fail('Selection is outside your verified team',403)
   const [minuteResult,inboundResult,employeeResult,freshResult,dispositionResult]=await db.batch([
    db.prepare(minuteSql).bind(dates,window.fromUtc,window.toUtc),
@@ -192,7 +214,9 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const dispositionRows=dispositionResult.results as unknown as DispositionRow[]
   const insights=buildCallInsights({day,to,level:selection.level,rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
   const callers=teamCallerNames(rows,employees,selection.team,selection.workspaceFilter),contacts=await readContacts(db,dates,window,callers,selection.workspaceFilter)
+  // Team average for an SDR: computed here from their own cluster; only averages leave the server.
+  const comparison=sdrSelf&&cluster?(()=>{const avg=teamAverage(buildCallInsights({day,to,level:'ATL',rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:cluster.sdrs.map(id=>({id,name:'',atlId:null,atlName:null})),teamAtls:cluster.atls}));return avg?{atlName:selfAtl===null?null:name(selfAtl),...avg}:null})():null
   const fresh=(freshResult.results as Row[])[0]??{}
-  return reply({contacts,ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,options:focusOptions(verifiedRole,scope,name,workspaces),today,partialDay:to===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
+  return reply({contacts,ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,comparison,options:sdrSelf?{atls:[],sdrs:[{id:root,name:name(root)??'SDR #'+root,atlId:selfAtl}],clients:[]}:focusOptions(verifiedRole as ManagementRole,scope!,name,workspaces),today,partialDay:to===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
  }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}
 }

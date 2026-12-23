@@ -209,3 +209,14 @@ export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbo
   truncated
  }
 }
+
+/** Average per SDR who called in the selection; rates are pooled over the team's
+ * SuperAGI calls. Returns no names or per-person figures. */
+export function teamAverage(c:CallInsights){
+ const active=c.sdrs.filter(s=>s.matched),n=active.length
+ if(!n)return null
+ const sum=(f:(s:SdrInsight)=>number)=>active.reduce((a,s)=>a+f(s),0),per=(x:number)=>Math.round(x/n*10)/10
+ const calls=sum(s=>s.calls),connected=sum(s=>s.connected),conversations=sum(s=>s.conversations),hourly=active.map(s=>s.callsPerActiveHour).filter((x):x is number=>x!==null)
+ const positive=(s:SdrInsight)=>Object.values(s.positives).reduce((a,x)=>a+x,0)
+ return {sdrs:n,calls:per(calls+sum(s=>s.ownPhoneCalls)),connected:per(connected),conversations:per(conversations),talkSeconds:Math.round(sum(s=>s.talkSeconds)/n),wrongNumbers:per(sum(s=>s.wrongNumbers)),positives:per(sum(positive)),meetings:per(sum(s=>s.positives.meeting)),connectionRate:calls?Math.round(connected/calls*1000)/10:null,conversationRate:calls?Math.round(conversations/calls*1000)/10:null,blankRate:calls?Math.round(sum(s=>s.blank)/calls*1000)/10:null,callsPerActiveHour:hourly.length?Math.round(hourly.reduce((a,x)=>a+x,0)/hourly.length*10)/10:null}
+}

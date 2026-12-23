@@ -74,3 +74,6 @@
 .cin-grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .cin-recon dd small{font-weight:500;color:var(--og-muted);font-size:10px;margin-left:4px}
 @media(max-width:1100px){.cin-grid3{grid-template-columns:1fr}}
+.cin-compare td[data-tone=up]{color:var(--og-success-text,var(--og-accent-read));font-weight:650}
+.cin-compare td[data-tone=down]{color:var(--og-warning-text,var(--og-text));font-weight:650}
+.cin-compare th:not(:first-child),.cin-compare td:not(:first-child){text-align:right}

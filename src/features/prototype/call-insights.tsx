@@ -8,7 +8,9 @@ import {DenseRegister,type Column} from './story-dense-register'
 type Focus={type:'department'|'cluster'|'atl'|'sdr'|'client';id:number|null;name:string|null}
 type Options={atls:{id:number;name:string;sdrs:number}[];sdrs:{id:number;name:string;atlId:number|null}[];clients:{id:number;name:string}[]}
 type ContactCounts={dials:number;contacts:number;reached:number}
-type Payload=Insights&{contacts:{team:ContactCounts;sdrs:Record<string,ContactCounts>}|null;ok:true;role:ManagementRole;preview:boolean;root:{id:number;name:string|null};focus:Focus;options:Options;today:string;partialDay:boolean;freshness:{lastCallUtc:string|null;lastSyncUtc:string|null}}
+type Comparison={atlName:string|null;sdrs:number;calls:number;connected:number;conversations:number;talkSeconds:number;wrongNumbers:number;positives:number;meetings:number;connectionRate:number|null;conversationRate:number|null;blankRate:number|null;callsPerActiveHour:number|null}
+type ViewerRole=ManagementRole|'SDR'
+type Payload=Insights&{comparison?:Comparison|null;contacts:{team:ContactCounts;sdrs:Record<string,ContactCounts>}|null;ok:true;role:ViewerRole;preview:boolean;root:{id:number;name:string|null};focus:Focus;options:Options;today:string;partialDay:boolean;freshness:{lastCallUtc:string|null;lastSyncUtc:string|null}}
 const fmt=(n:number|null|undefined)=>n==null?'—':n.toLocaleString('en-US')
 const pct=(part:number,whole:number)=>whole>0?Math.round(part/whole*1000)/10+'%':'—'
 const rate=(part:number,whole:number)=>whole>0?Math.round(part/whole*1000)/10:null
@@ -118,7 +120,32 @@ function HourlyGrid({d,onSdr,onClient,canOpenClient}:{d:Payload;onSdr:(id:number
  </>
 }
 
-function FocusPicker({role,options,value,onChange,disabled}:{role:ManagementRole;options:Options|null;value:string;onChange:(v:string)=>void;disabled:boolean}){
+function CompareRow({label,you,team,format=fmt,higherIsBetter=true}:{label:string;you:number|null|undefined;team:number|null|undefined;format?:(n:number|null|undefined)=>string;higherIsBetter?:boolean}){
+ const diff=you==null||team==null?null:you-team,tone=diff===null||Math.abs(diff)<1e-9?undefined:(diff>0)===higherIsBetter?'up':'down'
+ return <tr><td>{label}</td><td className="cin-num"><b>{format(you)}</b></td><td className="cin-num">{format(team)}</td><td className="cin-num" data-tone={tone}>{diff===null?'—':(diff>0?'+':diff<0?'−':'')+format(Math.abs(Math.round(diff*10)/10))}</td></tr>
+}
+function TeamComparison({d,c}:{d:Payload;c:Comparison}){
+ const me=d.sdrs[0],t=d.team,pctOf=(n:number|null|undefined)=>n==null?'—':n+'%',rateOf=(a:number,b:number)=>b?Math.round(a/b*1000)/10:null,mins=(n:number|null|undefined)=>n==null?'—':duration(Math.round(n))
+ const myPositives=me?Object.values(me.positives).reduce((a,x)=>a+x,0):0
+ return <section className="cin-panel"><header><h3>You vs your team average</h3><p>Your figures beside the average per SDR in {c.atlName?c.atlName+'’s':'your'} cluster ({c.sdrs} SDRs with calls {d.multiDay?'in this period':'on this day'}). No other SDR’s calls are shown.</p></header>
+  <div className="cin-tablewrap"><table className="cin-table cin-compare"><thead><tr><th>Measure</th><th className="cin-num">You</th><th className="cin-num">Team average</th><th className="cin-num">Difference</th></tr></thead><tbody>
+   <CompareRow label="Calls" you={t.calls+t.ownPhoneCalls} team={c.calls}/>
+   <CompareRow label="Connections" you={t.connected} team={c.connected}/>
+   <CompareRow label="Connection rate" you={rateOf(t.connected,t.calls)} team={c.connectionRate} format={pctOf}/>
+   <CompareRow label="Conversations (over 2 min)" you={t.conversations} team={c.conversations}/>
+   <CompareRow label="Conversation rate" you={rateOf(t.conversations,t.calls)} team={c.conversationRate} format={pctOf}/>
+   <CompareRow label="Talk time" you={t.talkSeconds} team={c.talkSeconds} format={mins}/>
+   <CompareRow label="Calls per active hour" you={me?.callsPerActiveHour} team={c.callsPerActiveHour}/>
+   <CompareRow label="Positive outcomes" you={myPositives} team={c.positives}/>
+   <CompareRow label="Meetings" you={me?.positives.meeting} team={c.meetings}/>
+   <CompareRow label="Wrong numbers" you={t.wrongNumbers} team={c.wrongNumbers} higherIsBetter={false}/>
+   <CompareRow label="Left blank" you={rateOf(t.blank,t.calls)} team={c.blankRate} format={pctOf} higherIsBetter={false}/>
+  </tbody></table></div>
+ </section>
+}
+
+function FocusPicker({role,options,value,onChange,disabled}:{role:ViewerRole;options:Options|null;value:string;onChange:(v:string)=>void;disabled:boolean}){
+ if(role==='SDR'){const me=options?.sdrs[0];return <div className="cin-focus" role="group" aria-label="Call activity scope"><label>View<select aria-label="Call activity view" value="me" disabled><option value="me">{me?.name??'Your calls'}</option></select></label><span className="cin-muted">Locked to your own calls</span></div>}
  const home=role==='TL'?'Department':'My cluster',atlName=(id:number|null)=>options?.atls.find(a=>a.id===id)?.name
  return <div className="cin-focus" role="group" aria-label="Call activity scope">
   <label>View<select aria-label="Call activity view" value={value} disabled={disabled||!options} onChange={e=>onChange(e.target.value)}>
@@ -131,7 +158,7 @@ function FocusPicker({role,options,value,onChange,disabled}:{role:ManagementRole
  </div>
 }
 
-export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;preview?:{role:ManagementRole;manager:number};atlFocus?:''|'unassigned'|number}){
+export function CallInsights({role,preview,atlFocus=''}:{role:ViewerRole;preview?:{role:ManagementRole;manager:number};atlFocus?:''|'unassigned'|number}){
  const today=chicagoDay(),[range,setRange]=useState<Range>({from:today,to:today}),[data,setData]=useState<Payload|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
  const [focus,setFocus]=useState(()=>typeof atlFocus==='number'?'atl:'+atlFocus:''),[options,setOptions]=useState<Options|null>(null)
  useEffect(()=>{setFocus(typeof atlFocus==='number'?'atl:'+atlFocus:'')},[atlFocus])
@@ -142,20 +169,20 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;pre
    const b=await r.json().catch(()=>null) as Record<string,unknown>|null
    if(!r.ok||!b||b.ok!==true)throw Error(typeof b?.error==='string'?b.error:'SAGI call source unavailable')
    const p=b as unknown as Payload
-   if(p.day!==range.from||p.to!==range.to||!Array.isArray(p.sdrs)||!Array.isArray(p.minutes)||!p.grid||!p.focus||focusKey(p.focus)!==focus)throw Error('Unexpected call insights response')
+   if(p.day!==range.from||p.to!==range.to||!Array.isArray(p.sdrs)||!Array.isArray(p.minutes)||!p.grid||!p.focus||(role==='SDR'?p.focus.type!=='sdr':focusKey(p.focus)!==focus))throw Error('Unexpected call insights response')
    if(!c.signal.aborted){setData(p);setOptions(p.options)}
   }).catch(e=>{if(!c.signal.aborted){setData(null);setError(e instanceof Error?e.message:'SAGI call source unavailable')}}).finally(()=>{if(!c.signal.aborted)setLoading(false)})
   return()=>c.abort()
  },[query,reload])
- const d=data?.day===range.from&&data.to===range.to&&focusKey(data.focus)===focus?data:null,t=d?.team,r=d?.reconciliation,multi=!!d?.multiDay,when=multi?'in this period':'on this day'
+ const d=data?.day===range.from&&data.to===range.to&&(role==='SDR'||focusKey(data.focus)===focus)?data:null,t=d?.team,r=d?.reconciliation,multi=!!d?.multiDay,when=multi?'in this period':'on this day'
  const sdrView=d?.level==='SDR',clientView=d?.level==='CLIENT',one=sdrView?d?.sdrs[0]:undefined
- const scopeLabel=!d?(role==='TL'?'Department':'Cluster'):({department:'Department',cluster:'Cluster',atl:'Cluster · '+(d.focus.name??'ATL'),sdr:'SDR · '+(d.focus.name??'SDR'),client:'Client · '+(d.focus.name??'Client')} as const)[d.focus.type]
+ const scopeLabel=!d?(role==='TL'?'Department':role==='SDR'?'My calls':'Cluster'):role==='SDR'?'My calls':({department:'Department',cluster:'Cluster',atl:'Cluster · '+(d.focus.name??'ATL'),sdr:'SDR · '+(d.focus.name??'SDR'),client:'Client · '+(d.focus.name??'Client')} as const)[d.focus.type]
  const who=sdrView?'this SDR':clientView?'your SDRs for this client':d?.level==='ATL'?'this cluster':'the department'
  const canOpenClient=(id:number)=>!!options?.clients.some(c=>c.id===id)
  const openClient=(id:number)=>{if(canOpenClient(id))setFocus('client:'+id)}
  return <section className="ss-section cin-root" aria-label="SAGI call activity" aria-busy={loading}>
   <FocusPicker role={role} options={options} value={focus} disabled={loading&&!options} onChange={setFocus}/>
-  <div className="ss-split"><div><span className="ss-kicker">{scopeLabel} / SAGI calls · times in IST</span><h2>Call activity{d&&d.focus.name?' · '+d.focus.name:''}</h2><p className="ss-foot">Observed dialing for {d?who:'your current verified '+(role==='TL'?'department':'cluster')}, within your verified team. Planned allocation is separate.</p></div>
+  <div className="ss-split"><div><span className="ss-kicker">{scopeLabel} / SAGI calls · times in IST</span><h2>Call activity{d&&d.focus.name?' · '+d.focus.name:''}</h2><p className="ss-foot">{role==='SDR'?'Your own SAGI calls, with your team’s average for comparison. Planned allocation is separate.':<>Observed dialing for {d?who:'your current verified '+(role==='TL'?'department':'cluster')}, within your verified team. Planned allocation is separate.</>}</p></div>
    <RangePicker range={range} today={today} loading={loading} onChange={setRange} onRefresh={()=>setReload(n=>n+1)}/></div>
   {d&&<p className="cin-fresh" role="status">{rangeText(d.day,d.to)} · US Central {multi?'days':'day'}{d.partialDay?' · today in progress':''} · last synced call {istTime(d.freshness.lastCallUtc)} · SAGI syncs hourly{d.preview?' · Super Admin preview, read only':''}{d.truncated?' · result truncated, figures are incomplete':''}</p>}
   {loading&&!d&&<p role="status" className="ss-status">Loading SAGI call activity…</p>}
@@ -171,6 +198,8 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;pre
     <Stat label="Burst minutes" value={fmt(t.burstMinutes)} detail={(sdrView?'Minutes':'SDR-minutes')+' with more than '+BURST_CALLS_PER_MINUTE+' calls'}/>
     {sdrView&&multi?<Stat label="Days active" value={fmt(one?.activeDays)} detail={'of '+d.days+' US Central days · '+fmt(t.activeMinutes)+' active minutes'}/>:sdrView?<Stat label="First – last call" value={t.firstCall?t.firstCall.ist+' – '+t.lastCall!.ist:'—'} detail={t.firstCall?<>IST · {fmt(t.activeMinutes)} active minutes<span className="cin-ct">{t.firstCall.ct} – {t.lastCall!.ct} CT</span></>:'No calls on this day'}/>:<Stat label="Missed inbound" value={fmt(d.missedInbound.team)} detail={(clientView?'This client’s workspaces':d.level==='ATL'?'This cluster’s client workspaces':'Your clients’ workspaces')+(d.missedInbound.org===null?'':' · '+fmt(d.missedInbound.org)+' org-wide')}/>}
    </div>
+   {role==='SDR'&&d.comparison&&<TeamComparison d={d} c={d.comparison}/>}
+   {role==='SDR'&&!d.comparison&&<p className="cin-note">Team average unavailable: no verified ATL cluster for these days.</p>}
    <div className="cin-grid">
     <section className="cin-panel"><header><h3>Calls per hour</h3><p>Calls by {who}, by IST hour{multi?' of the day, added across '+d.days+' days':''}. Darker share is connected; the percentage under each hour is its connection rate.{bestHours(d).length?' Best hours to reach people: '+bestHours(d).map(h=>h.label+' ('+Math.round(h.rate*1000)/10+'%)').join(', ')+'.':''}</p></header><HourChart d={d}/></section>
     {r?<section className="cin-panel"><header><h3>Where the calls came from</h3><p>Every SAGI call {when}, so nothing is hidden.</p></header>
@@ -209,7 +238,7 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;pre
    <section className="cin-panel"><header><h3>Dispositions</h3><p>Every disposition used {when}, with how long those calls lasted. Use it to spot, for example, long calls marked Not Interested or No Answer.</p></header>
     {d.dispositions.length?<DenseRegister compact title="Dispositions" layoutVersion="cin-dispositions-v1" columns={[{key:'label',label:'Disposition',width:220},{key:'outcome',label:'Outcome',width:130,filter:'pick'},{key:'calls',label:'Calls',width:90},{key:'share',label:'Share %',width:90},{key:'b1',label:'Under 45 s',width:100},{key:'b2',label:'45 s – 2 min',width:110},{key:'b3',label:'2 – 5 min',width:100},{key:'b4',label:'Over 5 min',width:100},{key:'avg',label:'Avg length (s)',width:120},{key:'sdrs',label:'SDRs',width:80}]} rows={d.dispositions.map(x=>({id:x.label,label:x.label,outcome:outcomeLabels[x.outcome],calls:x.calls,share:rate(x.calls,t.calls),b1:x.bands[0],b2:x.bands[1],b3:x.bands[2],b4:x.bands[3],avg:x.calls?Math.round(x.seconds/x.calls):null,sdrs:x.sdrs}))} renderCell={(r,c)=>c.key==='outcome'&&r.outcome==='Unclassified'?<span data-warning="true">{r.outcome}</span>:undefined}/>:<p className="cin-empty">No calls matched.</p>}
    </section>
-   <section className="cin-panel"><header><h3>Hourly distribution</h3><p>Calls in each IST hour{multi?' of the day, added across '+d.days+' days':''}, with connected calls underneath, for {who}. Select a name to open it.</p></header><HourlyGrid key={focus} d={d} onSdr={id=>setFocus('sdr:'+id)} onClient={openClient} canOpenClient={canOpenClient}/></section>
+   <section className="cin-panel"><header><h3>Hourly distribution</h3><p>Calls in each IST hour{multi?' of the day, added across '+d.days+' days':''}, with connected calls underneath, for {who}.{role==='SDR'?'':' Select a name to open it.'}</p></header><HourlyGrid key={focus} d={d} onSdr={id=>{if(role!=='SDR')setFocus('sdr:'+id)}} onClient={openClient} canOpenClient={canOpenClient}/></section>
    {sdrView&&one?.matched&&<section className="cin-panel"><header><h3>Calls by client</h3><p>{one.name}’s calls {when}, by the client mapped to each SAGI workspace.</p></header><ClientTable clients={one.clients} onClient={openClient}/></section>}
    {!sdrView&&<section className="cin-panel"><header><h3>{clientView?'SDRs who called for '+(d.focus.name??'this client'):'By SDR'}</h3><p>Select an SDR to open their own calls and their calls by client. SAGI caller name to your current team, exact after ignoring case, spacing and punctuation.</p></header><SdrTable d={d} showAtl={d.role==='TL'&&(d.focus.type==='department'||clientView)} onSelect={id=>setFocus('sdr:'+id)}/></section>}
    {!sdrView&&<section className="cin-panel"><header><h3>Missed inbound calls</h3><p>Inbound calls not completed, by workspace mapped to {clientView?'this client':d.level==='ATL'?'this cluster’s clients':'your clients'}. Workspaces can be shared or reused, so treat client names as indicative.</p></header>

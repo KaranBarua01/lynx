@@ -6,9 +6,9 @@ import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls} from '../../features/prototype/sagi-own-phone-calls.ts'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,dispositionSql,contactsBySdrSql,contactsTotalSql,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,sdrSelfScope,dispositionSql,contactsBySdrSql,contactsTotalSql,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
-import {buildCallInsights,teamCallerNames,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,teamAverage,teamCallerNames,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
 const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
@@ -417,4 +417,30 @@ test('contacts count unique prospects and reach without ever returning a dialed 
   const w1=sql.prepare(contactsTotalSql).get(dates,w.fromUtc,w.toUtc,names,'["W1"]','["W1"]');assert.deepEqual({...w1},{dials:4,contacts:2,reached:2})
   for(const r of [total,...bySdr])assert.ok(!Object.values(r).some(v=>String(v).startsWith('+1555')),'no dialed number in results')
  }finally{sql.close()}
+})
+
+test('an SDR sees only their own calls, compared with their dated ATL cluster average',()=>{
+ const sql=datedTeamDb();try{
+  const membershipFor=(from,to)=>datedMembership(toDatedRoles(sql.prepare(datedRolesSql).all(...periodBinds(from,to))),toDatedLines(sql.prepare(datedLinesSql).all(...periodBinds(from,to))),['SDR'])
+  const self=(from,to,root)=>sdrSelfScope(membershipFor(from,to),dayRange(from,to),root)
+  const on17=self('2026-12-17','2026-12-17',31);assert.equal(on17.atlId,20);assert.deepEqual(on17.atls,[20]);assert.deepEqual(on17.clusterSdrs.sort(),[30,31,32,33])
+  assert.deepEqual(self('2026-12-22','2026-12-22',31).clusterSdrs.sort(),[31,32],'a leaver drops out of the comparison from the exit day')
+  const mover=self('2026-12-05','2026-12-15',32)
+  assert.equal(mover.atlId,20,'latest ATL names the cluster');assert.deepEqual(mover.atls.sort(),[20,21]);assert.ok(mover.clusterSdrs.includes(30),'compares with each day\'s own cluster')
+  assert.deepEqual(self('2026-12-05','2026-12-09',32).clusterSdrs,[32],'before the move only the old cluster')
+  assert.deepEqual(self('2026-12-17','2026-12-17',99),{atlId:null,atls:[],clusterSdrs:[],directory:self('2026-12-17','2026-12-17',99).directory},'no ATL, no comparison')
+ }finally{sql.close()}
+ const row=(name,minute,calls,connected,extra={})=>({sdr_name:name,minute_utc:minute,direction:'outbound',workspace_label:'W1',calls,connected,conversations:Math.floor(connected/2),talk_seconds:connected*60,talk_unknown:0,status_unknown:0,...extra})
+ const employees=[{user_id:1,names:['Me SDR']},{user_id:2,names:['Peer One']},{user_id:3,names:['Peer Two']},{user_id:4,names:['Other Cluster']}]
+ const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:20}]
+ const rows=[row('Me SDR','2026-12-17T14:00',10,4),row('Peer One','2026-12-17T14:00',20,8),row('Peer One','2026-12-17T15:00',10,2),row('Other Cluster','2026-12-17T14:00',99,50),row('Unknown Caller','2026-12-17T14:00',7,7)]
+ const mine=buildCallInsights({day:'2026-12-17',level:'SDR',rows,inbound:[],workspaces,employees,team:[{id:1,name:'Me SDR',atlId:20,atlName:'Bea ATL'}],teamAtls:[]})
+ assert.equal(mine.team.calls,10);assert.equal(mine.reconciliation,null);assert.equal(mine.unattributed,null);assert.equal(mine.missedInbound.team,null)
+ const text=JSON.stringify(mine);for(const other of ['Peer One','Peer Two','Other Cluster','Unknown Caller'])assert.ok(!text.includes(other),other)
+ const cluster=buildCallInsights({day:'2026-12-17',level:'ATL',rows,inbound:[],workspaces,employees,team:[1,2,3].map(id=>({id,name:'',atlId:null,atlName:null})),teamAtls:[20]})
+ const avg=teamAverage(cluster)
+ assert.equal(avg.sdrs,2,'only SDRs with calls; a silent SDR is not counted as zero')
+ assert.equal(avg.calls,20);assert.equal(avg.connected,7);assert.equal(avg.talkSeconds,420);assert.equal(avg.connectionRate,35);assert.equal(avg.callsPerActiveHour,12.5)
+ assert.ok(!/Me SDR|Peer|Other|Unknown/.test(JSON.stringify(avg)),'averages carry no names')
+ assert.equal(teamAverage(buildCallInsights({day:'2026-12-17',level:'ATL',rows:[],inbound:[],workspaces,employees,team:[{id:2,name:'',atlId:null,atlName:null}],teamAtls:[20]})),null)
 })
