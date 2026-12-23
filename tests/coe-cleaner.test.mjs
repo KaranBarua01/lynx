@@ -298,3 +298,19 @@ test('contactsKey matches how CHUCK stores a sheet, so a round trip is not a con
  assert.equal(contactsKey(['First Name','Phone','Source'],rows,new Set([0])),contactsKey(['First Name','Phone','Source'],[['Ada','12','COE Master']],[0]))
  assert.notEqual(contactsKey(['A'],[['x']]),contactsKey(['A'],[['y']]))
 })
+
+test('contact list routes: strict parameters, same-origin JSON writes, COE or Super Admin only',async()=>{
+ assert.equal(coeCleanerUpstreamPath('contact-lists/list',new URLSearchParams()),'/v1/coe/lynx-contact-lists/list')
+ assert.equal(coeCleanerUpstreamPath('contact-lists/list',new URLSearchParams({clientId:'2015',companyListId:'41',campaignId:'2015-04-12-2026',archived:'1'})),'/v1/coe/lynx-contact-lists/list?clientId=2015&companyListId=41&campaignId=2015-04-12-2026&archived=1')
+ for(const bad of [{clientId:'x'},{campaignId:'drop table'},{archived:'yes'},{other:'1'}])assert.equal(coeCleanerUpstreamPath('contact-lists/list',new URLSearchParams(bad)),null,JSON.stringify(bad))
+ assert.equal(coeCleanerUpstreamPath('contact-lists/get',new URLSearchParams({id:'7'})),'/v1/coe/lynx-contact-lists/get?id=7')
+ assert.equal(coeCleanerUpstreamPath('contact-lists/get',new URLSearchParams({id:'0'})),null)
+ assert.equal(coeCleanerUpstreamPath('contact-lists/delete',new URLSearchParams()),null)
+ const calls=[],h={Origin:'https://lynx.example',Cookie:COOKIE,'Content-Type':'application/json'}
+ assert.equal((await handleCoeCleaner(new Request(url('contact-lists/save'),{method:'POST',body:JSON.stringify({listId:1,expectedVersion:1,patch:{}}),headers:h}),env(calls))).status,200)
+ assert.equal(calls[0].url,'https://chuck-data-engine.internal/v1/coe/lynx-contact-lists/save')
+ assert.equal((await handleCoeCleaner(new Request(url('contact-lists/save'),{method:'POST',body:'{}',headers:{...h,Origin:'https://evil.example'}}),env())).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('contact-lists/create'),{method:'POST',body:'x',headers:{...h,'Content-Length':String(9*1024*1024)}}),env())).status,413)
+ assert.equal((await handleCoeCleaner(new Request(url('contact-lists/list'),{headers:{Cookie:COOKIE}}),roleEnv('pm',false))).status,403)
+ assert.equal((await handleCoeCleaner(new Request(url('contact-lists/list'),{headers:{Cookie:COOKIE}}),roleEnv('pm',true))).status,200)
+})
