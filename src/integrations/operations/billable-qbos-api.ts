@@ -1,0 +1,113 @@
+import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
+import type {ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
+import {actorSql} from './call-allocation-api.ts'
+import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
+import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
+import {ctToday,qboSafe,qboOwnerSql,qboOwnerJoins} from './prototype.ts'
+import {meetingOutcomeSql,needsReschedulingSql} from './meeting-outcome-sql.ts'
+import {researchClientScope,allCoeClientsScope} from './campaign-research.ts'
+import {dayRange} from '../../features/prototype/call-insights-model.ts'
+import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toAwaiting,toRecord,validMonth,billingDate,type CandidateRow} from '../../features/prototype/billable-qbos-model.ts'
+
+export const BILLABLE_QBOS_PATH='/api/lynx-billable-qbos'
+type Row=Record<string,unknown>
+const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store','Vary':'Cookie','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}})
+const fail=(error:string,status=400)=>reply({ok:false,error},status)
+const validId=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0
+
+const meetingDay="substr(coalesce(nullif(q.meeting_datetime_ct,''),q.actual_date),1,10)"
+const current="NOT EXISTS(SELECT 1 FROM qbo_admin_archives ar WHERE ar.record_id=q.id AND ar.restored_at IS NULL)"
+/** NDA/RFQ achieved in the month, and Meetings billing in the month whatever their outcome
+ * (so past meetings still awaiting an outcome can be counted). Explicit columns only:
+ * prospect names, emails, phone numbers, notes and recordings are never selected. */
+export const candidateSql=(basis:'meeting'|'achievement'=MEETING_SHOW_MONTH)=>"SELECT x.*,su.display_name sdr_name FROM (SELECT CAST(q.id AS TEXT) id,q.qbo type,q.client_id,"+
+ "coalesce(nullif(trim(c.display_name),''),q.account,'Unresolved client') client_name,coalesce(q.company_name,'') company,q.achievement_date,"+
+ "CASE WHEN q.qbo='Meeting' THEN "+meetingDay+" END meeting_date,CASE WHEN q.qbo='Meeting' THEN "+meetingOutcomeSql+" END outcome,"+
+ "CASE WHEN q.qbo='Meeting' THEN "+needsReschedulingSql+" ELSE 0 END client_absent,"+
+ // A Meeting edited into an NDA/RFQ keeps its Meeting journey row (qbo_activity takes Meetings only).
+ "CASE WHEN q.qbo<>'Meeting' AND (a.response_id IS NOT NULL OR EXISTS(SELECT 1 FROM qbo_admin_field_overrides o WHERE o.record_id=q.id AND o.field_name='qbo' AND o.active=1)) THEN 1 ELSE 0 END converted,"+
+ "q.is_approved,"+qboOwnerSql+" sdr_user_id FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id LEFT JOIN client_registry c ON c.client_id=q.client_id"+qboOwnerJoins+
+ " WHERE "+qboSafe+" AND "+current+" AND ((q.qbo IN ('NDA','RFQ') AND q.achievement_date BETWEEN ? AND ?) OR (q.qbo='Meeting' AND "+(basis==='meeting'?meetingDay:'q.achievement_date')+" BETWEEN ? AND ?))) x "+
+ "LEFT JOIN user_registry su ON su.user_id=x.sdr_user_id ORDER BY x.id"
+export const coeActorSql="SELECT u.user_id FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) JOIN user_registry u ON u.slack_member_id=i.slack_member_id JOIN org_people p ON p.member_id=i.slack_member_id "+
+ "WHERE s.token_hash=? AND s.revoked_ms IS NULL AND i.active=1 AND i.verified_at_utc IS NOT NULL AND p.active=1 AND p.role=? AND p.team='COE' AND u.operational_active=1 AND u.primary_role_code=? AND u.operational_team='COE'"
+const clientAtlSql="SELECT client_id,user_id FROM v_client_team_assignment_rows WHERE responsibility='ATL' AND effective_to_utc IS NULL AND coalesce(evidence_status,'')<>'CONFLICT_REVIEW'"
+const nameSql="SELECT display_name FROM user_registry WHERE user_id=?"
+
+type Viewer={kind:'sdr'|'atl'|'tl'|'coe'|'coe_lead';role:string}
+const viewers:Record<string,Viewer>={sdr:{kind:'sdr',role:'SDR'},atl:{kind:'atl',role:'ATL'},tl:{kind:'tl',role:'TL'},coe:{kind:'coe',role:'COE'},coe_atl:{kind:'coe_lead',role:'COE_ATL'},coe_tl:{kind:'coe_lead',role:'COE_TL'}}
+const scopeLabel={sdr:'Your billable QBOs',atl:'Your cluster',tl:'Your department',coe:'Your assigned clients',coe_lead:'All COE-assigned clients'} as const
+
+async function rateLimit(env:Pick<OtpEnv,'LYNX_ALLOCATION_RATE_LIMITER'|'LYNX_OTP_RATE_LIMITER'>,hash:string):Promise<Response|null>{
+ const limiter=env.LYNX_ALLOCATION_RATE_LIMITER??env.LYNX_OTP_RATE_LIMITER
+ if(!limiter)return fail('Billable QBO rate protection unavailable',503)
+ if((await limiter.limit({key:'lynx-billable-qbos:'+hash.slice(0,24)})).success)return null
+ return reply({ok:false,error:'Request limit reached. Retry after one minute.',retryAfterSeconds:60},429)
+}
+/** Stage and reason only; never names, companies or record values. */
+function logFailure(stage:string,e:unknown){console.error(JSON.stringify({event:'LYNX_BILLABLE_QBOS_FAILURE',stage,reason:String((e as Error)?.message??e).slice(0,160)}))}
+
+export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Response>{
+ const url=new URL(request.url),params=url.searchParams
+ if(url.pathname!==BILLABLE_QBOS_PATH)return fail('Not found',404)
+ if(request.headers.get('Sec-Fetch-Site')==='cross-site')return fail('Cross-site request denied',403)
+ if(request.method!=='GET')return fail('Method not allowed',405)
+ if([...params.keys()].some(k=>!['month','preview','manager'].includes(k)||params.getAll(k).length!==1))return fail('Unexpected billable QBO query')
+ let stage='auth'
+ try{
+  const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
+  if(!hash||!role)return fail('Verified LYNX login required',401)
+  const preview=params.get('preview'),managerParam=params.get('manager')
+  let viewer=viewers[role]
+  if(preview!==null){
+   if(preview!=='ATL'&&preview!=='TL'||!managerParam||!validId(Number(managerParam))||!await currentLynxPreviewOwner(request,env))return fail('Verified owner preview required',403)
+   viewer=viewers[preview.toLowerCase()]
+  }else if(managerParam!==null||!viewer)return fail('Verified SDR, SDR ATL, SDR TL or COE role required for this view',403)
+  if(!env.injcoedb)return fail('QBO data unavailable',503)
+  const db=env.injcoedb,today=ctToday(),month=params.get('month')??today.slice(0,7)
+  if(!validMonth(month)||month<FIRST_BILLABLE_MONTH||month>today.slice(0,7))return fail('Choose a month from '+FIRST_BILLABLE_MONTH+' up to this month')
+  const limited=await rateLimit(env,hash);if(limited)return limited
+  const {from,to}=monthWindow(month),coe=viewer.kind==='coe'||viewer.kind==='coe_lead'
+  stage='actor'
+  const actor=await (preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(coe?coeActorSql:actorSql).bind(hash,viewer.role,viewer.role)).all<Row>()
+  if(!actor.success||actor.results.length!==1||!validId(actor.results[0].user_id))return fail('Verified employee required',403)
+  const root=actor.results[0].user_id as number
+  stage='records'
+  const candidates=await db.prepare(candidateSql()).bind(from,to,from,to).all<CandidateRow>()
+  if(!candidates.success)return fail('QBO data unavailable',503)
+  const rows=dedupe(candidates.results.map(r=>({...r,client_id:r.client_id===null?null:Number(r.client_id),sdr_user_id:r.sdr_user_id===null?null:Number(r.sdr_user_id),client_absent:Number(r.client_absent),converted:Number(r.converted),is_approved:r.is_approved===null?null:Number(r.is_approved)})))
+  stage='scope'
+  let inScope:(r:CandidateRow)=>boolean
+  if(viewer.kind==='sdr')inScope=r=>r.sdr_user_id===root
+  else if(coe){
+   const scope=viewer.kind==='coe'?researchClientScope({role:'coe',user_id:root},true):allCoeClientsScope({role:viewer.role.toLowerCase(),user_id:root})
+   const clients=await db.prepare(scope.sql).bind(...scope.params).all<Row>()
+   if(!clients.success)return fail('COE client scope unavailable',503)
+   const ids=new Set(clients.results.map(c=>Number(c.client_id)))
+   inScope=r=>r.client_id!==null&&ids.has(r.client_id)
+  }else{
+   const days=dayRange(from,to<today?to:today),binds=periodBinds(from,days.at(-1)!)
+   const [people,lines,clientAtls]=await db.batch([db.prepare(datedRolesSql).bind(...binds),db.prepare(datedLinesSql).bind(...binds),db.prepare(clientAtlSql)])
+   if(![people,lines,clientAtls].every(r=>r.success))return fail('Management scope unavailable',503)
+   const membership=datedMembership(toDatedRoles(people.results as Row[]),toDatedLines(lines.results as Row[]),['SDR']),role=viewer.role as ManagementRole
+   if(!days.some(d=>membership.scopeOn(d,role,root)))return fail('Verified SDR management scope unavailable',403)
+   const atlOf=new Map<number,number[]>()
+   for(const a of clientAtls.results as Row[])atlOf.set(Number(a.client_id),[...atlOf.get(Number(a.client_id))??[],Number(a.user_id)])
+   // Each record is scoped by the team on its own billing day; unattributed records follow the client's single current ATL.
+   inScope=r=>{
+    const day=billingDate(r)??from,s=membership.scopeOn(day>days.at(-1)!?days.at(-1)!:day<from?from:day,role,root)
+    if(!s)return false
+    if(r.sdr_user_id!==null)return s.sdrs.includes(r.sdr_user_id)
+    const atls=r.client_id===null?[]:atlOf.get(r.client_id)??[]
+    return atls.length===1&&s.atls.includes(atls[0])
+   }
+  }
+  const scoped=rows.filter(inScope),billable=scoped.filter(r=>classify(r,today)==='billable')
+  const records=billable.map(r=>toRecord(r)).sort((a,b)=>b.billableDate.localeCompare(a.billableDate)||a.client.localeCompare(b.client)||a.id.localeCompare(b.id))
+  const awaiting=scoped.filter(r=>classify(r,today)==='awaiting').map(toAwaiting).sort((a,b)=>a.meetingDate.localeCompare(b.meetingDate)||a.id.localeCompare(b.id))
+  const name=await db.prepare(nameSql).bind(root).first<Row>()
+  return reply({ok:true,schema:BILLABLE_SCHEMA,role:viewer.role,preview:preview!==null,root:{id:root,name:typeof name?.display_name==='string'?name.display_name:null},
+   month,from,to,today,partialMonth:to>=today,basis:MEETING_SHOW_MONTH,scope:scopeLabel[viewer.kind],
+   awaiting:awaiting.length,awaitingMeetings:awaiting,records,...summarize(records)})
+ }catch(e){logFailure(stage,e);return fail('QBO data unavailable. Nothing was inferred.',503)}
+}

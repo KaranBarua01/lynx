@@ -15,6 +15,7 @@ import {SLACK_CAMPAIGN_PATH,type SlackCampaignEnv} from './integrations/operatio
 import {handlePrototype} from './integrations/operations/prototype.ts'
 import {handleCallAllocation} from './integrations/operations/call-allocation-api.ts'
 import {CALL_INSIGHTS_PATH,handleCallInsights} from './integrations/operations/call-insights-api.ts'
+import {BILLABLE_QBOS_PATH,handleBillableQbos} from './integrations/operations/billable-qbos-api.ts'
 import { handleSdrCqiRequest, type CqiSdrBridgeEnv } from './integrations/cqi/server-bridge.ts'
 import { handlePublicCqiRequest } from './integrations/cqi/public-read.ts'
 import { handleMarketIntelligenceRequest } from './integrations/market-intelligence/private-gateway.ts'
@@ -79,6 +80,7 @@ async function dispatch(request: Request, env: Env, ctx?:ExecutionContext): Prom
     // Independent authenticated GET-only prototype, never a production role grant.
     if(pathname==='/api/lynx-call-allocation')return handleCallAllocation(request,env)
     if(pathname===CALL_INSIGHTS_PATH)return handleCallInsights(request,env)
+    if(pathname===BILLABLE_QBOS_PATH)return handleBillableQbos(request,env)
     if(pathname.startsWith('/api/prototype/'))return handlePrototype(request,env)
 
     // Separately authenticated, default-off CHUCK bridge. Never uses a browser actor.

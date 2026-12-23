@@ -12,27 +12,28 @@ export class CallInsightsError extends Error{
  constructor(message:string,needsReload=false){super(message);this.needsReload=needsReload}
 }
 type Body=Record<string,unknown>
-type Options={signal:AbortSignal;fetcher?:typeof fetch;wait?:(ms:number,signal:AbortSignal)=>Promise<void>;timeoutMs?:number}
+type Options={signal:AbortSignal;fetcher?:typeof fetch;wait?:(ms:number,signal:AbortSignal)=>Promise<void>;timeoutMs?:number;path?:string;schema?:number;label?:string}
 const pause=(ms:number,signal:AbortSignal)=>new Promise<void>(done=>{const t=setTimeout(finish,ms);function finish(){clearTimeout(t);signal.removeEventListener('abort',finish);done()}signal.addEventListener('abort',finish)})
 
-async function attempt(url:string,{signal,fetcher=fetch,timeoutMs=ATTEMPT_TIMEOUT_MS}:Options):Promise<{body:Body}|{error:string;retry:boolean}>{
+async function attempt(url:string,{signal,fetcher=fetch,timeoutMs=ATTEMPT_TIMEOUT_MS,label}:Options):Promise<{body:Body}|{error:string;retry:boolean}>{
  const c=new AbortController(),stop=()=>c.abort();let timedOut=false
  signal.addEventListener('abort',stop);const timer=setTimeout(()=>{timedOut=true;c.abort()},timeoutMs)
  try{
   const r=await fetcher(url,{credentials:'same-origin',cache:'no-store',signal:c.signal}),body=await r.json().catch(()=>null) as Body|null
   if(r.ok&&body?.ok===true)return {body}
   // A database hiccup during the login check also answers 401, so it is worth one more try.
-  return {error:typeof body?.error==='string'?body.error:'SAGI call source unavailable',retry:r.status>=500||r.status===401||r.ok}
+  return {error:typeof body?.error==='string'?body.error:(label??'SAGI call source')+' unavailable',retry:r.status>=500||r.status===401||r.ok}
  }catch{
-  return {error:timedOut?'SAGI calls took too long to load.':'Could not reach LYNX. Check your connection.',retry:true}
+  return {error:timedOut?(label??'SAGI calls')+' took too long to load.':'Could not reach LYNX. Check your connection.',retry:true}
  }finally{clearTimeout(timer);signal.removeEventListener('abort',stop)}
 }
+/** Also serves other LYNX views through `path`, `schema` and `label`. */
 export async function fetchCallInsights(query:string,options:Options):Promise<Body>{
- const {signal,wait=pause}=options
+ const {signal,wait=pause,path='/api/lynx-call-insights',schema=CALL_INSIGHTS_SCHEMA,label}=options
  for(let i=0;;i++){
-  const r=await attempt('/api/lynx-call-insights?'+query,options)
+  const r=await attempt(path+'?'+query,options)
   if('body' in r){
-   if(r.body.schema!==CALL_INSIGHTS_SCHEMA)throw new CallInsightsError('LYNX was updated. Reload the page to see SAGI calls.',true)
+   if(r.body.schema!==schema)throw new CallInsightsError('LYNX was updated. Reload the page to see '+(label??'SAGI calls')+'.',true)
    return r.body
   }
   if(signal.aborted||!r.retry||i>=RETRY_WAITS_MS.length)throw new CallInsightsError(r.error)

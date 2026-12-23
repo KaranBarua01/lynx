@@ -1,0 +1,146 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+import {BILLABLE_QBOS_PATH,candidateSql,coeActorSql,handleBillableQbos} from './billable-qbos-api.ts'
+import {billingDate,classify,dedupe,monthWindow,shiftMonth,summarize,toRecord,validMonth} from '../../features/prototype/billable-qbos-model.ts'
+import {SDR_PAGES,sdrPage} from '../../features/prototype/sdr-pages.ts'
+
+const PRIVATE=['prospect_name','prospect_email','phone_number','call_summary','call_recording','email,','job_title']
+const row=(o)=>({id:'1',type:'Meeting',client_id:31,client_name:'Alpha',company:'Acme',achievement_date:'2026-12-01',meeting_date:'2026-12-05',outcome:'Show',client_absent:0,converted:0,is_approved:1,sdr_user_id:31,sdr_name:'Stayer SDR',...o})
+
+test('the billable rule: every NDA and RFQ, Meetings only when the prospect showed',()=>{
+ assert.equal(classify(row({type:'NDA',outcome:null}),'2026-12-23'),'billable')
+ assert.equal(classify(row({type:'RFQ',outcome:null,converted:1}),'2026-12-23'),'billable')
+ assert.equal(classify(row({}),'2026-12-23'),'billable')
+ for(const outcome of ['No Show','Cancelled','Declined','Rescheduled'])assert.equal(classify(row({outcome}),'2026-12-23'),null,outcome)
+ assert.equal(classify(row({outcome:'Pending / other'}),'2026-12-23'),'awaiting','a held meeting with no outcome is awaiting, not billed')
+ assert.equal(classify(row({outcome:'Pending / other',meeting_date:'2026-12-24'}),'2026-12-23'),null,'a future meeting is not awaiting')
+ assert.equal(classify(row({outcome:'Pending / other',is_approved:0}),'2026-12-23'),null)
+ assert.equal(billingDate(row({})),'2026-12-05','Karan 23 Dec: a Show bills in the month the meeting happened')
+ assert.equal(billingDate(row({}),'achievement'),'2026-12-01')
+ assert.equal(billingDate(row({type:'NDA'})),'2026-12-01')
+})
+test('records count once each, with no de-duplication by company, and conflicting owners stay unattributed',()=>{
+ const records=[row({id:'1'}),row({id:'2',type:'NDA'}),row({id:'3',type:'RFQ',converted:1,sdr_user_id:32,sdr_name:'Mover SDR'})].map(r=>toRecord(r))
+ const s=summarize(records)
+ assert.deepEqual(s.totals,{meetings:1,ndas:1,rfqs:1,total:3},'a Show and an NDA for the same company are both billable (Karan, 23 Dec)')
+ assert.deepEqual(s.bySdr.map(x=>[x.sdr,x.total]),[['Stayer SDR',2],['Mover SDR',1]]);assert.deepEqual(s.byClient.map(x=>[x.client,x.total]),[['Alpha',3]])
+ assert.equal(records[2].converted,true);assert.ok(!('sameCompany' in records[0]))
+ assert.deepEqual(dedupe([row({}),row({sdr_user_id:32})]).map(r=>[r.id,r.sdr_user_id,r.sdr_name]),[['1',null,null]])
+ assert.deepEqual(monthWindow('2026-02'),{from:'2026-02-01',to:'2026-02-28'});assert.equal(shiftMonth('2026-01',-1),'2025-12');assert.equal(shiftMonth('2026-12',1),'2027-01')
+ for(const m of ['2026-13','2026-1','26-12',null,''])assert.equal(validMonth(m),false,String(m))
+})
+test('billable queries never read prospect contact fields',()=>{
+ for(const sql of [candidateSql(),candidateSql('achievement')]){
+  const select=sql.slice(0,sql.indexOf(' FROM qbo_records'))
+  for(const col of PRIVATE)assert.ok(!select.includes('q.'+col),col)
+  assert.doesNotMatch(sql,/SELECT\s+(q\.)?\*/)
+ }
+ assert.match(coeActorSql,/p\.team='COE'/)
+})
+
+/** The real handler over SQLite, signed in as one employee. */
+async function signedIn(slack,role,setup=''){
+ const db=new DatabaseSync(':memory:'),token='x'.repeat(43),hash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex')
+ db.exec(`CREATE TABLE lynx_otp_sessions(token_hash TEXT,public_id TEXT,revoked_ms INTEGER,idle_expires_ms INTEGER,absolute_expires_ms INTEGER);
+ CREATE TABLE lynx_otp_identities(public_id TEXT,slack_member_id TEXT,display_name TEXT,role TEXT,active INTEGER,verified_at_utc TEXT);
+ CREATE TABLE org_people(member_id TEXT,name TEXT,role TEXT,team TEXT,active INTEGER);
+ CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,display_name TEXT,slack_member_id TEXT,employee_email TEXT,operational_active INTEGER,primary_role_code TEXT,operational_team TEXT);
+ CREATE TABLE user_role_assignments(user_id INTEGER,operational_team TEXT,role_code TEXT,effective_from_utc TEXT,effective_to_utc TEXT);
+ CREATE TABLE user_reporting_lines(user_id INTEGER,manager_user_id INTEGER,relation_scope TEXT,effective_from_utc TEXT,effective_to_utc TEXT,evidence_status TEXT);
+ CREATE TABLE client_registry(client_id INTEGER PRIMARY KEY,display_name TEXT,account_key TEXT,operational_active INTEGER);
+ CREATE TABLE v_client_team_assignment_rows(client_assignment_id INTEGER,client_id INTEGER,user_id INTEGER,responsibility TEXT,effective_from_utc TEXT,effective_to_utc TEXT,evidence_status TEXT);
+ CREATE TABLE v_canonical_qbo_evidence(response_id INTEGER,historically_recorded_sdr_user_id INTEGER,current_email_candidate_user_id INTEGER,sdr_evidence TEXT);
+ CREATE TABLE qbo_admin_archives(record_id INTEGER,restored_at TEXT);
+ CREATE TABLE qbo_admin_field_overrides(record_id INTEGER,field_name TEXT,active INTEGER);
+ CREATE TABLE qbo_activity(response_id INTEGER,qbo_type TEXT,pm_prospect_showed INTEGER,pm_client_showed INTEGER,pm_attempt_key TEXT,pm_outcome_history TEXT);
+ CREATE TABLE qbo_records(id INTEGER PRIMARY KEY,record_type TEXT,qbo TEXT,client_id INTEGER,account TEXT,company_name TEXT,prospect_name TEXT,prospect_email TEXT,phone_number TEXT,email TEXT,achievement_date TEXT,meeting_datetime_ct TEXT,actual_date TEXT,meeting_time TEXT,time_zone TEXT,verdict TEXT,canonical_status TEXT,is_cancelled INTEGER,is_rescheduled INTEGER,is_approved INTEGER,refresh_run_id TEXT,workflow_source_channel_id TEXT,workflow_sdr_member_id TEXT);
+ INSERT INTO user_registry VALUES(10,'Tara TL','U10',NULL,1,'TL','SDR'),(20,'Bea ATL','U20',NULL,1,'ATL','SDR'),(21,'Ravi ATL','U21',NULL,1,'ATL','SDR'),(31,'Stayer SDR','U31',NULL,1,'SDR','SDR'),(32,'Mover SDR','U32',NULL,1,'SDR','SDR'),(33,'Other SDR','U33',NULL,1,'SDR','SDR'),
+  (40,'Cora COE','U40',NULL,1,'COE','COE'),(41,'Dev COE','U41',NULL,1,'COE','COE'),(42,'Hana COE ATL','U42',NULL,1,'COE_ATL','COE'),(50,'Pam PM','U50',NULL,1,'PM','PM');
+ INSERT INTO org_people SELECT slack_member_id,display_name,primary_role_code,operational_team,1 FROM user_registry;
+ INSERT INTO user_role_assignments SELECT user_id,operational_team,primary_role_code,NULL,NULL FROM user_registry;
+ INSERT INTO user_reporting_lines VALUES(20,10,'ATL_TL',NULL,NULL,'VERIFIED'),(21,10,'ATL_TL',NULL,NULL,'VERIFIED'),(31,20,'SDR_ATL',NULL,NULL,'VERIFIED'),(32,20,'SDR_ATL',NULL,NULL,'VERIFIED'),(33,21,'SDR_ATL',NULL,NULL,'VERIFIED');
+ INSERT INTO client_registry VALUES(31,'Alpha','alpha',1),(32,'Beta','beta',1),(33,'Gamma','gamma',1);
+ INSERT INTO v_client_team_assignment_rows VALUES(1,31,40,'COE',NULL,NULL,'VERIFIED'),(2,32,41,'COE',NULL,NULL,'VERIFIED'),(3,31,20,'ATL',NULL,NULL,'VERIFIED'),(4,32,21,'ATL',NULL,NULL,'VERIFIED');`)
+ const q=db.prepare('INSERT INTO qbo_records(id,record_type,qbo,client_id,account,company_name,prospect_name,prospect_email,phone_number,achievement_date,meeting_datetime_ct,verdict,is_approved,workflow_sdr_member_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+ const meeting=(id,sdr,client,company,ach,meet,verdict,approved=1)=>q.run(id,'Meeting','Meeting',client,'acct',company,'Pat Prospect','pat@prospect.example','+15550001',ach,meet+'T10:00:00',verdict,approved,sdr)
+ const other=(id,type,sdr,client,company,ach)=>q.run(id,'NonMeeting',type,client,'acct',company,'Pat Prospect','pat@prospect.example','+15550001',ach,null,null,1,sdr)
+ meeting(1,'U31',31,'Acme','2026-12-01','2026-12-05','Show')
+ meeting(2,'U31',31,'Acme','2026-12-01','2026-12-06','No Show')
+ other(3,'NDA','U32',32,'Bolt','2026-12-07')
+ other(4,'RFQ','U31',31,'Core','2026-12-08');db.exec("INSERT INTO qbo_activity VALUES(4,'Meeting',NULL,NULL,NULL,NULL);INSERT INTO qbo_admin_field_overrides VALUES(4,'qbo',1)")
+ meeting(5,'U33',32,'Dune','2026-11-20','2026-12-10','Show')
+ meeting(6,'U33',32,'Echo','2026-12-02','2026-11-28','Show')
+ meeting(7,'U31',31,'Fern','2026-12-01','2026-12-03',null)
+ other(8,'NDA','U31',31,'Gone','2026-12-09');db.exec('INSERT INTO qbo_admin_archives VALUES(8,NULL)')
+ other(9,'NDA','U31',31,'Test','2026-12-09')
+ other(10,'RFQ',null,31,'Hive','2026-12-11')
+ meeting(11,'U32',32,'Bolt','2026-12-02','2026-12-12','Show')
+ if(setup)db.exec(setup)
+ db.prepare('INSERT INTO lynx_otp_sessions VALUES(?,?,NULL,?,?)').run(hash,'me',Date.now()+6e5,Date.now()+12e5)
+ db.prepare("INSERT INTO lynx_otp_identities VALUES('me',?,'Me',?,1,'2026-11-01')").run(slack,role)
+ const run=(sql,args)=>{assert.match(sql,/^\s*(SELECT|WITH)\b/i,'read only');return {success:true,results:db.prepare(sql).all(...args)}}
+ const prepare=sql=>{const make=args=>({sql,args,bind:(...a)=>make(a),all:async()=>run(sql,args),first:async()=>run(sql,args).results[0]??null});return make([])}
+ const env={LYNX_SLACK_OTP_ENABLED:'true',LYNX_OTP_HASH_SECRET:'h'.repeat(32),LYNX_OTP_DISPATCH_TOKEN:'d'.repeat(32),CHUCK_OTP_DELIVERY:{fetch(){}},LYNX_OTP_RATE_LIMITER:{limit:async()=>({success:true})},injcoedb:{prepare,batch:async list=>list.map(s=>run(s.sql,s.args))}}
+ const open=async(query='?month=2026-12',headers={})=>{const r=await handleBillableQbos(new Request('https://lynx.example.test'+BILLABLE_QBOS_PATH+query,{headers:{Cookie:'__Host-lynx-otp='+token,...headers}}),env);return {status:r.status,body:await r.json(),headers:r.headers}}
+ return {db,open}
+}
+const ids=b=>b.records.map(r=>r.id).sort((a,b)=>a-b),by_id=(b,id)=>b.records.find(r=>r.id===id)
+const sorted=list=>[...list].sort((a,b)=>a-b)
+
+test('each role sees exactly its own scope, enforced on the server',async()=>{
+ const cases=[['U31','sdr',['1','4'],'Your billable QBOs'],['U20','atl',['1','10','11','3','4'],'Your cluster'],['U21','atl',['5'],'Your cluster'],['U10','tl',['1','10','11','3','4','5'],'Your department'],
+  ['U40','coe',['1','10','4'],'Your assigned clients'],['U41','coe',['11','3','5'],'Your assigned clients'],['U42','coe_atl',['1','10','11','3','4','5'],'All COE-assigned clients']]
+ for(const [slack,role,expected,scope] of cases){
+  const t=await signedIn(slack,role);try{
+   const {status,body}=await t.open();assert.equal(status,200,slack+' '+JSON.stringify(body))
+   assert.deepEqual(ids(body),sorted(expected),slack+' '+role);assert.equal(body.scope,scope);assert.equal(body.basis,'meeting');assert.equal(body.totals.total,expected.length)
+  }finally{t.db.close()}
+ }
+})
+test('totals, labels and awaiting outcomes for a department',async()=>{
+ const t=await signedIn('U10','tl');try{
+  const {body,headers}=await t.open()
+  assert.deepEqual(body.totals,{meetings:3,ndas:1,rfqs:2,total:6});assert.equal(body.awaiting,1,'meeting 7 was held with no outcome yet')
+  // Paid on: totals are exactly the rows, per SDR, per client and for the month.
+  assert.equal(body.totals.total,body.records.length)
+  for(const group of [body.bySdr,body.byClient]){assert.equal(group.reduce((n,g)=>n+g.total,0),body.records.length);for(const k of ['meetings','ndas','rfqs'])assert.equal(group.reduce((n,g)=>n+g[k],0),body.totals[k],k)}
+  for(const s of body.bySdr)assert.equal(s.total,body.records.filter(r=>(r.sdrId===null?'Unattributed':r.sdr)===s.sdr).length,s.sdr)
+  assert.deepEqual(body.awaitingMeetings.map(m=>[m.id,m.meetingDate]),[['7','2026-12-03']]);assert.ok(!body.records.some(r=>r.id==='7'),'awaiting is never in the billable rows')
+  assert.equal(by_id(body,'1').reason,'Prospect showed at the meeting on 5 Dec 2026')
+  assert.equal(by_id(body,'3').reason,'NDA achieved on 7 Dec 2026');assert.equal(by_id(body,'4').reason,'RFQ achieved on 8 Dec 2026, changed from a Meeting')
+  const by=Object.fromEntries(body.records.map(r=>[r.id,r]))
+  assert.equal(by['4'].converted,true,'Meeting edited into an RFQ bills once, as an RFQ');assert.equal(by['4'].type,'RFQ')
+  assert.equal(by['5'].billableDate,'2026-12-10','a Show booked in November bills in December, when it happened');assert.ok(!by['6'],'a November Show booked in December is November')
+  assert.equal(by['10'].sdr,null,'no verified owner stays unattributed');assert.ok(body.bySdr.some(s=>s.sdr==='Unattributed'))
+  assert.ok(by['3']&&by['11'],'a Show and an NDA for the same company both bill')
+  for(const gone of ['2','8','9'])assert.ok(!by[gone],gone)
+  const text=JSON.stringify(body);for(const p of ['Pat Prospect','pat@prospect.example','+15550001'])assert.ok(!text.includes(p),p)
+  assert.equal(headers.get('Cache-Control'),'private, no-store')
+ }finally{t.db.close()}
+})
+test('an SDR never sees another SDR, and November reads November',async()=>{
+ const t=await signedIn('U31','sdr');try{
+  const {body}=await t.open();assert.ok(!JSON.stringify(body).match(/Mover SDR|Other SDR|Bolt|Dune/));assert.equal(body.awaiting,1)
+  const nov=await t.open('?month=2026-11');assert.deepEqual(ids(nov.body),[])
+  const other=await signedIn('U33','sdr');try{assert.deepEqual(ids((await other.open('?month=2026-11')).body),['6'])}finally{other.db.close()}
+ }finally{t.db.close()}
+})
+test('the endpoint refuses other roles, bad months and unexpected queries',async()=>{
+ const t=await signedIn('U50','pm');try{
+  assert.equal((await t.open()).status,403)
+  const sdr=await signedIn('U31','sdr');try{
+   for(const q of ['?month=2026-13','?month=2024-10','?month=2099-01','?month=2026-12&sdr=32','?month=2026-12&month=2026-11'])assert.equal((await sdr.open(q)).status,400,q)
+   assert.equal((await sdr.open('?month=2026-12',{'Sec-Fetch-Site':'cross-site'})).status,403)
+   assert.equal((await sdr.open('?month=2026-12&preview=TL&manager=10')).status,403,'only the verified owner may preview')
+   assert.equal((await sdr.open()).body.month,'2026-12')
+  }finally{sdr.db.close()}
+  const coeSdr=await signedIn('U31','coe',"UPDATE org_people SET role='COE',team='COE' WHERE member_id='U31'");try{assert.equal((await coeSdr.open()).status,403,'a COE org role needs a verified COE employee record too')}finally{coeSdr.db.close()}
+ }finally{t.db.close()}
+ assert.equal((await handleBillableQbos(new Request('https://lynx.example.test'+BILLABLE_QBOS_PATH+'?month=2026-12'),{})).status,401)
+ assert.equal((await handleBillableQbos(new Request('https://lynx.example.test'+BILLABLE_QBOS_PATH,{method:'POST'}),{})).status,405)
+})
+test('the SDR workspace opens one page at a time, kept in ?view=',()=>{
+ assert.deepEqual(SDR_PAGES.map(p=>p.id),['allocation','sagi-calls','production','execution','billable'])
+ assert.equal(sdrPage(null),'production');assert.equal(sdrPage('billable'),'billable');assert.equal(sdrPage('nope'),'production')
+})
