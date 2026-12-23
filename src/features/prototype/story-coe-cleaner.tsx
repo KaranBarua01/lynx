@@ -5,11 +5,13 @@ import {CompanyListContacts,getSavedSheet,saveSheetPatch,type CompanyOutcome} fr
 import {MySheets} from './story-coe-sheets';
 import {CoeSheetEditor} from './story-coe-sheet-editor';
 import {getContactList,saveContactList} from './story-coe-contact-lists';
+import {AddContactsModal} from './story-coe-add-contacts';
+import {appendContacts} from '../operations/coe-add-contacts-model';
 import {BriefRead} from '../operations/campaign-content-forms';
 import {legacyBrief,type Brief} from '../../integrations/operations/campaign-content.ts';
 import {readSheet,sheetToXlsx,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet,type ContactList,contactSourceLine,contactsKey} from '../operations/coe-cleaner-model';
 
-export type CleanerPrefill={clientId?:number;campaignId?:string;sheetId?:number;contactListId?:number;start?:boolean;title?:string}
+export type CleanerPrefill={clientId?:number;campaignId?:string;sheetId?:number;contactListId?:number;addContacts?:boolean;start?:boolean;title?:string}
 type Client={clientId:number;account:string;name:string}
 type Summary={client:string;campaign:string;tag:string;callRows:number;emailRows:number;qboRemoved:number;wrongNumbersRemoved:number;undeliveredEmailsRemoved:number;unmappedRowsPreserved:number;workbookFileName:string;csvFileName:string;warnings:string[]}
 type RowAccounting={inputRows:number;keptRows:number;droppedRows:number;dropped:{reason:string;count:number}[];emailNotUsed:{reason:string;count:number}[];removedAfter:{qbo:number;wrongNumbers:number;undeliveredEmails:number};callRows:number;emailRows:number}
@@ -83,7 +85,8 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
  const [step,setStep]=useState<Step>('setup'),[job,setJob]=useState<Job|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
  const [pending,setPending]=useState<PendingClean[]>(()=>readPending());
  const [cleanedKey,setCleanedKey]=useState<string|null>(null);
- const [contactList,setContactList]=useState<ContactList|null>(null);
+ const [contactList,setContactList]=useState<ContactList|null>(null),[addOpen,setAddOpen]=useState(false);
+ const linkSources=useRef<number[]>([]);
  const [saved,setSaved]=useState<SavedSheet|null>(null),[sheetName,setSheetName]=useState(''),[listReload,setListReload]=useState(0);
  const completing=useRef(new Set<string>());
 
@@ -94,7 +97,7 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
  useEffect(()=>{if(!prefill||!clients.length||handled.current===prefill)return;handled.current=prefill;
   if(prefill.clientId&&clients.some(c=>c.clientId===prefill.clientId))setClientId(String(prefill.clientId));
   if(prefill.campaignId)setCampaignId(prefill.campaignId);
-  if(prefill.contactListId)void openContactList(prefill.contactListId);
+  if(prefill.contactListId)void openContactList(prefill.contactListId).then(ok=>{if(ok&&prefill.addContacts)setAddOpen(true)});
   else if(prefill.sheetId)void openSaved(prefill.sheetId);
   else if(prefill.start&&prefill.clientId)void createSaved(prefill.clientId,prefill.campaignId||'',prefill.title||'');
  // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -109,13 +112,14 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
  useEffect(()=>{
   if(!(saved||contactList)||step!=='sheet'||!sheet||!edited||sheetSave==='conflict')return;
   const body=contactsKey(sheet.headers,sheet.rows,excluded);
-  if(body===lastContacts.current)return;
+  if(body===lastContacts.current&&!(contactList&&linkSources.current.length))return;
   setSheetSave('saving');
   const t=setTimeout(async()=>{
    try{
     if(contactList){
-     const next=await saveContactList(contactList,{headers:sheet.headers,rows:sheet.rows,excluded:[...excluded]});
-     lastContacts.current=body;setContactList(next);setSheetSave('saved');setSheetSavedAt(next.updatedAt);return;
+     const links=linkSources.current.filter(id=>!contactList.sourceCompanyListIds.includes(id));
+     const next=await saveContactList(contactList,{headers:sheet.headers,rows:sheet.rows,excluded:[...excluded],...(links.length?{sourceCompanyListIds:[...contactList.sourceCompanyListIds,...links]}:{})});
+     linkSources.current=[];lastContacts.current=body;setContactList(next);setSheetSave('saved');setSheetSavedAt(next.updatedAt);return;
     }
     if(!saved)return;
     const cur=await getSavedSheet(saved.sheetId);
@@ -164,13 +168,14 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
   }catch(err){setError(err instanceof Error?err.message:'Could not open the sheet')}finally{setBusy(false)}
  };
 
- const openContactList=async(id:number)=>{setError('');setNotice('');setBusy(true);
+ const openContactList=async(id:number):Promise<boolean>=>{setError('');setNotice('');setBusy(true);linkSources.current=[];
   try{const l=await getContactList(id);
    const contacts:Sheet={name:'RAW_DATA',headers:l.headers,rows:l.rows};
    setContactList(l);setSaved(null);setSource('list');setClientId(String(l.clientId));setCampaignId(l.campaignId||'');setOutcomes([]);setJob(null);setCleanedKey(null);
    setSheet(contacts);setRawFile(new File([sheetToXlsx(contacts)],((l.name.replace(/[^A-Za-z0-9 _-]+/g,'').trim())||'contact-list')+'.xlsx'));lastContacts.current=contactsKey(l.headers,l.rows,l.excluded);setExcluded(new Set(l.excluded.filter(i=>i<l.rows.length)));setSheetSave('saved');setSheetSavedAt(l.updatedAt);setEdited(true);setStep('sheet');
    setNotice('Opened contact list "'+l.name+'"'+(l.rows.length?' · '+contactSourceLine(contacts,l.creditsUsed??null):' · empty: paste or import contacts')+'.'+(l.canEdit?'':' You can view it; only its creator, COE ATL/TL or a Super Admin can change it.'));
-  }catch(err){setError(err instanceof Error?err.message:'Could not open the contact list')}finally{setBusy(false)}
+   return true;
+  }catch(err){setError(err instanceof Error?err.message:'Could not open the contact list');return false}finally{setBusy(false)}
  };
  const poll=useCallback(async(jobId:string)=>{
   for(let i=0;i<200;i++){
@@ -269,6 +274,13 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
   {outcomes.length>0&&(step==='companies'||step==='sheet')&&<details open className={panel}><summary className="text-sm font-semibold">Company results ({outcomes.length})</summary><ul className="text-xs space-y-1">{outcomes.map((o,i)=><li key={i}><strong>{o.company||o.domain||'(no name)'}</strong> · {o.domain||'no website'} · <span className={/skipped|waiting|failed/i.test(o.note)?'text-rose-700':''}>{o.note}</span></li>)}</ul></details>}
   {step==='sheet'&&sheet&&job&&job.status!=='QUEUED'&&(stale?<p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" data-stale-output>The cleaned output ({job.summary?.workbookFileName||'last clean'}) is out of date: this sheet changed after cleaning. Clean again before saving.</p>
    :<p className="text-xs">This sheet has a cleaned output that is still current. <button className={btn} type="button" onClick={()=>setStep(job.status==='SAVED'?'saved':'ready')}>View the cleaned result</button></p>)}
+  {addOpen&&contactList&&sheet&&<AddContactsModal list={contactList} sheet={sheet} onClose={()=>setAddOpen(false)} onAdd={(rows,links)=>{const r=appendContacts(sheet,rows);
+   if(r.added){setSheet(r.sheet);setEdited(true)}
+   linkSources.current=[...new Set([...linkSources.current,...links])].filter(id=>!contactList.sourceCompanyListIds.includes(id));
+   if(!r.added&&linkSources.current.length)setSheet({...sheet});
+   setNotice(r.added+' contacts added to "'+contactList.name+'"'+(r.alreadyPresent?', '+r.alreadyPresent+' already there':'')+'.');
+   return {added:r.added,alreadyPresent:r.alreadyPresent}}}/>}
+  {step==='sheet'&&sheet&&contactList&&contactList.canEdit&&!contactList.archived&&<div className="flex flex-wrap items-center gap-2"><button className="ss-primary" type="button" data-add-contacts-open onClick={()=>setAddOpen(true)}>+ Add contacts</button><span className="text-xs text-muted-foreground">From a company list, an earlier contact list, new companies or a file.</span></div>}
   {step==='sheet'&&sheet&&<NextAction text={<>{contactSourceLine(sheet,contactList?contactList.creditsUsed??null:saved?.contacts?.creditsUsed??null)}. Check and edit the combined sheet, then clean it.</>}>
    <button className="ss-primary" type="button" disabled={busy||!sheet.rows.length||sheet.rows.length===excluded.size||sheetSave==='saving'} onClick={()=>void runClean()}><Upload size={14}/>{busy?'Uploading…':'Clean with CHUCK →'}</button>
   </NextAction>}

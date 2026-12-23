@@ -19,7 +19,7 @@ function download(name:string,lines:(string|number)[][]){
 
 /** Research lists: company lists (saved company sheets) and the Prospect contact lists made
  * from them, filtered by client and campaign. Archive hides a list; nothing is deleted. */
-export function StoryCoeResearchLists({onOpenCompanyList,onNewCompanyList,onOpenContactList}:{onOpenCompanyList:(sheetId:number)=>void;onNewCompanyList:(clientId:number,campaignId:string)=>void;onOpenContactList:(listId:number)=>void}){
+export function StoryCoeResearchLists({onOpenCompanyList,onNewCompanyList,onOpenContactList}:{onOpenCompanyList:(sheetId:number)=>void;onNewCompanyList:(clientId:number,campaignId:string)=>void;onOpenContactList:(listId:number,addContacts?:boolean)=>void}){
  const [kind,setKind]=useState<Kind>('companies'),[clients,setClients]=useState<Client[]>([]),[clientId,setClientId]=useState(''),[campaignId,setCampaignId]=useState(''),[campaigns,setCampaigns]=useState<ResearchRow[]>([]);
  const [archived,setArchived]=useState(false),[companyListId,setCompanyListId]=useState(0),[picked,setPicked]=useState('');
  const [sheets,setSheets]=useState<SheetSummary[]|null>(null),[contacts,setContacts]=useState<ContactListSummary[]|null>(null),[off,setOff]=useState(false);
@@ -50,9 +50,10 @@ export function StoryCoeResearchLists({onOpenCompanyList,onNewCompanyList,onOpen
  const toggleContact=(l:ContactListSummary)=>act('c'+l.listId,async()=>{const full=await getContactList(l.listId);await setContactListArchived(full,!full.archived);return '"'+l.name+'" '+(full.archived?'restored.':'archived.')});
  const rename=(l:ContactListSummary)=>{const name=window.prompt('Rename the contact list',l.name)?.trim();if(!name||name===l.name)return;
   void act('c'+l.listId,async()=>{const full=await getContactList(l.listId);const next=await saveContactList(full,{name});return 'Renamed to "'+next.name+'".'})};
- const newContactList=()=>{if(!clientId)return setError('Choose the client first.');
+ const newContactList=(addAfter=false)=>{if(!clientId)return setError('Choose the client first.');
   const campaign=campaigns.find(c=>c.campaign_id===campaignId);
-  void act('new',async()=>{const l=await createContactList({clientId:Number(clientId),campaignId:campaignId||undefined,campaignTitle:campaign?.title,headers:[...CONTACT_RAW_HEADERS],rows:[],sourceCompanyListIds:companyListId?[companyListId]:[]});onOpenContactList(l.listId)})};
+  void act('new',async()=>{const l=await createContactList({clientId:Number(clientId),campaignId:campaignId||undefined,campaignTitle:campaign?.title,headers:[...CONTACT_RAW_HEADERS],rows:[],sourceCompanyListIds:companyListId?[companyListId]:[]});onOpenContactList(l.listId,addAfter)})};
+ const addContacts=()=>{if(kind==='contacts'&&picked){onOpenContactList(Number(picked),true);return}newContactList(true)};
  const openPicked=()=>{const id=Number(picked);if(!id)return;if(kind==='companies')onOpenCompanyList(id);else onOpenContactList(id)};
  const showContactsOf=(sheetId:number)=>{setCompanyListId(sheetId);setKind('contacts')};
  const exportList=()=>kind==='companies'
@@ -69,7 +70,8 @@ export function StoryCoeResearchLists({onOpenCompanyList,onNewCompanyList,onOpen
     <label className="grid gap-1 text-xs">Campaign<select className={field} value={campaignId} onChange={e=>setCampaignId(e.target.value)} disabled={!clientId}><option value="">All campaigns</option>{campaignOptions.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
     <label className="grid gap-1 text-xs min-w-[200px]">Saved list<select className={field} aria-label="Saved list" value={picked} onChange={e=>setPicked(e.target.value)}><option value="">Choose a list</option>{kind==='companies'?companyRows.map(s=><option key={s.sheetId} value={s.sheetId}>{s.name}</option>):contactRows.map(l=><option key={l.listId} value={l.listId}>{l.name}</option>)}</select></label>
     <button className={btn+' py-2'} type="button" disabled={!picked||archived} onClick={openPicked}><FolderOpen size={12}/>Open</button>
-    <button className={btn+' py-2'} type="button" disabled={busy==='new'||(kind==='contacts'&&off)||!clientId} title={clientId?'':'Choose the client first'} onClick={()=>kind==='companies'?onNewCompanyList(Number(clientId),campaignId):newContactList()}><Plus size={12}/>New {kind==='companies'?'company list':'contact list'}</button>
+    <button className={btn+' py-2'} type="button" disabled={busy==='new'||(kind==='contacts'&&off)||!clientId} title={clientId?'':'Choose the client first'} onClick={()=>kind==='companies'?onNewCompanyList(Number(clientId),campaignId):newContactList(false)}><Plus size={12}/>New {kind==='companies'?'company list':'contact list'}</button>
+    {kind==='contacts'&&<button className="ss-primary" type="button" data-add-contacts-entry disabled={busy==='new'||off||(!picked&&!clientId)} title={picked||clientId?'':'Choose the client first'} onClick={addContacts}>+ Add contacts</button>}
     <label className="text-xs flex items-center gap-1 pb-2"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/>Show archived</label>
     <button className={btn+' py-2'} type="button" disabled={!rows.length} onClick={exportList}><Download size={12}/>Export list</button>
    </div>
@@ -100,6 +102,7 @@ export function StoryCoeResearchLists({onOpenCompanyList,onNewCompanyList,onOpen
      <td className="p-2 whitespace-nowrap">{l.prospectedBy||'—'}</td><td className="p-2 whitespace-nowrap">{when(l.updatedAt)}</td>
      <td className="p-2 whitespace-nowrap"><div className="flex gap-1">
       {l.status!=='archived'&&<button className={btn} type="button" onClick={()=>onOpenContactList(l.listId)}><FolderOpen size={12}/>Open</button>}
+      {l.status!=='archived'&&<button className={btn} type="button" onClick={()=>onOpenContactList(l.listId,true)}><Plus size={12}/>Add contacts</button>}
       {l.status!=='archived'&&<button className={btn} type="button" disabled={busy==='c'+l.listId} onClick={()=>rename(l)}><Pencil size={12}/>Rename</button>}
       <button className={btn} type="button" disabled={busy==='c'+l.listId} onClick={()=>void toggleContact(l)}>{l.status==='archived'?<><RotateCcw size={12}/>Restore</>:<><Archive size={12}/>Archive</>}</button>
      </div></td></tr>)}</tbody></table></div>)}

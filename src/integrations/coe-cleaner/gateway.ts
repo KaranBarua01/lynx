@@ -11,9 +11,9 @@ const JOB=/^lynx-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 const CONTACTS_JOB=/^contacts-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Vary':'Cookie'}
 const reply=(v:unknown,status=200)=>Response.json(v,{status,headers})
-const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST','contacts/availability':'GET','contacts/start':'POST','contacts/status':'GET',
+const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST','contacts/availability':'GET','contacts/start':'POST','contacts/status':'GET','contacts/confirm':'POST','contacts/cancel':'POST',
  'sheets/list':'GET','sheets/get':'GET','sheets/create':'POST','sheets/save':'POST','sheets/archive':'POST','sheets/restore':'POST',
- 'contact-lists/list':'GET','contact-lists/get':'GET','contact-lists/create':'POST','contact-lists/save':'POST','contact-lists/archive':'POST','contact-lists/restore':'POST',
+ 'contact-lists/list':'GET','contact-lists/get':'GET','contact-lists/create':'POST','contact-lists/save':'POST','contact-lists/archive':'POST','contact-lists/restore':'POST','contact-lists/eligibility':'POST',
  'data/access':'GET','data/upload':'POST','data/bridge/preview':'POST','data/bridge/apply':'POST','data/outreach/preview':'POST','data/outreach/apply':'POST','data/reuse/prepare':'POST','data/reuse/apply':'POST','data/file':'GET','data/job':'GET'}
 
 function sameOrigin(r:Request){
@@ -23,7 +23,7 @@ function sameOrigin(r:Request){
 
 export function coeCleanerUpstreamPath(action:string,params:URLSearchParams):string|null{
  if(!Object.hasOwn(ROUTES,action))return null
- if(action==='contacts/availability'||action==='contacts/start')return [...params.keys()].length?null:'/v1/coe/lynx-contacts/'+action.slice(9)
+ if(action==='contacts/availability'||action==='contacts/start'||action==='contacts/confirm'||action==='contacts/cancel')return [...params.keys()].length?null:'/v1/coe/lynx-contacts/'+action.slice(9)
  if(action==='contacts/status'){const job=params.get('job')||'';return CONTACTS_JOB.test(job)&&[...params.keys()].length===1?'/v1/coe/lynx-contacts/status?'+new URLSearchParams({job}):null}
  if(action.startsWith('contact-lists/')){
   const sub=action.slice(14),keys=[...params.keys()]
@@ -102,7 +102,7 @@ export async function handleCoeCleaner(r:Request,env:OtpEnv):Promise<Response>{
   if(body.length>COE_SHEET_MAX_BYTES)return reply({ok:false,error:'The sheet is too large to save'},413)
   forward['Content-Type']='application/json'
  }
- if(action==='contacts/start'){
+ if(action==='contacts/start'||action==='contacts/confirm'||action==='contacts/cancel'){
   if(!(r.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))return reply({ok:false,error:'JSON required'},415)
   body=await r.text()
   if(body.length>60000)return reply({ok:false,error:'At most 200 companies per run'},413)

@@ -20,9 +20,9 @@ export function acceptedCleanerFile(name:string,size:number):string{
 }
 
 /** Reads the RAW_DATA sheet when present, else the first sheet, as the CHUCK Cleaner does. */
-export function readSheet(bytes:ArrayBuffer|Uint8Array,fileName:string):Sheet{
+export function readSheet(bytes:ArrayBuffer|Uint8Array,fileName:string,sheetName?:string):Sheet{
  const wb=XLSX.read(bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),{type:'array',raw:/\.(csv|tsv)$/i.test(fileName),cellDates:false,dense:true})
- const name=wb.SheetNames.find(n=>norm(n)==='rawdata')||wb.SheetNames[0]
+ const name=sheetName&&wb.SheetNames.includes(sheetName)?sheetName:wb.SheetNames.find(n=>norm(n)==='rawdata')||wb.SheetNames[0]
  if(!name)throw Error('The file has no sheets.')
  const aoa=XLSX.utils.sheet_to_json<Cell[]>(wb.Sheets[name],{header:1,raw:true,defval:'',blankrows:false})
  if(!aoa.length)throw Error('The sheet is empty.')
@@ -30,6 +30,10 @@ export function readSheet(bytes:ArrayBuffer|Uint8Array,fileName:string):Sheet{
  const headers=Array.from({length:width},(_,i)=>text(aoa[0][i]))
  const rows=aoa.slice(1).map(r=>Array.from({length:width},(_,i)=>r[i]??''))
  return {name,headers,rows}
+}
+
+export function sheetNames(bytes:ArrayBuffer|Uint8Array,fileName:string):string[]{
+ return XLSX.read(bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),{type:'array',raw:/\.(csv|tsv)$/i.test(fileName),bookSheets:true}).SheetNames
 }
 
 /** Same sheet name, headers and untouched cell types, minus excluded rows. */
