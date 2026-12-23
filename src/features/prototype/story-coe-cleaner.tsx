@@ -7,6 +7,7 @@ import {CoeSheetEditor} from './story-coe-sheet-editor';
 import {getContactList,saveContactList,submitContactList} from './story-coe-contact-lists';
 import {AddContactsModal} from './story-coe-add-contacts';
 import {SubmitDeliveryDialog} from './story-coe-submit';
+import {ListHistory} from './story-coe-list-history';
 import {appendContacts} from '../operations/coe-add-contacts-model';
 import {BriefRead} from '../operations/campaign-content-forms';
 import {legacyBrief,type Brief} from '../../integrations/operations/campaign-content.ts';
@@ -308,9 +309,10 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
   {step==='sheet'&&sheet&&<div className={panel}>
    {contactList&&<p className="text-xs text-muted-foreground" data-contact-list={contactList.listId}>Prospect contact list "{contactList.name}" · {contactList.clientName} #{contactList.clientId}{contactList.campaignId?' · '+contactList.campaignId:''}. Edits save to this list; Clean always runs on the edited list.{contactList.sourceCompanyListIds.length?' Made from company list'+(contactList.sourceCompanyListIds.length>1?'s ':' ')+contactList.sourceCompanyListIds.map(id=>'#'+id).join(', ')+'.':''}</p>}
    {saved&&<p className="text-xs text-muted-foreground">One combined sheet: contacts from our data and from Seamless together. Edits save to "{saved.name}" so you can come back; Clean always runs on this edited sheet.</p>}
-   <CoeSheetEditor credits={contactList?contactList.creditsUsed??null:saved?.contacts?.creditsUsed??null} state={{sheet,excluded}} onChange={n=>{setSheet(n.sheet);setExcluded(n.excluded);setEdited(true)}} fileLabel={(contactList?contactList.name:saved?saved.name:rawFile?.name)||'sheet'} status={saved||contactList?sheetSaveLabel():null}/>
+   <CoeSheetEditor lookup={clientId?{clientId:Number(clientId),listId:contactList?.listId}:undefined} credits={contactList?contactList.creditsUsed??null:saved?.contacts?.creditsUsed??null} state={{sheet,excluded}} onChange={n=>{setSheet(n.sheet);setExcluded(n.excluded);setEdited(true)}} fileLabel={(contactList?contactList.name:saved?saved.name:rawFile?.name)||'sheet'} status={saved||contactList?sheetSaveLabel():null}/>
    {sheetSave==='conflict'&&<p role="alert" className="ss-error">Someone else changed this {contactList?'contact list':'sheet'}. <button className={btn} type="button" onClick={()=>contactList?void openContactList(contactList.listId):saved&&void openSaved(saved.sheetId)}>Reload it</button></p>}
    <p className="text-xs text-muted-foreground">These are quick checks only. CHUCK's Cleaner still applies every removal rule.</p>
+   {contactList&&<ListHistory list={contactList} busy={busy||sheetSave==='saving'} onRestored={l=>void openContactList(l.listId).then(()=>setNotice('Restored an earlier version of "'+l.name+'". The rows it replaced are kept as a version.'))}/>}
    {saved&&<div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={busy} onClick={()=>setStep('companies')}>Back to the company list</button></div>}
    {!saved&&!contactList&&<div className="flex flex-wrap gap-2"><button className="ss-primary" type="button" disabled={busy||!sheet.rows.length||sheet.rows.length===excluded.size} onClick={()=>void runClean()}><Upload size={14}/>{busy?'Uploading…':'Clean with CHUCK'}</button></div>}
   </div>}

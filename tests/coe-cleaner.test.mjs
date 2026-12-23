@@ -306,6 +306,10 @@ test('contact list routes: strict parameters, same-origin JSON writes, COE or Su
  assert.equal(coeCleanerUpstreamPath('contact-lists/get',new URLSearchParams({id:'7'})),'/v1/coe/lynx-contact-lists/get?id=7')
  assert.equal(coeCleanerUpstreamPath('contact-lists/get',new URLSearchParams({id:'0'})),null)
  assert.equal(coeCleanerUpstreamPath('contact-lists/delete',new URLSearchParams()),null)
+ assert.equal(coeCleanerUpstreamPath('contact-lists/lookup-master',new URLSearchParams()),'/v1/coe/lynx-contact-lists/lookup-master')
+ assert.equal(coeCleanerUpstreamPath('contact-lists/restore-revision',new URLSearchParams()),'/v1/coe/lynx-contact-lists/restore-revision')
+ assert.equal(coeCleanerUpstreamPath('contact-lists/revision',new URLSearchParams({id:'3',version:'12'})),'/v1/coe/lynx-contact-lists/revision?id=3&version=12')
+ for(const bad of [{id:'3'},{id:'3',version:'0'},{id:'x',version:'1'},{id:'3',version:'1',extra:'1'}])assert.equal(coeCleanerUpstreamPath('contact-lists/revision',new URLSearchParams(bad)),null,JSON.stringify(bad))
  assert.equal(coeCleanerUpstreamPath('contact-lists/submit',new URLSearchParams()),'/v1/coe/lynx-contact-lists/submit')
  assert.equal((await handleCoeCleaner(new Request(url('contact-lists/submit'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
  for(const a of ['confirm','cancel']){assert.equal(coeCleanerUpstreamPath('contacts/'+a,new URLSearchParams()),'/v1/coe/lynx-contacts/'+a);assert.equal(coeCleanerUpstreamPath('contacts/'+a,new URLSearchParams({job:'x'})),null)}

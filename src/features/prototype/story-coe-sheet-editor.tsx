@@ -3,6 +3,7 @@ import {Download,Redo2,Undo2} from 'lucide-react';
 import {qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,sortSheet,appendSheet,readSheet,sheetToXlsx,displayColumns,acceptedCleanerFile,SOURCE_LABEL,ACCEPTED_CLEANER_FILES,type SheetState} from '../operations/coe-cleaner-model';
 import {pasteBlock,clearRect,fillDownRect,fillRightRect,rectStats,insertRows,duplicateRows,filteredRows,colLetter,type Rect,type ColumnFilter} from '../operations/coe-grid-model';
 import {CoeGrid,type GridAction} from './story-coe-grid';
+import {LookupModal} from './story-coe-lookup';
 
 const btn='inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-40';
 const ghost='inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40';
@@ -13,14 +14,14 @@ const PROTECTED=new Set(['Source']);
 
 /** The combined contact sheet as a spreadsheet: ours and Seamless rows together, edited before
  * the Cleaner runs. Every change goes through onChange so the caller can save it. */
-export function CoeSheetEditor({state,onChange,fileLabel,status,credits}:{state:SheetState;onChange:(s:SheetState)=>void;fileLabel:string;status?:ReactNode;credits?:number|null}){
+export function CoeSheetEditor({state,onChange,fileLabel,status,credits,lookup}:{state:SheetState;onChange:(s:SheetState)=>void;fileLabel:string;status?:ReactNode;credits?:number|null;lookup?:{clientId:number;listId?:number}}){
  const {sheet,excluded}=state;
  const [past,setPast]=useState<SheetState[]>([]),[future,setFuture]=useState<SheetState[]>([]);
  const [order,setOrder]=useState<number[]>(()=>displayColumns(sheet.headers)),[hidden,setHidden]=useState<Set<number>>(new Set()),[widths,setWidths]=useState<Record<number,number>>({});
  const [query,setQuery]=useState(''),[filters,setFilters]=useState<ColumnFilter[]>([]),[onlyFlagged,setOnlyFlagged]=useState(false);
  const [sort,setSort]=useState<{col:number;dir:1|-1}|null>(null),[selection,setSelection]=useState<Rect|null>(null);
  const [panel,setPanel]=useState<''|'find'|'dupes'|'rows'|'cols'|'tools'|'filters'>(''),[find,setFind]=useState(''),[replace,setReplace]=useState(''),[findCol,setFindCol]=useState('-1'),[dupCols,setDupCols]=useState<number[]>([]);
- const [note,setNote]=useState('');
+ const [note,setNote]=useState(''),[lookupOpen,setLookupOpen]=useState(false);
  const fileRef=useRef<HTMLInputElement>(null),findRef=useRef<HTMLInputElement>(null);
  if(order.length!==sheet.headers.length)setOrder(displayColumns(sheet.headers));
  const flags=useMemo(()=>qualityFlags(sheet,excluded),[sheet,excluded]);
@@ -62,6 +63,7 @@ export function CoeSheetEditor({state,onChange,fileLabel,status,credits}:{state:
  const src=sheet.headers.indexOf('Source');
  return <div className="space-y-3" data-sheet-editor>
   <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold">{fileLabel}</h3><p className="text-xs text-muted-foreground">{stats.kept} of {sheet.rows.length} rows kept · {flagged.size} flagged{status?<> · {status}</>:null}</p></div></div>
+  {lookupOpen&&lookup&&<LookupModal sheet={sheet} clientId={lookup.clientId} listId={lookup.listId} onClose={()=>setLookupOpen(false)} onApply={(next,message)=>apply({sheet:guard(next),excluded},message)}/>}
   <div className="relative flex flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1" role="toolbar" aria-label="Sheet tools">
    <button className={ghost} type="button" onClick={undo} disabled={!past.length} title="Ctrl+Z"><Undo2 size={13}/>Undo</button>
    <button className={ghost} type="button" onClick={redo} disabled={!future.length} title="Ctrl+Y"><Redo2 size={13}/>Redo</button>
@@ -84,6 +86,7 @@ export function CoeSheetEditor({state,onChange,fileLabel,status,credits}:{state:
     </div>}</div>
    <button className={ghost} type="button" aria-expanded={panel==='find'} onClick={()=>{toggle('find');setTimeout(()=>findRef.current?.focus(),0)}} title="Ctrl+F, Ctrl+H">Find &amp; replace</button>
    <button className={ghost} type="button" aria-expanded={panel==='dupes'} onClick={()=>toggle('dupes')}>Remove duplicates</button>
+   {lookup&&<button className={ghost} type="button" data-lookup-open onClick={()=>{setPanel('');setLookupOpen(true)}}>Lookup…</button>}
    <div className="relative"><button className={ghost} type="button" aria-haspopup="menu" aria-expanded={panel==='tools'} onClick={()=>toggle('tools')}>More ▾</button>
     {panel==='tools'&&<div role="menu" aria-label="More sheet tools" className={menu}>
      <button role="menuitem" className={item} type="button" onClick={()=>{const r=cleanText(sheet);setPanel('');if(r.count)apply({sheet:guard(r.sheet),excluded},r.count+' cell(s) tidied.');else setNote('Text is already tidy.')}}>Aa Clean text (trim spaces)</button>

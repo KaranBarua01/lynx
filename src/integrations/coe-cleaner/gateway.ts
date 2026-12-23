@@ -13,7 +13,7 @@ const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nos
 const reply=(v:unknown,status=200)=>Response.json(v,{status,headers})
 const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST','contacts/availability':'GET','contacts/start':'POST','contacts/status':'GET','contacts/confirm':'POST','contacts/cancel':'POST',
  'sheets/list':'GET','sheets/get':'GET','sheets/create':'POST','sheets/save':'POST','sheets/archive':'POST','sheets/restore':'POST',
- 'contact-lists/list':'GET','contact-lists/get':'GET','contact-lists/create':'POST','contact-lists/save':'POST','contact-lists/archive':'POST','contact-lists/restore':'POST','contact-lists/eligibility':'POST','contact-lists/submit':'POST',
+ 'contact-lists/list':'GET','contact-lists/get':'GET','contact-lists/create':'POST','contact-lists/save':'POST','contact-lists/archive':'POST','contact-lists/restore':'POST','contact-lists/eligibility':'POST','contact-lists/submit':'POST','contact-lists/lookup-master':'POST','contact-lists/revision':'GET','contact-lists/restore-revision':'POST',
  'data/access':'GET','data/upload':'POST','data/bridge/preview':'POST','data/bridge/apply':'POST','data/outreach/preview':'POST','data/outreach/apply':'POST','data/reuse/prepare':'POST','data/reuse/apply':'POST','data/file':'GET','data/job':'GET'}
 
 function sameOrigin(r:Request){
@@ -27,6 +27,7 @@ export function coeCleanerUpstreamPath(action:string,params:URLSearchParams):str
  if(action==='contacts/status'){const job=params.get('job')||'';return CONTACTS_JOB.test(job)&&[...params.keys()].length===1?'/v1/coe/lynx-contacts/status?'+new URLSearchParams({job}):null}
  if(action.startsWith('contact-lists/')){
   const sub=action.slice(14),keys=[...params.keys()]
+  if(sub==='revision'){const id=params.get('id')||'',v=params.get('version')||'';return /^[1-9][0-9]{0,11}$/.test(id)&&/^[1-9][0-9]{0,8}$/.test(v)&&keys.length===2&&params.getAll('id').length===1&&params.getAll('version').length===1?'/v1/coe/lynx-contact-lists/revision?'+new URLSearchParams({id,version:v}):null}
   if(sub==='get'){const id=params.get('id')||'';return /^[1-9][0-9]{0,11}$/.test(id)&&keys.length===1&&params.getAll('id').length===1?'/v1/coe/lynx-contact-lists/get?'+new URLSearchParams({id}):null}
   if(sub==='list'){
    const out=new URLSearchParams()

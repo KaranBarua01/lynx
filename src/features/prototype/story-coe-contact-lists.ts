@@ -25,3 +25,6 @@ export type ContactListPatch={cleanerJobId?:string;name?:string;campaignId?:stri
 export const saveContactList=async(list:Pick<ContactList,'listId'|'version'>,patch:ContactListPatch)=>(await post<{list:ContactList}>('save',{listId:list.listId,expectedVersion:list.version,patch})).list;
 export const setContactListArchived=async(list:Pick<ContactList,'listId'|'version'>,archived:boolean)=>(await post<{list:ContactList}>(archived?'archive':'restore',{listId:list.listId,expectedVersion:list.version})).list;
 export const submitContactList=async(list:Pick<ContactList,'listId'|'version'>,deliveryId:string|null)=>(await post<{list:ContactList}>('submit',{listId:list.listId,expectedVersion:list.version,...(deliveryId?{deliveryId}:{})})).list;
+export type Revision={listId:number;version:number;at:string;keptAt:string;reason:string;name:string;headers:string[];rows:Cell[][];excluded:number[]}
+export const getRevision=async(listId:number,version:number)=>(await call<{revision:Revision}>('revision?id='+listId+'&version='+version)).revision;
+export const restoreRevision=async(list:Pick<ContactList,'listId'|'version'>,revision:number)=>(await post<{list:ContactList}>('restore-revision',{listId:list.listId,expectedVersion:list.version,revision})).list;
