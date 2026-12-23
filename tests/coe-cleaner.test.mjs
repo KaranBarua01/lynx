@@ -129,6 +129,8 @@ test('company paste: header dropped, empty websites wait, duplicates and bad web
  assert.deepEqual(checkCompanies(s).map(c=>c.state),['ready','no-website','ready','duplicate','bad-website'])
  assert.equal(checkCompanies(s)[0].domain,'harborpump.com')
  assert.equal(parseCompanyPaste('Acme\nBeta').rows[1][1],'','single-column paste keeps the website empty')
+ assert.deepEqual(parseCompanyPaste('Company, Website\nHarbor Pump, harborpump.com\nAcme, Inc., https://acme.com\nBeta, Ltd.\nGamma,').rows,[['Harbor Pump','harborpump.com'],['Acme, Inc.','https://acme.com'],['Beta, Ltd.',''],['Gamma','']],'a comma separates only before a website')
+ assert.deepEqual(parseCompanyPaste('Website\nacme.com\nhttps://www.beta.com/about').rows,[['','acme.com'],['','https://www.beta.com/about']],'websites only')
  assert.deepEqual(checkCompanies(blankCompanySheet(2)).map(c=>c.state),['blank','blank'])
  assert.equal(normalizeDomain('buyer@WWW.acme.com'),'acme.com')
 })
@@ -261,14 +263,14 @@ test('COE Master phones: scientific-notation and "0" values fall back to a trust
  assert.equal(raw[at('Contact Phone 1')],'+13125550101');assert.equal(raw[at('Company Phone 1')],'')
 })
 
-test('contact source headline and Source-first display keep the RAW order',()=>{
+test('contact source headline; the sheet shows the company first and the file keeps the RAW order',()=>{
  const at=h=>CONTACT_RAW_HEADERS.indexOf(h)
  const row=(src,email)=>{const r=CONTACT_RAW_HEADERS.map(()=>'');r[at('Source')]=src;r[at('Email 1')]=email;return r}
  const sheet=mergeContactRows([row('COE Master','a@x.com'),row('COE Master','b@x.com')],[row('Seamless API','c@y.com')])
  assert.equal(contactSourceLine(sheet,57),'3 contacts: 2 from our data, 1 from Seamless · 57 credits')
  assert.equal(contactSourceLine(sheet,null),'3 contacts: 2 from our data, 1 from Seamless')
  const cols=displayColumns(CONTACT_RAW_HEADERS)
- assert.equal(CONTACT_RAW_HEADERS[cols[0]],'Source');assert.equal(cols.length,CONTACT_RAW_HEADERS.length)
+ assert.equal(CONTACT_RAW_HEADERS[cols[0]],'Company Name');assert.equal(cols.length,CONTACT_RAW_HEADERS.length)
  assert.deepEqual(readSheet(sheetToXlsx(sheet),'x.xlsx').headers,CONTACT_RAW_HEADERS,'file order unchanged')
  assert.deepEqual(displayColumns(['A','B']),[0,1])
 })

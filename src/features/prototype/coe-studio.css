@@ -237,6 +237,13 @@
 .cx-task.cx-focus .cx-workgrid{grid-template-columns:minmax(0,1fr);margin:0}
 .cx-task.cx-focus .cx-book{height:calc(100dvh - 8px)}.cx-task.cx-focus .cx-book .cx-grid{height:auto;flex:1}
 
+@media(max-height:830px){
+ .cx-focus .cx-book-head{padding:2px 8px}.cx-focus .cx-book-head .cx-btn{padding:5px 9px}
+ .cx-focus .cx-tools{padding:2px 8px}.cx-focus .cx-tools button{padding:5px 8px}.cx-focus .cx-tools :is(select,input){height:26px;padding-block:2px}
+ .cx-focus .cx-ranges{padding:1px 8px;min-height:27px}.cx-focus .cx-ranges button{padding:4px 8px}.cx-focus .cx-fx input{height:23px;padding-block:2px}
+ .cx-focus .cx-bottom{min-height:30px}.cx-focus .cx-sheettabs button{padding:5px 13px}
+}
+
 /* Brief & links */
 .cx-briefpanel{position:absolute;right:10px;top:10px;bottom:10px;z-index:30;width:min(350px,calc(100% - 20px));overflow:auto;background:var(--cx-paper);border:1px solid var(--cx-edge);border-radius:16px;padding:22px;box-shadow:0 12px 45px color-mix(in srgb,#000 16%,transparent);font-size:12px;overscroll-behavior:contain}
 .cx-briefpanel h3{font-size:20px;font-weight:680;letter-spacing:-.03em;line-height:1.25}
@@ -275,9 +282,11 @@
 
 @media(max-width:1250px){
  .cx-pick label>span{display:none}
+ .cx-book-head{flex-wrap:wrap}.cx-book-title{flex:1 1 210px}
  .cx-book-head .cx-btn{padding:7px 8px;font-size:11px}
  .cx-workgrid{grid-template-columns:218px minmax(0,1fr);gap:12px}.cx-brief{padding-right:12px}
 }
+@media(min-width:781px){.cx-tools{flex-wrap:wrap}}
 @media(max-width:1099px){.cx-research-page{height:calc(100dvh - var(--og-workspace-header-height,60px) - 150px)}}
 @media(max-width:950px){
  .cx-pick{flex-wrap:wrap}.cx-pick .cx-client,.cx-pick .cx-campaign,.cx-pick .cx-list{flex:1 1 40%;max-width:none}
@@ -286,6 +295,7 @@
  .cx-research-page{height:auto;min-height:0}.cx-research-page .cx-grid{flex:none;height:62vh}
 }
 @media(max-width:780px){
+ .cx-ranges{overflow-x:auto;scrollbar-width:none}.cx-ranges>*{flex-shrink:0}.cx-fx input{flex-shrink:1}
  .coe-studio{padding-inline:0!important}
  .cx-hero{flex-direction:column;align-items:flex-start;gap:14px}.cx-metrics{width:100%;justify-content:space-between;gap:8px}.cx-metric{min-width:0}.cx-metric strong{font-size:23px}.cx-metric+.cx-metric{padding-left:10px}
  .cx-panel{padding:13px}.cx-workgrid{grid-template-columns:minmax(0,1fr)}.cx-brief{border-right:0;padding-right:0}

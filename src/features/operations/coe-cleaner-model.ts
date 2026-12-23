@@ -158,8 +158,10 @@ export function normalizeDomain(input:string):string{
 /** Pasted cells from Excel or Sheets: tab-separated, or one company per line.
  * A header row (Company / Website) is dropped. Column B is the website. */
 export function parseCompanyPaste(text:string):Sheet{
- const lines=String(text??'').replace(/\r/g,'').split('\n').map(l=>l.split('\t').map(c=>c.trim())).filter(c=>c.some(Boolean))
- if(lines.length&&/^(company|company name|account)$/i.test(lines[0][0]||'')&&/^(website|domain|company website|url)?$/i.test(lines[0][1]||''))lines.shift()
+ // Without tabs, a comma only separates when a website follows it: "Acme, Inc., acme.com" and "Acme, Inc." both keep their name.
+ const cells=(l:string)=>{if(l.includes('\t'))return l.split('\t').map(c=>c.trim());const at=l.lastIndexOf(','),end=at<0?'':l.slice(at+1).trim();if(at>=0&&(!end||/^(website|domain|url)$/i.test(end)||(!/\s/.test(end)&&normalizeDomain(end))))return [l.slice(0,at).trim(),end];const one=l.trim();return !/\s/.test(one)&&normalizeDomain(one)?['',one]:[one,'']}
+ const lines=String(text??'').replace(/\r/g,'').split('\n').map(cells).filter(c=>c.some(Boolean))
+ if(lines.length&&/^(company|company name|account|website|domain|url)$/i.test(lines[0][0]||'')&&/^(website|domain|company website|url)?$/i.test(lines[0][1]||''))lines.shift()
  return {name:'COMPANIES',headers:[...COMPANY_HEADERS],rows:lines.map(c=>[c[0]||'',c[1]||''])}
 }
 export function blankCompanySheet(rows=10):Sheet{return {name:'COMPANIES',headers:[...COMPANY_HEADERS],rows:Array.from({length:rows},()=>['',''])}}

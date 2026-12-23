@@ -62,3 +62,46 @@ test('column filters combine with AND; blanks, non-blanks, duplicates, contains 
  assert.deepEqual(filteredRows(s,[{col:3,kind:'contains',value:'ours'}],'',{'COE Master':'Ours'}),[0,2])
  assert.deepEqual(filteredRows(s,[],'beta'),[1]);assert.deepEqual(filteredRows(s,[]),[0,1,2,3])
 })
+
+import {transformRect,deleteRows,cellIssue,readColumnPrefs,orderFromPrefs,parseClipboard,blockWithHeaders,duplicatesOn} from '../src/features/operations/coe-grid-model.ts'
+
+test('text tools change only the selected cells and count what changed',()=>{
+ const sheet={name:'S',headers:['Name','Website'],rows:[['  ada   LOVELACE ','https://WWW.acme.com/x'],['Bo','not a site']]}
+ const trimmed=transformRect(sheet,[0,1],[0,1],{r0:0,c0:0,r1:1,c1:0},'trim')
+ assert.equal(trimmed.count,1);assert.equal(trimmed.sheet.rows[0][0],'ada LOVELACE');assert.equal(sheet.rows[0][0],'  ada   LOVELACE ','the original is not changed')
+ assert.equal(transformRect(trimmed.sheet,[0,1],[0,1],{r0:0,c0:0,r1:0,c1:0},'proper').sheet.rows[0][0],'Ada Lovelace')
+ const sites=transformRect(sheet,[0,1],[0,1],{r0:0,c0:1,r1:1,c1:1},'domain')
+ assert.deepEqual(sites.sheet.rows.map(r=>r[1]),['acme.com','not a site'],'an unreadable website stays as typed')
+})
+test('deleting rows keeps excluded rows on their own data',()=>{
+ const s=deleteRows({sheet:{name:'S',headers:['A'],rows:[['a'],['b'],['c'],['d']]},excluded:new Set([0,3])},new Set([0,1]))
+ assert.deepEqual(s.sheet.rows,[['c'],['d']]);assert.deepEqual([...s.excluded],[1])
+})
+test('cell checks: email, website and phone, including digits lost by Excel',()=>{
+ assert.equal(cellIssue('Email 1','a@b.com'),'');assert.ok(cellIssue('Email 1','a@b'));assert.equal(cellIssue('Email 1',''),'')
+ assert.equal(cellIssue('Email 1 Validation','valid'),'','only the address column is an address')
+ assert.equal(cellIssue('Website','acme.com'),'');assert.ok(cellIssue('Website','not a site'))
+ assert.equal(cellIssue('Contact Phone 1','+1 (312) 555-0101 x22'),'');assert.ok(cellIssue('Contact Phone 1','3.12556E+9'));assert.ok(cellIssue('Contact Phone 1','12345'))
+ assert.equal(cellIssue('Contact Phone 1 Type','mobile'),'')
+})
+test('personal column layout: unknown columns keep a place and bad stored values are ignored',()=>{
+ assert.equal(readColumnPrefs('x'),null)
+ const p=readColumnPrefs({order:['C','A','Gone',7],hidden:['B'],widths:{A:120,B:9,C:'x'},frozen:9})
+ assert.deepEqual(p,{order:['C','A','Gone'],hidden:['B'],widths:{A:120},frozen:1})
+ assert.deepEqual(orderFromPrefs(['A','B','C','D'],[0,1,2,3],p),[2,0,1,3])
+ assert.deepEqual(orderFromPrefs(['A','B'],[1,0],null),[1,0])
+})
+test('paste from ChatGPT: a Markdown table loses its rule line; named headers map to this list',()=>{
+ const block=parseClipboard('| Company | Email |\n|---|:---:|\n| Acme | a@acme.com |\n')
+ assert.deepEqual(block,[['Company','Email'],['Acme','a@acme.com']])
+ const named=blockWithHeaders(['Company Name','Website','Email 1'],block)
+ assert.deepEqual(named,{name:'',headers:['Company Name','Email 1'],rows:[['Acme','a@acme.com']]})
+ assert.equal(blockWithHeaders(['Company Name','Website'],[['Acme','acme.com'],['Beta','beta.com']]),null,'ordinary data is not read as a header')
+ assert.deepEqual(parseClipboard('a\tb\nc\td'),[['a','b'],['c','d']])
+})
+test('duplicates on chosen columns: websites match by domain; blanks and excluded rows do not count',()=>{
+ const sheet={name:'S',headers:['Company','Website'],rows:[['A','acme.com'],['B','https://www.ACME.com/'],['C',''],['D',''],['E','acme.com']]}
+ const d=duplicatesOn(sheet,[1]);assert.deepEqual([...d.all].sort(),[0,1,4]);assert.deepEqual(d.later,[1,4])
+ assert.deepEqual(duplicatesOn(sheet,[1],new Set([0])).later,[4])
+ assert.deepEqual(duplicatesOn(sheet,[]).later,[])
+})
