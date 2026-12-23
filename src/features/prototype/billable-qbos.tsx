@@ -21,12 +21,14 @@ class Boundary extends Component<{children:ReactNode},{failed:boolean}>{
  static getDerivedStateFromError(){return {failed:true}}
  render(){return this.state.failed?<section className="ss-section cin-root" aria-label="Billable QBOs"><p role="alert" className="ss-error">Billable QBOs could not be shown. The rest of your workspace is not affected. <button type="button" onClick={()=>this.setState({failed:false})}>Try again</button></p></section>:this.props.children}
 }
-type Props={role:BillableViewer;preview?:{role:ManagementRole;manager:number}}
+/** Owner previews: ATL or TL as a named manager; COE shows every COE-assigned client, with no manager. */
+export type BillablePreview={role:ManagementRole;manager:number}|{role:'COE'}
+type Props={role:BillableViewer;preview?:BillablePreview}
 export function BillableQbos(props:Props){return <Boundary><BillableView {...props}/></Boundary>}
 
 function BillableView({role,preview}:Props){
  const thisMonth=chicagoDay().slice(0,7),[month,setMonth]=useState(thisMonth),[data,setData]=useState<Payload|null>(null),[failure,setFailure]=useState<{message:string;needsReload:boolean}|null>(null),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
- const query=new URLSearchParams({month,...(preview?{preview:preview.role,manager:String(preview.manager)}:{})}).toString()
+ const query=new URLSearchParams({month,...(preview?{preview:preview.role,...('manager' in preview?{manager:String(preview.manager)}:{})}:{})}).toString()
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setFailure(null)
   fetchCallInsights(query,{signal:c.signal,path:'/api/lynx-billable-qbos',schema:BILLABLE_SCHEMA,label:'Billable QBOs'}).then(b=>{
@@ -49,7 +51,7 @@ function BillableView({role,preview}:Props){
   {failure&&<p role="alert" className="ss-error">{failure.message} {failure.needsReload?<button type="button" onClick={()=>window.location.reload()}>Reload page</button>:<button type="button" onClick={()=>setReload(n=>n+1)}>Retry</button>}</p>}
   {shown&&<div className="cin-results" data-stale={stale||undefined} inert={stale}>
    {shown.partialMonth&&<p className="cin-fresh">Month in progress, up to {day(shown.today)}. Totals grow as meetings happen and outcomes are recorded.</p>}
-   <div className="ss-stats cin-stats">
+   <div className="ss-stats cin-stats bq-stats">
     <Stat label="Billable QBOs" value={fmt(shown.totals.total)} detail={own?'Your QBOs':shown.bySdr.filter(s=>s.sdrId!==null).length+' SDRs · '+shown.byClient.length+' clients'}/>
     <Stat label="Meetings shown" value={fmt(shown.totals.meetings)} detail="Prospect attended"/>
     <Stat label="NDA" value={fmt(shown.totals.ndas)}/>

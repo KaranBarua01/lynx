@@ -58,10 +58,12 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
   const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
   if(!hash||!role)return fail('Verified LYNX login required',401)
   const preview=params.get('preview'),managerParam=params.get('manager')
-  let viewer=viewers[role]
+  let viewer=viewers[role],owner:{id:string;name:string}|null=null
   if(preview!==null){
-   if(preview!=='ATL'&&preview!=='TL'||!managerParam||!validId(Number(managerParam))||!await currentLynxPreviewOwner(request,env))return fail('Verified owner preview required',403)
-   viewer=viewers[preview.toLowerCase()]
+   // ATL and TL previews name the manager to view as; the COE preview covers every COE-assigned client, so it takes none.
+   const shape=preview==='COE'?managerParam===null:(preview==='ATL'||preview==='TL')&&!!managerParam&&validId(Number(managerParam))
+   if(!shape||!(owner=await currentLynxPreviewOwner(request,env)))return fail('Verified owner preview required',403)
+   viewer=preview==='COE'?viewers.coe_tl:viewers[preview.toLowerCase()]
   }else if(managerParam!==null||!viewer)return fail('Verified SDR, SDR ATL, SDR TL or COE role required for this view',403)
   if(!env.injcoedb)return fail('QBO data unavailable',503)
   const db=env.injcoedb,today=ctToday(),month=params.get('month')??today.slice(0,7)
@@ -69,8 +71,9 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
   const limited=await rateLimit(env,hash);if(limited)return limited
   const {from,to}=monthWindow(month),coe=viewer.kind==='coe'||viewer.kind==='coe_lead'
   stage='actor'
-  const actor=await (preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(coe?coeActorSql:actorSql).bind(hash,viewer.role,viewer.role)).all<Row>()
-  if(!actor.success||actor.results.length!==1||!validId(actor.results[0].user_id))return fail('Verified employee required',403)
+  const coePreview=preview==='COE'
+  const actor=coePreview?{success:true,results:[{user_id:0}] as Row[]}:await (preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(coe?coeActorSql:actorSql).bind(hash,viewer.role,viewer.role)).all<Row>()
+  if(!actor.success||actor.results.length!==1||!coePreview&&!validId(actor.results[0].user_id))return fail('Verified employee required',403)
   const root=actor.results[0].user_id as number
   stage='records'
   const candidates=await db.prepare(candidateSql()).bind(from,to,from,to).all<CandidateRow>()
@@ -80,7 +83,7 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
   let inScope:(r:CandidateRow)=>boolean
   if(viewer.kind==='sdr')inScope=r=>r.sdr_user_id===root
   else if(coe){
-   const scope=viewer.kind==='coe'?researchClientScope({role:'coe',user_id:root},true):allCoeClientsScope({role:viewer.role.toLowerCase(),user_id:root})
+   const scope=viewer.kind==='coe'?researchClientScope({role:'coe',user_id:root},true):allCoeClientsScope({role:coePreview?'super_admin':viewer.role.toLowerCase(),user_id:root})
    const clients=await db.prepare(scope.sql).bind(...scope.params).all<Row>()
    if(!clients.success)return fail('COE client scope unavailable',503)
    const ids=new Set(clients.results.map(c=>Number(c.client_id)))
@@ -105,8 +108,8 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
   const scoped=rows.filter(inScope),billable=scoped.filter(r=>classify(r,today)==='billable')
   const records=billable.map(r=>toRecord(r)).sort((a,b)=>b.billableDate.localeCompare(a.billableDate)||a.client.localeCompare(b.client)||a.id.localeCompare(b.id))
   const awaiting=scoped.filter(r=>classify(r,today)==='awaiting').map(toAwaiting).sort((a,b)=>a.meetingDate.localeCompare(b.meetingDate)||a.id.localeCompare(b.id))
-  const name=await db.prepare(nameSql).bind(root).first<Row>()
-  return reply({ok:true,schema:BILLABLE_SCHEMA,role:viewer.role,preview:preview!==null,root:{id:root,name:typeof name?.display_name==='string'?name.display_name:null},
+  const name=coePreview?{display_name:owner?.name??null}:await db.prepare(nameSql).bind(root).first<Row>()
+  return reply({ok:true,schema:BILLABLE_SCHEMA,role:coePreview?'COE':viewer.role,preview:preview!==null,root:{id:root,name:typeof name?.display_name==='string'?name.display_name:null},
    month,from,to,today,partialMonth:to>=today,basis:MEETING_SHOW_MONTH,scope:scopeLabel[viewer.kind],
    awaiting:awaiting.length,awaitingMeetings:awaiting,records,...summarize(records)})
  }catch(e){logFailure(stage,e);return fail('QBO data unavailable. Nothing was inferred.',503)}

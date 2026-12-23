@@ -43,7 +43,8 @@ test('billable queries never read prospect contact fields',()=>{
 async function signedIn(slack,role,setup=''){
  const db=new DatabaseSync(':memory:'),token='x'.repeat(43),hash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex')
  db.exec(`CREATE TABLE lynx_otp_sessions(token_hash TEXT,public_id TEXT,revoked_ms INTEGER,idle_expires_ms INTEGER,absolute_expires_ms INTEGER);
- CREATE TABLE lynx_otp_identities(public_id TEXT,slack_member_id TEXT,display_name TEXT,role TEXT,active INTEGER,verified_at_utc TEXT);
+ CREATE TABLE lynx_otp_identities(public_id TEXT,slack_member_id TEXT,display_name TEXT,role TEXT,active INTEGER,verified_at_utc TEXT,verified_by TEXT);
+ CREATE TABLE lynx_admin_full_grants(public_id TEXT,revoked_at_utc TEXT);CREATE TABLE lynx_otp_access_grants(public_id TEXT,permission TEXT,revoked_at_utc TEXT);
  CREATE TABLE org_people(member_id TEXT,name TEXT,role TEXT,team TEXT,active INTEGER);
  CREATE TABLE user_registry(user_id INTEGER PRIMARY KEY,display_name TEXT,slack_member_id TEXT,employee_email TEXT,operational_active INTEGER,primary_role_code TEXT,operational_team TEXT);
  CREATE TABLE user_role_assignments(user_id INTEGER,operational_team TEXT,role_code TEXT,effective_from_utc TEXT,effective_to_utc TEXT);
@@ -78,7 +79,7 @@ async function signedIn(slack,role,setup=''){
  meeting(11,'U32',32,'Bolt','2026-12-02','2026-12-12','Show')
  if(setup)db.exec(setup)
  db.prepare('INSERT INTO lynx_otp_sessions VALUES(?,?,NULL,?,?)').run(hash,'me',Date.now()+6e5,Date.now()+12e5)
- db.prepare("INSERT INTO lynx_otp_identities VALUES('me',?,'Me',?,1,'2026-11-01')").run(slack,role)
+ db.prepare("INSERT INTO lynx_otp_identities VALUES('me',?,'Me',?,1,'2026-11-01','enrollment')").run(slack,role)
  const run=(sql,args)=>{assert.match(sql,/^\s*(SELECT|WITH)\b/i,'read only');return {success:true,results:db.prepare(sql).all(...args)}}
  const prepare=sql=>{const make=args=>({sql,args,bind:(...a)=>make(a),all:async()=>run(sql,args),first:async()=>run(sql,args).results[0]??null});return make([])}
  const env={LYNX_SLACK_OTP_ENABLED:'true',LYNX_OTP_HASH_SECRET:'h'.repeat(32),LYNX_OTP_DISPATCH_TOKEN:'d'.repeat(32),CHUCK_OTP_DELIVERY:{fetch(){}},LYNX_OTP_RATE_LIMITER:{limit:async()=>({success:true})},injcoedb:{prepare,batch:async list=>list.map(s=>run(s.sql,s.args))}}
@@ -143,4 +144,20 @@ test('the endpoint refuses other roles, bad months and unexpected queries',async
 test('the SDR workspace opens one page at a time, kept in ?view=',()=>{
  assert.deepEqual(SDR_PAGES.map(p=>p.id),['allocation','sagi-calls','production','execution','billable'])
  assert.equal(sdrPage(null),'production');assert.equal(sdrPage('billable'),'billable');assert.equal(sdrPage('nope'),'production')
+})
+
+test('the Super Admin owner previews COE without a manager and sees every COE-assigned client',async()=>{
+ const ownerSetup="INSERT INTO org_people VALUES('U0AVDCE4CNB','Karan','ADMIN','Management',1);INSERT INTO lynx_admin_full_grants VALUES('me',NULL);INSERT INTO lynx_otp_access_grants VALUES('me','lynx.admin',NULL)"
+ const owner=await signedIn('U0AVDCE4CNB','super_admin',ownerSetup);try{
+  const {status,body}=await owner.open('?month=2026-12&preview=COE');assert.equal(status,200,JSON.stringify(body))
+  assert.deepEqual(ids(body),['1','3','4','5','10','11']);assert.equal(body.scope,'All COE-assigned clients');assert.equal(body.role,'COE');assert.equal(body.preview,true);assert.equal(body.root.name,'Me','the verified owner, from their own login')
+  assert.equal((await owner.open('?month=2026-12&preview=COE&manager=42')).status,403,'the COE preview takes no manager')
+  assert.equal((await owner.open('?month=2026-12&preview=TL')).status,403,'TL and ATL previews still need a manager')
+  assert.equal((await owner.open('?month=2026-12&preview=SDR')).status,403)
+  assert.deepEqual(ids((await owner.open('?month=2026-12&preview=TL&manager=10')).body),['1','3','4','5','10','11'])
+ }finally{owner.db.close()}
+ const notOwner=await signedIn('U0BGWJ4LFBM','super_admin',ownerSetup.replaceAll('U0AVDCE4CNB','U0BGWJ4LFBM'));try{
+  assert.equal((await notOwner.open('?month=2026-12&preview=COE')).status,403,'only the owner may preview')
+ }finally{notOwner.db.close()}
+ const coeAtl=await signedIn('U42','coe_atl');try{assert.equal((await coeAtl.open('?month=2026-12&preview=COE')).status,403,'a COE ATL cannot use the owner preview')}finally{coeAtl.db.close()}
 })

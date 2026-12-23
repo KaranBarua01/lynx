@@ -93,3 +93,4 @@
 .cin-results[data-stale]{opacity:.45}
 .cin-updating{margin:6px 0 10px;font-size:12px;font-weight:600;color:var(--og-text)}
 @media(prefers-reduced-motion:reduce){.cin-results{transition:none}}
+.cin-root .bq-stats{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}

@@ -276,11 +276,12 @@ try{
  await authenticateFixture({rejectFirst:true})
  await page.waitForURL('**/story/workspace')
  await page.getByRole('heading',{name:'My Workspace',exact:true}).waitFor()
- // The SDR workspace is five pages, one at a time, kept in ?view= (My QBOs by default).
- const sdrRail=page.getByRole('complementary',{name:'SDR navigation'})
- const openSdrPage=async(name,view)=>{await sdrRail.getByRole('link',{name,exact:true}).click();await page.waitForURL(u=>u.searchParams.get('view')===view)}
- assert.deepEqual(await sdrRail.getByRole('link').allInnerTexts(),['Call Allocation','SAGI Calls','My QBOs','Meeting execution','Billable QBOs'])
- assert.equal(await sdrRail.getByRole('link',{name:'My QBOs',exact:true}).getAttribute('aria-current'),'page')
+ // The SDR workspace uses the SDR TL's numbered top tabs: one page at a time, kept in ?view= (My QBOs by default).
+ const sdrTabs=page.getByRole('navigation',{name:'SDR workspaces'}),sdrTab=name=>sdrTabs.getByRole('button',{name:new RegExp('^\\d\\d\\s*'+name+'$')})
+ const openSdrPage=async(name,view)=>{await sdrTab(name).click();await page.waitForURL(u=>u.searchParams.get('view')===view);await sdrTabs.locator('button[aria-current="page"]',{hasText:name}).waitFor()}
+ assert.deepEqual((await sdrTabs.getByRole('button').allInnerTexts()).map(t=>t.replace(/\s+/g,' ').trim().replace(/^(\d\d) ?/,'$1 ')),['01 Call Allocation','02 SAGI Calls','03 My QBOs','04 Meeting execution','05 Billable QBOs'])
+ assert.equal(await sdrTab('My QBOs').getAttribute('aria-current'),'page')
+ assert.equal(await page.getByRole('complementary',{name:'SDR navigation'}).count(),0,'no side rail; top tabs like the SDR TL')
  await openSdrPage('Call Allocation','allocation')
  const ownAllocation=page.getByRole('region',{name:'Call allocation'})
  await ownAllocation.getByRole('table',{name:'Daily allocated calls'}).waitFor()

@@ -1,4 +1,4 @@
-/** SDR workspace pages, one at a time like the ATL and TL workspaces; the open page lives in ?view=. */
+/** SDR workspace pages: a numbered top tab bar like the SDR TL workspace, one page at a time; the open page lives in ?view=. */
 export const SDR_PAGES=[{id:'allocation',title:'Call Allocation',description:'Your call allocation for the day.'},{id:'sagi-calls',title:'SAGI Calls',description:'Your own SAGI calls, with your team’s average for comparison.'},{id:'production',title:'My QBOs',description:'Performance, production pace and client contribution.'},{id:'execution',title:'Meeting execution',description:'Your meetings and your cluster’s, with follow-ups and reschedules through CHUCK.'},{id:'billable',title:'Billable QBOs',description:'Your Meeting Shows, NDAs and RFQs, by month.'}] as const
 export type SdrPage=typeof SDR_PAGES[number]['id']
 export const sdrPage=(raw:string|null):SdrPage=>SDR_PAGES.find(p=>p.id===raw)?.id??'production'
