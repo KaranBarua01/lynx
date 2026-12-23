@@ -80,6 +80,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
  const [edited,setEdited]=useState(false);
  const [step,setStep]=useState<Step>('setup'),[job,setJob]=useState<Job|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
  const [pending,setPending]=useState<PendingClean[]>(()=>readPending());
+ const [cleanedKey,setCleanedKey]=useState<string|null>(null);
  const [saved,setSaved]=useState<SavedSheet|null>(null),[sheetName,setSheetName]=useState(''),[listReload,setListReload]=useState(0);
  const completing=useRef(new Set<string>());
 
@@ -173,10 +174,11 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
    const form=new FormData();
    form.set('raw',edited||excluded.size?new File([sheetToXlsx(sheet,excluded)],rawFile.name.replace(/\.[^.]+$/,'')+'.xlsx'):rawFile);
    form.set('mapping',mapFile);form.set('clientId',clientId);form.set('emailPercentage',emailPct.trim());form.set('manufacturingProcess',process.trim());
+   const key=contactsKey(sheet.headers,sheet.rows,excluded);
    const d=await api<{job:Job}>('start',{method:'POST',body:form});setJob(d.job);setStep('cleaning');
    const done=await poll(d.job.jobId);
    if(done.status==='FAILED'){setError(done.error||'Cleaning failed.');setStep('sheet');return}
-   setStep('ready');
+   setCleanedKey(key);setStep('ready');
   }catch(err){setError(err instanceof Error?err.message:'Cleaning failed.')}finally{setBusy(false)}
  };
 
@@ -212,6 +214,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   setSheet(r.sheet);setRawFile(new File([sheetToXlsx(r.sheet)],'company-list-contacts.xlsx'));setExcluded(new Set());setEdited(true);setStep('sheet');
   setNotice(contactSourceLine(r.sheet,r.creditsUsed)+'. Ready to check.'+(r.seamlessWaiting?' '+r.seamlessWaiting+(r.seamlessWaiting===1?' company is':' companies are')+' waiting for Seamless.':''));
  };
+ const stale=!!job&&!!cleanedKey&&!!sheet&&contactsKey(sheet.headers,sheet.rows,excluded)!==cleanedKey;
  const reset=()=>{setStep('setup');setOutcomes([]);setJob(null);setSheet(null);setRawFile(null);setMapFile(null);setSaved(null);setSheetName('');setNotice('');setError('');setListReload(n=>n+1)};
 
  const cleanSettings=()=><>
@@ -247,13 +250,15 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   <div className="min-w-0 space-y-4">
   {step==='companies'&&<CompanyListContacts key={saved?.sheetId??'new'} clientId={Number(clientId)} campaignId={campaignId} saved={saved} onSaved={s=>setSaved(s)} onReady={applyContacts}/>}
   {outcomes.length>0&&(step==='companies'||step==='sheet')&&<details open className={panel}><summary className="text-sm font-semibold">Company results ({outcomes.length})</summary><ul className="text-xs space-y-1">{outcomes.map((o,i)=><li key={i}><strong>{o.company||o.domain||'(no name)'}</strong> · {o.domain||'no website'} · <span className={/skipped|waiting|failed/i.test(o.note)?'text-rose-700':''}>{o.note}</span></li>)}</ul></details>}
+  {step==='sheet'&&sheet&&job&&job.status!=='QUEUED'&&(stale?<p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" data-stale-output>The cleaned output ({job.summary?.workbookFileName||'last clean'}) is out of date: this sheet changed after cleaning. Clean again before saving.</p>
+   :<p className="text-xs">This sheet has a cleaned output that is still current. <button className={btn} type="button" onClick={()=>setStep(job.status==='SAVED'?'saved':'ready')}>View the cleaned result</button></p>)}
   {step==='sheet'&&sheet&&<NextAction text={<>{contactSourceLine(sheet,saved?.contacts?.creditsUsed??null)}. Check and edit the combined sheet, then clean it.</>}>
    <button className="ss-primary" type="button" disabled={busy||!sheet.rows.length||sheet.rows.length===excluded.size||sheetSave==='saving'} onClick={()=>void runClean()}><Upload size={14}/>{busy?'Uploading…':'Clean with CHUCK →'}</button>
   </NextAction>}
   {step==='sheet'&&sheet&&source==='list'&&<div className={panel+' grid gap-3 sm:grid-cols-3'}>{cleanSettings()}<label className="grid gap-1 text-xs">AI Domain Mapping file<input className={field} type="file" accept={ACCEPTED_CLEANER_FILES} onChange={e=>setMapFile(e.target.files?.[0]||null)}/></label></div>}
   {step==='sheet'&&sheet&&<div className={panel}>
    {saved&&<p className="text-xs text-muted-foreground">One combined sheet: contacts from our data and from Seamless together. Edits save to "{saved.name}" so you can come back; Clean always runs on this edited sheet.</p>}
-   <CoeSheetEditor state={{sheet,excluded}} onChange={n=>{setSheet(n.sheet);setExcluded(n.excluded);setEdited(true)}} fileLabel={(saved?saved.name:rawFile?.name)||'sheet'} status={saved?sheetSaveLabel():null}/>
+   <CoeSheetEditor credits={saved?.contacts?.creditsUsed??null} state={{sheet,excluded}} onChange={n=>{setSheet(n.sheet);setExcluded(n.excluded);setEdited(true)}} fileLabel={(saved?saved.name:rawFile?.name)||'sheet'} status={saved?sheetSaveLabel():null}/>
    {sheetSave==='conflict'&&<p role="alert" className="ss-error">Someone else changed this sheet. <button className={btn} type="button" onClick={()=>saved&&void openSaved(saved.sheetId)}>Reload it</button></p>}
    <p className="text-xs text-muted-foreground">These are quick checks only. CHUCK's Cleaner still applies every removal rule.</p>
    {saved&&<div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={busy} onClick={()=>setStep('companies')}>Back to the company list</button></div>}
@@ -261,7 +266,8 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
   </div>}
   </div></div>
   {step==='cleaning'&&<div className={panel}><p role="status"><RefreshCw size={14} className="inline animate-spin"/> Cleaning with CHUCK… this usually takes under a minute.</p></div>}
-  {step==='ready'&&s&&job&&<NextAction text={<>Cleaned: {s.callRows} CALL_DATA and {s.emailRows} EMAIL_DATA rows{job.rowAccounting?.droppedRows?' · '+job.rowAccounting.droppedRows+' dropped (reasons below)':''}. Review, then save.</>}><button className="ss-primary" type="button" disabled={busy} onClick={()=>void save()}>{busy?'Saving…':'Save final sheet →'}</button></NextAction>}
+  {step==='ready'&&s&&job&&<NextAction text={<>Cleaned: {s.callRows} CALL_DATA and {s.emailRows} EMAIL_DATA rows{job.rowAccounting?.droppedRows?' · '+job.rowAccounting.droppedRows+' dropped (reasons below)':''}. Review, then save.</>}><button className="ss-primary" type="button" disabled={busy||stale} onClick={()=>void save()}>{busy?'Saving…':'Save final sheet →'}</button></NextAction>}
+  {(step==='ready'||step==='saved')&&stale&&<p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" data-stale-output>Out of date: the sheet changed after this clean. Go back to the combined sheet and clean again; this output can't be saved as current.</p>}
   {step==='saved'&&s&&job&&<NextAction text={<>Saved. #new_sheet has it{campaignId?' and the campaign task updates':''}. Hand-off to SDRs <span className="ml-1 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold uppercase text-violet-800">coming later</span></>}><a className="ss-primary" href={'/api/coe-cleaner/file?job='+encodeURIComponent(job.jobId)+'&kind=xlsx'}><Download size={14}/>Download final sheet</a></NextAction>}
   {(step==='ready'||step==='saved')&&s&&job&&<div className={panel}>
    <h3 className="font-semibold">{s.client} · {s.campaign} · {s.tag}</h3>
@@ -274,7 +280,7 @@ export function StoryCoeCleaner({prefill}:{prefill:CleanerPrefill|null}){
    {sheet&&<p className="text-xs"><button className={btn} type="button" onClick={()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([sheetToXlsx(sheet,excluded)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));a.download=((saved?.name||'combined-sheet').replace(/[^A-Za-z0-9 _-]+/g,'').trim()||'combined-sheet')+' - combined.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}}><Download size={14}/>Combined sheet (ours + Seamless, before cleaning)</button></p>}
    {s.warnings.length>0&&<ul className="list-disc pl-5 text-xs text-amber-700">{s.warnings.map(w=><li key={w}>{w}</li>)}</ul>}
    <div className="flex flex-wrap gap-2"><a className={btn} href={'/api/coe-cleaner/file?job='+encodeURIComponent(job.jobId)+'&kind=xlsx'}><Download size={14}/>{s.workbookFileName}</a><a className={btn} href={'/api/coe-cleaner/file?job='+encodeURIComponent(job.jobId)+'&kind=csv'}><Download size={14}/>{s.csvFileName}</a></div>
-   {step==='ready'&&<><p className="text-xs text-muted-foreground">Save posts the result to #new_sheet, adds it to the COE database{campaignId?' and completes the campaign task':''}, the same as "Send Notification to Team" in Slack.</p><div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={busy} onClick={()=>{setStep('sheet');setJob(null)}}>Back to the combined sheet</button></div></>}
+   {step==='ready'&&<><p className="text-xs text-muted-foreground">Save posts the result to #new_sheet, adds it to the COE database{campaignId?' and completes the campaign task':''}, the same as "Send Notification to Team" in Slack.</p><div className="flex flex-wrap gap-2"><button className={btn} type="button" disabled={busy} onClick={()=>setStep('sheet')}>Back to the combined sheet</button></div></>}
    {step==='saved'&&<p className="text-xs">Saved{job.import?.status==='COMPLETED'?' · in the COE database as workbook #'+(job.import.canonicalWorkbookId??'—'):' · adding to the COE database…'}</p>}
   </div>}
   {pending.some(p=>p.campaignId&&(!p.done||p.error))&&<div className={panel}><h3 className="font-semibold text-sm">Campaign updates</h3><ul className="text-xs space-y-1">{pending.filter(p=>p.campaignId&&(!p.done||p.error)).map(p=><li key={p.jobId}>{p.campaignId}: {p.error?<span className="text-rose-700">{p.error} <button className={btn} type="button" onClick={()=>{const next=mergePending(readPending(),{...p,error:''});writePending(next);setPending(next)}}>Retry</button></span>:'waiting for the COE database import…'}</li>)}</ul></div>}

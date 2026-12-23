@@ -254,23 +254,6 @@ export function sortSheet(s:SheetState,column:number,dir:1|-1):SheetState{
  const order=s.sheet.rows.map((_,i)=>i).sort(cmp)
  return {sheet:{...s.sheet,rows:order.map(i=>s.sheet.rows[i])},excluded:remap(s.excluded,order)}
 }
-/** Empty cells in a column take the value above them. */
-export function fillDown(sheet:Sheet,column:number):{sheet:Sheet;count:number}{
- let last:Cell='',count=0
- const rows=sheet.rows.map(r=>{const v=r[column];if(text(v)){last=v;return r}if(text(last)===''){return r}count++;const n=r.slice();n[column]=last;return n})
- return {sheet:{...sheet,rows},count}
-}
-/** Rows whose visible text contains the query, in one column or any. */
-export function filterRows(sheet:Sheet,query:string,column=-1):number[]{
- const q=query.trim().toLowerCase()
- const seen=(v:Cell|undefined)=>{const t=text(v);return (t+' '+(SOURCE_LABEL[t]??'')).toLowerCase()}
- return sheet.rows.map((_,i)=>i).filter(i=>!q||(column>=0?seen(sheet.rows[i][column]).includes(q):sheet.rows[i].some(v=>seen(v).includes(q))))
-}
-export function addRow(s:SheetState):SheetState{return {sheet:{...s.sheet,rows:[...s.sheet.rows,s.sheet.headers.map(()=>'')]},excluded:new Set(s.excluded)}}
-export function deleteRows(s:SheetState,rows:ReadonlySet<number>):SheetState{
- const order=s.sheet.rows.map((_,i)=>i).filter(i=>!rows.has(i))
- return {sheet:{...s.sheet,rows:order.map(i=>s.sheet.rows[i])},excluded:remap(s.excluded,order)}
-}
 /** Append rows from another sheet (pasted or imported), matching columns by header name;
  * columns the current sheet lacks are dropped. */
 export function appendSheet(sheet:Sheet,other:Sheet):{sheet:Sheet;count:number;unmatched:string[]}{
@@ -280,14 +263,6 @@ export function appendSheet(sheet:Sheet,other:Sheet):{sheet:Sheet;count:number;u
  const unmatched=matched?other.headers.filter(h=>h&&!sheet.headers.some(s=>norm(s)===norm(h))):[]
  return {sheet:{...sheet,rows:[...sheet.rows,...rows]},count:rows.length,unmatched}
 }
-/** Tab-separated text from Excel or Google Sheets; a first line that names columns is used as headers. */
-export function pastedSheet(sheet:Sheet,textValue:string):Sheet{
- const lines=String(textValue??'').replace(/\r/g,'').split('\n').filter(l=>l.trim()).map(l=>l.split('\t'))
- if(!lines.length)return {...sheet,rows:[]}
- const named=lines[0].filter(c=>sheet.headers.some(h=>norm(h)===norm(c))).length>=2
- return named?{name:sheet.name,headers:lines[0],rows:lines.slice(1)}:{name:sheet.name,headers:sheet.headers,rows:lines}
-}
-
 /** A comparable fingerprint of a combined sheet, normalized the way CHUCK stores it
  * (trimmed text, at most 40 columns and 500 characters a cell). */
 export function contactsKey(headers:readonly string[],rows:readonly Cell[][],excluded:Iterable<number>=[]):string{
