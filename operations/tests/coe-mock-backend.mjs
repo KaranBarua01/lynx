@@ -61,7 +61,7 @@ export function coeBackend({ role = 'coe', contacts = 0, companies = 0, superAdm
     if (p === '/api/coe-cleaner/contact-lists/save') {
       const l = state.lists[body.listId]
       if (state.failSaves) { state.failSaves--; return [503, { ok: false, error: 'Service unavailable' }] }
-      if (state.conflictOnce) { state.conflictOnce = false; l.version++ }
+      if (state.conflictOnce) { state.conflictOnce = false; l.version++; l.rows = l.rows.map((r, i) => i ? r : r.map((v, c) => c === col('Contact City') ? 'Changed elsewhere' : v)) }
       if (body.expectedVersion !== l.version) return [409, { ok: false, error: 'Someone else saved this contact list. Reload it before continuing.' }]
       for (const k of ['name', 'campaignId', 'deliveryId', 'headers', 'rows', 'excluded', 'sourceCompanyListIds']) if (body.patch[k] !== undefined) l[k] = body.patch[k]
       if (body.patch.rows !== undefined && body.patch.excluded === undefined) l.excluded = []

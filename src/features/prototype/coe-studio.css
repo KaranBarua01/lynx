@@ -133,7 +133,7 @@
 .cx-pick .cx-btn{height:34px;border-radius:9px;font-size:12px;padding:6px 11px;font-weight:550}
 .cx-pick .cx-push{margin-left:auto}
 .cx-save{font-size:12px;color:var(--og-success-text);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.cx-save[data-state=dirty],.cx-save[data-state=saving]{color:var(--cx-muted)}.cx-save[data-state=error],.cx-save[data-state=conflict]{color:var(--og-danger-text);font-weight:650}
+.cx-save[data-state=dirty],.cx-save[data-state=saving]{color:var(--cx-muted)}.cx-save[data-state=error],.cx-save[data-state=conflict]{color:var(--og-danger-text);font-weight:650;flex:none;overflow:visible}
 .cx-book{position:relative;display:flex;flex-direction:column;background:var(--cx-paper);border:1px solid var(--cx-edge);border-radius:17px;overflow:hidden;min-height:0;min-width:0;box-shadow:0 3px 9px color-mix(in srgb,var(--og-text) 2%,transparent)}
 .cx-research-page .cx-book{flex:1}
 .cx-book-head{display:flex;align-items:center;gap:6px;padding:9px 13px;flex-wrap:nowrap;min-width:0}

@@ -81,6 +81,8 @@ export function CoeSheetEditor({kind,state,onChange,maxRows,readOnly=false,prefs
   apply({sheet:guard(r.sheet),excluded},'Pasted '+plural(r.written,'cell')+(r.added?', '+plural(r.added,'new row'):'')+'.'+(skipped?' Columns past the last one were left out.':'')+(locked?' Source is set by LYNX and was kept.':'')+' Ctrl+Z undoes it.');
   grid.current?.select({r0:at.r,c0:at.c,r1:at.r+fill.length-1,c1:Math.min(cols.length-1,at.c+Math.max(...fill.map(l=>l.length))-1)});
  };
+ // Blur fires before the next render, so what was typed in the value bar is saved once or dropped.
+ const typed=useRef(false),saveBar=()=>{if(!typed.current)return;typed.current=false;if(bar!==value)editAt(focus,bar)};
  const copyText=()=>{const a=area();return a?rectToTsv(sheet,rows,cols,a):''};
  const clear=(label='Cleared')=>{const a=area();if(!a||readOnly)return;apply({sheet:guard(clearRect(sheet,rows,cols,a)),excluded},label+' '+plural((a.r1-a.r0+1)*(a.c1-a.c0+1),'cell')+'.')};
  const fill=(dir:'down'|'right')=>{const a=area();if(!a||readOnly)return;const next=(dir==='down'?fillDownRect:fillRightRect)(sheet,rows,cols,a);if(next!==sheet)apply({sheet:guard(next),excluded},dir==='down'?'Filled down.':'Filled right.')};
@@ -156,8 +158,8 @@ export function CoeSheetEditor({kind,state,onChange,maxRows,readOnly=false,prefs
   </div>
   <div className="cx-ranges cx-fx">
    <button type="button" aria-label={compact?'Show the toolbar':'Hide the toolbar'} aria-pressed={compact} title={compact?'Show the toolbar':'Hide the toolbar'} onClick={()=>setCompact(!compact)}>☰</button><strong aria-label="Active cell">{cellName(focus)}</strong><i aria-hidden="true">fx</i>
-   <input aria-label={'Value of '+cellName(focus)} value={bar} maxLength={500} disabled={readOnly||protectedCols.has(cols[focus.c])} onChange={e=>setBar(e.target.value)}
-    onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(bar!==value)editAt(focus,bar);grid.current?.select({r0:focus.r+1,c0:focus.c,r1:focus.r+1,c1:focus.c});grid.current?.focus()}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setBar(value);grid.current?.focus()}}} onBlur={()=>{if(bar!==value)editAt(focus,bar)}}/>
+   <input aria-label={'Value of '+cellName(focus)} value={bar} maxLength={500} disabled={readOnly||protectedCols.has(cols[focus.c])} onChange={e=>{typed.current=true;setBar(e.target.value)}}
+    onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();saveBar();grid.current?.select({r0:focus.r+1,c0:focus.c,r1:focus.r+1,c1:focus.c});grid.current?.focus()}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();typed.current=false;setBar(value);grid.current?.focus()}}} onBlur={saveBar}/>
    <button type="button" data-expand aria-pressed={expanded} title={expanded?'Back to the workspace (Esc)':'Use the whole window'} onClick={()=>expand(!expanded)}>{expanded?'↙ Exit':'⤢ Expand'}</button>
   </div>
   {panel==='find'&&<form className="cx-panelrow" aria-label="Find and replace" onSubmit={e=>{e.preventDefault();if(!find||readOnly)return;const r=findReplace(sheet,find,replace,findCol);if(r.count)apply({sheet:guard(r.sheet),excluded},plural(r.count,'match','matches')+' replaced.');else setNote('No matches.')}}>

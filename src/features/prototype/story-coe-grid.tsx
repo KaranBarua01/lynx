@@ -46,7 +46,7 @@ export const CoeGrid=forwardRef<GridHandle,Props>(function CoeGrid(p,ref){
  },[order,widths,sheet.headers,extras,view.width,frozen]);
 
  useLayoutEffect(()=>{const el=box.current;if(!el)return;const measure=()=>setView(v=>({...v,height:el.clientHeight,width:el.clientWidth}));measure();const ro=new ResizeObserver(measure);ro.observe(el);return()=>ro.disconnect()},[]);
- useEffect(()=>{p.onSelection(focus,rect)},[rect]);// eslint-disable-line react-hooks/exhaustive-deps
+ useLayoutEffect(()=>{p.onSelection(focus,rect)},[rect]);// eslint-disable-line react-hooks/exhaustive-deps
  useEffect(()=>{if(focus.r>maxR||focus.c>maxC||anchor.r>maxR||anchor.c>maxC){setFocus(clamp(focus));setAnchor(clamp(anchor))}},[maxR,maxC]);// eslint-disable-line react-hooks/exhaustive-deps
  useLayoutEffect(()=>{if(editing!==null&&document.activeElement!==input.current)input.current?.focus({preventScroll:true})},[editing]);
 
@@ -61,8 +61,11 @@ export const CoeGrid=forwardRef<GridHandle,Props>(function CoeGrid(p,ref){
 
  const value=(at:Pos)=>rows[at.r]!=null?text(sheet.rows[rows[at.r]]?.[order[at.c]]):'';
  const locked=(c:number)=>p.readOnly||protectedCols.has(order[c]);
- const startEdit=(initial?:string)=>{if(!order.length)return;if(p.readOnly){p.onNote('This list is read only.');return}if(locked(focus.c)){p.onNote(sheet.headers[order[focus.c]]+' is set by LYNX and cannot be edited.');return}setEditing(initial??value(focus))};
- const commit=(next?:Pos)=>{const v=editing;setEditing(null);if(v!==null&&v!==value(focus))p.onEdit(focus,v);if(next)move(next);refocus()};
+ const startEdit=(initial?:string)=>{if(!order.length)return;if(p.readOnly){p.onNote('This list is read only.');return}if(locked(focus.c)){p.onNote(sheet.headers[order[focus.c]]+' is set by LYNX and cannot be edited.');return}open.current=true;setEditing(initial??value(focus))};
+ // Moving the focus out of the cell fires blur before React renders again, so an edit ends once: saved or cancelled.
+ const open=useRef(false);
+ const end=(save:boolean)=>{if(!open.current)return;open.current=false;const v=editing;setEditing(null);if(save&&v!==null&&v!==value(focus))p.onEdit(focus,v)};
+ const commit=(next?:Pos)=>{end(true);if(next)move(next);refocus()};
  const selectAll=()=>{setAnchor({r:0,c:0});setFocus({r:Math.max(0,rows.length-1),c:maxC})};
  const onKey=(e:ReactKeyboardEvent<HTMLDivElement>)=>{
   if(editing!==null||e.target!==e.currentTarget)return;
@@ -122,7 +125,7 @@ export const CoeGrid=forwardRef<GridHandle,Props>(function CoeGrid(p,ref){
    onMouseDown={e=>{if(e.button===2){if(!sel){setAnchor({r,c});setFocus({r,c})}return}if(e.button!==0||(isFocus&&editing!==null))return;e.preventDefault();if(editing!==null)commit();refocus();if(e.shiftKey)setFocus({r,c});else{setAnchor({r,c});setFocus({r,c})}selecting.current=true}}
    onMouseEnter={()=>{if(selecting.current)setFocus({r,c})}} onDoubleClick={()=>{if(editing===null)startEdit()}}>
    {isFocus&&editing!==null?<input ref={input} className="cx-celledit" aria-label={'Edit '+cellName({r,c})} value={editing} maxLength={500} onFocus={e=>{const n=e.currentTarget.value.length;e.currentTarget.setSelectionRange(n,n)}} onChange={e=>setEditing(e.target.value)}
-     onKeyDown={e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();commit({r:r+(e.shiftKey?-1:1),c})}else if(e.key==='Tab'){e.preventDefault();commit({r,c:c+(e.shiftKey?-1:1)})}else if(e.key==='Escape'){e.preventDefault();setEditing(null);refocus()}}} onBlur={()=>{if(editing!==null){const v=editing;setEditing(null);if(v!==value(focus))p.onEdit(focus,v)}}}/>
+     onKeyDown={e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();commit({r:r+(e.shiftKey?-1:1),c})}else if(e.key==='Tab'){e.preventDefault();commit({r,c:c+(e.shiftKey?-1:1)})}else if(e.key==='Escape'){e.preventDefault();end(false);refocus()}}} onBlur={()=>end(true)}/>
    :h==='Source'&&v?<span className={'cx-badge'+(v==='COE Master'?' ours':'')}>{SOURCE_LABEL[v]??v}</span>:v}
   </span>};
 

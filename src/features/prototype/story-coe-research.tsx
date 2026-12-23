@@ -23,6 +23,8 @@ export function SaveLine({status,readOnly,onRetry,onReview}:{status:SaveStatus|n
  const {state,at,error}=status;
  return <span className="cx-save" role="status" data-state={state} title={error||undefined}>{state==='saved'?'✓ Saved '+(at?clock(at):''):state==='saving'?'Saving…':state==='dirty'?'Unsaved changes':state==='conflict'?<>Changed by someone else <button type="button" className="cx-link" onClick={onReview}>Review</button></>:<>Not saved <button type="button" className="cx-link" onClick={onRetry}>Retry</button></>}</span>;
 }
+/** Drafts already saved as their own list after a conflict: leaving the old list loses nothing. */
+const kept=new WeakSet<object>();
 /** Two people changed one list. Nothing is overwritten: keep mine as a new list, or take theirs. */
 export function ConflictDialog({open,onOpen,onClose}:{open:OpenList<StoredList>;onOpen:OpenRequest;onClose:()=>void}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),{record}=open;
@@ -30,7 +32,7 @@ export function ConflictDialog({open,onOpen,onClose}:{open:OpenList<StoredList>;
   try{
    const ref:ListRef=isContacts(record)?{kind:'contacts',id:(await createContactList({clientId:record.clientId,name,campaignId:record.campaignId||undefined,headers:d.sheet.headers,rows:s.rows,excluded:s.excluded,sourceCompanyListIds:d.links})).listId}
     :{kind:'companies',id:(await createSheet({clientId:record.clientId,name,campaignId:record.campaignId||undefined,headers:d.sheet.headers,companies:s.rows.map(r=>r.map(v=>String(v??'')))})).sheetId};
-   onClose();onOpen(ref,{message:'Your version is saved as its own list. The other version is unchanged in "'+record.name+'".'});
+   kept.add(d);onClose();onOpen(ref,{message:'Your version is saved as its own list. The other version is unchanged in "'+record.name+'".'});
   }catch(e){setError(e instanceof Error?e.message:'Could not save your version');setBusy(false)}};
  return <Dialog label="List changed elsewhere" title="Someone else changed this list" subtitle={record.name} busy={busy} onClose={onClose} mark={{'data-conflict':''}}>
   {error&&<p role="alert" className="cx-alert">{error}</p>}
@@ -40,7 +42,7 @@ export function ConflictDialog({open,onOpen,onClose}:{open:OpenList<StoredList>;
 }
 /** True when it is safe to leave the open list, after sending its last edits. */
 export async function settleList(open:OpenList<StoredList>|null):Promise<boolean>{
- if(!open||open.status.state==='saved'||await open.flush())return true;
+ if(!open||open.status.state==='saved'||kept.has(open.current())||await open.flush())return true;
  return window.confirm('The latest edits to "'+open.draft.name+'" are not saved'+(open.status.error?' ('+open.status.error+')':'')+'. Leave and lose them?');
 }
 
