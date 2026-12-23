@@ -89,3 +89,7 @@
 .cin-disps .cin-num{display:flex;justify-content:flex-end;gap:8px}
 .cin-disps em{font-style:normal;color:var(--og-muted);min-width:42px;text-align:right}
 @media(max-width:980px){.cin-grid2{grid-template-columns:1fr}}
+.cin-results{transition:opacity .15s ease}
+.cin-results[data-stale]{opacity:.45}
+.cin-updating{margin:6px 0 10px;font-size:12px;font-weight:600;color:var(--og-text)}
+@media(prefers-reduced-motion:reduce){.cin-results{transition:none}}

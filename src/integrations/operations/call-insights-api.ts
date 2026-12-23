@@ -5,11 +5,12 @@ import {actorSql,directorySql} from './call-allocation-api.ts'
 import {datedDirectorySql,datedHierarchySql,datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {ctToday} from './prototype.ts'
-import {BLANK_DISPOSITION_SQL,CONNECTED_SQL,CONVERSATION_OVER_SECONDS,DISPOSITION_KEY_SQL,NOT_CONNECTED_SQL,WRONG_NUMBER_SQL} from '../../features/prototype/sagi-disposition-outcomes.ts'
-import {buildCallInsights,busiestWindows,withBusiestDispositions,teamAverage,teamCallerNames,chicagoDayWindow,dayRange,shiftDay,validDay,type BusiestDispositionRow,type CallInsights,type DispositionRow,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
+import {CONNECTED_SQL} from '../../features/prototype/sagi-disposition-outcomes.ts'
+import {LENGTH_BAND_SQL,readSlots,slotToCallRow,unpackMinutes,type PackedMinutes,type SlotRow} from '../../features/prototype/sagi-call-slots.ts'
+import {buildCallInsights,busiestMinuteWindows,withBusiestMinutes,teamAverage,teamCallerNames,chicagoDayWindow,dayRange,shiftDay,validDay,CALL_INSIGHTS_SCHEMA,type CallInsights,type Employee,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
 
 export const CALL_INSIGHTS_PATH='/api/lynx-call-insights'
-export const MINUTE_ROW_LIMIT=150000
+export const SLOT_ROW_LIMIT=60000
 /** Longest selectable range, in US Central days. */
 export const MAX_RANGE_DAYS=31
 type Row=Record<string,unknown>
@@ -20,46 +21,26 @@ const validId=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger
 export const utcStamp=(v:unknown)=>typeof v!=='string'||!v?null:/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(v)?v.replace(' ','T')+'Z':v
 
 const windowSql="call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<?"
-// Explicit columns only; outcomes follow the disposition rules in sagi-disposition-outcomes.ts.
-// Prospect contact fields, notes and recordings are never selected.
-export const minuteSql="SELECT sdr_name,substr(started_at_utc,1,16) minute_utc,direction,workspace_label,COUNT(*) calls,"+
- "SUM(CASE WHEN "+CONNECTED_SQL+" THEN 1 ELSE 0 END) connected,"+
- "SUM(CASE WHEN "+CONNECTED_SQL+" AND duration_seconds>"+CONVERSATION_OVER_SECONDS+" THEN 1 ELSE 0 END) conversations,"+
- "SUM(CASE WHEN "+CONNECTED_SQL+" THEN coalesce(duration_seconds,0) ELSE 0 END) talk_seconds,"+
- "SUM(CASE WHEN "+CONNECTED_SQL+" AND duration_seconds IS NULL THEN 1 ELSE 0 END) talk_unknown,"+
- "SUM(CASE WHEN call_status IS NULL THEN 1 ELSE 0 END) status_unknown,"+
- "SUM(CASE WHEN "+WRONG_NUMBER_SQL+" THEN 1 ELSE 0 END) wrong_numbers,"+
- "SUM(CASE WHEN call_status='completed' THEN 1 ELSE 0 END) answered,"+
- "SUM(CASE WHEN "+BLANK_DISPOSITION_SQL+" THEN 1 ELSE 0 END) blank,"+
- "SUM(CASE WHEN "+NOT_CONNECTED_SQL+" AND NOT "+BLANK_DISPOSITION_SQL+" AND duration_seconds>"+CONVERSATION_OVER_SECONDS+" THEN 1 ELSE 0 END) long_not_connected,"+
- "SUM(CASE WHEN NOT "+CONNECTED_SQL+" AND NOT "+WRONG_NUMBER_SQL+" AND NOT "+NOT_CONNECTED_SQL+" THEN 1 ELSE 0 END) unclassified "+
- "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? "+
- "GROUP BY sdr_name,minute_utc,direction,workspace_label ORDER BY minute_utc LIMIT "+MINUTE_ROW_LIMIT
-/** Disposition breakdown with call-length bands (blanks split by the 45 s rule). */
-export const dispositionSql="SELECT sdr_name,workspace_label,"+DISPOSITION_KEY_SQL+" dkey,COUNT(*) calls,"+
- "SUM(CASE WHEN coalesce(duration_seconds,0)<45 THEN 1 ELSE 0 END) b1,"+
- "SUM(CASE WHEN duration_seconds>=45 AND duration_seconds<="+CONVERSATION_OVER_SECONDS+" THEN 1 ELSE 0 END) b2,"+
- "SUM(CASE WHEN duration_seconds>"+CONVERSATION_OVER_SECONDS+" AND duration_seconds<=300 THEN 1 ELSE 0 END) b3,"+
- "SUM(CASE WHEN duration_seconds>300 THEN 1 ELSE 0 END) b4,"+
- "SUM(coalesce(duration_seconds,0)) seconds "+
- "FROM sagi_call_logs WHERE "+windowSql+" GROUP BY 1,2,3"
-/** Unique prospects and attempts. The dialed number is used only inside COUNT(DISTINCT ...);
- * it is never selected, returned or logged. Callers are the raw SAGI names already
- * attributed to the verified team; an optional workspace list limits a client view. */
-const contactsFrom="FROM sagi_call_logs WHERE "+windowSql+" AND direction='outbound' AND contact_number IS NOT NULL AND trim(contact_number)<>'' "+
- "AND sdr_name IN (SELECT value FROM json_each(?)) AND (? IS NULL OR workspace_label IN (SELECT value FROM json_each(?)))"
-const contactsCols="COUNT(*) dials,COUNT(DISTINCT contact_number) contacts,COUNT(DISTINCT CASE WHEN "+CONNECTED_SQL+" THEN contact_number END) reached "
-export const contactsBySdrSql="SELECT sdr_name,"+contactsCols+contactsFrom+" GROUP BY sdr_name"
-export const contactsTotalSql="SELECT "+contactsCols+contactsFrom
-/** Dispositions inside given `[id, caller name, from, to)` windows only (each SDR's
- * busiest minute and hour), read through the (sdr_name, call_date_local) index. */
-export const busiestDispositionSql="SELECT json_extract(w.value,'$[0]') win,"+DISPOSITION_KEY_SQL+" dkey,COUNT(*) calls,SUM(coalesce(duration_seconds,0)) seconds "+
- "FROM json_each(?) w CROSS JOIN sagi_call_logs WHERE sdr_name=json_extract(w.value,'$[1]') "+
- "AND call_date_local IN (substr(json_extract(w.value,'$[2]'),1,10),substr(json_extract(w.value,'$[3]'),1,10)) "+
- "AND started_at_utc>=json_extract(w.value,'$[2]') AND started_at_utc<json_extract(w.value,'$[3]') "+
- "AND (? IS NULL OR workspace_label IN (SELECT value FROM json_each(?))) GROUP BY 1,2"
-export const inboundSql="SELECT workspace_label,COUNT(*) calls,SUM(CASE WHEN call_status='completed' THEN 0 ELSE 1 END) missed "+
- "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? AND direction='inbound' GROUP BY workspace_label"
+const workspaceFilterSql="(? IS NULL OR workspace_label IN (SELECT value FROM json_each(?)))"
+// Explicit columns only. Prospect contact fields, notes and recordings are never selected.
+const slotCols="disposition,"+LENGTH_BAND_SQL+" band,COUNT(*) calls,SUM(coalesce(duration_seconds,0)) seconds,SUM(CASE WHEN call_status='completed' THEN 1 ELSE 0 END) completed,SUM(CASE WHEN call_status IS NULL THEN 1 ELSE 0 END) no_status "
+/** Every figure except per-minute counts, in one scan; see sagi-call-slots.ts. */
+export const slotSql="SELECT sdr_name,workspace_label,direction,substr(started_at_utc,1,14)||CASE WHEN substr(started_at_utc,15,2)<'30' THEN '00' ELSE '30' END slot_utc,"+slotCols+
+ "FROM sagi_call_logs WHERE "+windowSql+" GROUP BY 1,2,3,4,5,6 ORDER BY slot_utc LIMIT "+SLOT_ROW_LIMIT
+/** Calls per minute, packed into one string per caller. */
+export const minutesSql="SELECT sdr_name,group_concat(m||calls,' ') minutes FROM (SELECT sdr_name,substr(started_at_utc,3,14)||'=' m,COUNT(*) calls FROM sagi_call_logs WHERE "+windowSql+" AND "+workspaceFilterSql+" GROUP BY 1,2) GROUP BY sdr_name"
+/** What happened inside each SDR's busiest minute, read through the (sdr_name, call_date_local) index. */
+export const busiestMinuteSql="SELECT json_extract(w.value,'$[0]') sdr_id,workspace_label,"+slotCols+
+ "FROM json_each(?) w CROSS JOIN sagi_call_logs WHERE sdr_name=json_extract(w.value,'$[1]') AND call_date_local=substr(json_extract(w.value,'$[2]'),1,10) "+
+ "AND started_at_utc>=json_extract(w.value,'$[2]') AND started_at_utc<json_extract(w.value,'$[3]') AND "+workspaceFilterSql+" GROUP BY 1,2,3,4"
+/** Unique prospects and attempts. The dialed number is grouped and counted inside D1;
+ * it never leaves the query. Callers are the raw SAGI names already attributed to
+ * the verified team; an optional workspace list limits a client view. The row with
+ * no name is the team total. */
+export const contactsSql="WITH prospects AS MATERIALIZED (SELECT sdr_name,contact_number prospect,COUNT(*) dials,MAX(CASE WHEN "+CONNECTED_SQL+" THEN 1 ELSE 0 END) reached "+
+ "FROM sagi_call_logs WHERE "+windowSql+" AND direction='outbound' AND contact_number IS NOT NULL AND trim(contact_number)<>'' AND sdr_name IN (SELECT value FROM json_each(?)) AND "+workspaceFilterSql+" GROUP BY 1,2) "+
+ "SELECT sdr_name,SUM(dials) dials,COUNT(*) contacts,SUM(reached) reached FROM prospects GROUP BY sdr_name UNION ALL "+
+ "SELECT NULL,coalesce(SUM(dials),0),COUNT(DISTINCT prospect),COUNT(DISTINCT CASE WHEN reached=1 THEN prospect END) FROM prospects"
 export const freshnessSql="SELECT max(started_at_utc) last_call_utc,max(last_seen_at_utc) last_sync_utc FROM sagi_call_logs WHERE call_date_local>=?"
 // Client per call: workspace_label -> sagi_workspace_mapping.account -> client_registry (Karan's rule; never the SAGI phone number).
 export const workspaceSql="SELECT m.workspace_label,c.client_id,coalesce(nullif(trim(c.display_name),''),c.account_key) client_name,coalesce(a.atl_id,t.atl_id) atl_id "+
@@ -127,27 +108,54 @@ export function rangeScope(membership:ReturnType<typeof datedMembership>,days:st
 
 type ContactCounts={dials:number;contacts:number;reached:number}
 /** Unique prospects and attempts for the team's attributed callers; counts only. */
-async function readContacts(db:D1Database,dates:string,window:{fromUtc:string;toUtc:string},callers:Map<string,number>,workspaceFilter:Set<string>|null):Promise<{team:ContactCounts;sdrs:Record<string,ContactCounts>}|null>{
- if(!callers.size)return {team:{dials:0,contacts:0,reached:0},sdrs:{}}
- const names=JSON.stringify([...callers.keys()]),ws=workspaceFilter?JSON.stringify([...workspaceFilter]):null
- const binds=[dates,window.fromUtc,window.toUtc,names,ws,ws??'[]']
- const [bySdr,total]=await db.batch([db.prepare(contactsBySdrSql).bind(...binds),db.prepare(contactsTotalSql).bind(...binds)])
- if(!bySdr.success||!total.success)return null
- const counts=(r:Row):ContactCounts=>({dials:Number(r.dials)||0,contacts:Number(r.contacts)||0,reached:Number(r.reached)||0})
- const sdrs:Record<string,ContactCounts>={}
- for(const r of bySdr.results as Row[]){const id=callers.get(String(r.sdr_name));if(id===undefined)continue;const c=counts(r),prev=sdrs[id];sdrs[id]=prev?{dials:prev.dials+c.dials,contacts:prev.contacts+c.contacts,reached:prev.reached+c.reached}:c}
- return {team:counts((total.results as Row[])[0]??{}),sdrs}
+/** Prospect counts and busiest-minute detail are secondary: if either lookup fails
+ * the rest of the view still loads and that part says it is unavailable. */
+async function optional<T>(stage:string,read:()=>Promise<T>,fallback:T):Promise<T>{
+ try{return await read()}catch(e){logFailure(stage,e);return fallback}
+}
+type Contacts={team:ContactCounts;sdrs:Record<string,ContactCounts>}
+async function readContacts(db:D1Database,windowBinds:string[],callers:Map<string,number>,filterBinds:(string|null)[]):Promise<Contacts|null>{
+ const out:Contacts={team:{dials:0,contacts:0,reached:0},sdrs:{}}
+ if(!callers.size)return out
+ const r=await db.prepare(contactsSql).bind(...windowBinds,JSON.stringify([...callers.keys()]),...filterBinds).all<Row>()
+ if(!r.success)return null
+ for(const x of r.results){
+  const c:ContactCounts={dials:Number(x.dials)||0,contacts:Number(x.contacts)||0,reached:Number(x.reached)||0}
+  if(x.sdr_name===null){out.team=c;continue}
+  const id=callers.get(String(x.sdr_name));if(id===undefined)continue
+  const prev=out.sdrs[id];out.sdrs[id]=prev?{dials:prev.dials+c.dials,contacts:prev.contacts+c.contacts,reached:prev.reached+c.reached}:c
+ }
+ return out
+}
+async function readBusiestMinutes(db:D1Database,insights:CallInsights,callers:Map<string,number>,workspaces:WorkspaceClient[],filterBinds:(string|null)[]):Promise<CallInsights>{
+ const windows=busiestMinuteWindows(insights,callers)
+ if(!windows.length)return insights
+ const r=await db.prepare(busiestMinuteSql).bind(JSON.stringify(windows),...filterBinds).all<SlotRow&{sdr_id:number}>()
+ return r.success?withBusiestMinutes(insights,r.results.map(x=>({...slotToCallRow({...x,sdr_name:null,direction:'',slot_utc:''}),sdrId:Number(x.sdr_id)})),workspaces):insights
 }
 
-/** The rest of the view stays usable without this lookup, so a failure leaves the dispositions null. */
-async function readBusiestDispositions(db:D1Database,insights:CallInsights,callers:Map<string,number>,workspaceFilter:Set<string>|null):Promise<CallInsights>{
- const windows=busiestWindows(insights,callers),ws=workspaceFilter?JSON.stringify([...workspaceFilter]):null
- if(!windows.length)return insights
- try{
-  const r=await db.prepare(busiestDispositionSql).bind(JSON.stringify(windows),ws,ws??'[]').all()
-  return r.success?withBusiestDispositions(insights,r.results as unknown as BusiestDispositionRow[]):insights
- }catch{return insights}
+type Source=ReturnType<typeof readSlots>&{minuteCounts:ReturnType<typeof unpackMinutes>;truncated:boolean}
+/** Aggregates for a date range are the same for every viewer (scope is applied after),
+ * so switching between SDRs, clusters or clients reuses them. Keyed by the last SAGI
+ * sync, so new data is never hidden; the age limit covers corrections to older days. */
+const sources=new Map<string,{at:number;source:Source}>()
+const SOURCE_MAX_AGE_MS=300000,SOURCE_MAX_ENTRIES=4
+export function clearCallSources(){sources.clear()}
+async function readSource(db:D1Database,windowBinds:string[],filterBinds:(string|null)[],syncedAt:string|null):Promise<{source:Source;cached:boolean}|null>{
+ const key=JSON.stringify([windowBinds,filterBinds,syncedAt]),hit=sources.get(key)
+ if(hit&&Date.now()-hit.at<SOURCE_MAX_AGE_MS)return {source:hit.source,cached:true}
+ const [slots,minutes]=await db.batch([db.prepare(slotSql).bind(...windowBinds),db.prepare(minutesSql).bind(...windowBinds,...filterBinds)])
+ if(!slots.success||!minutes.success)return null
+ const slotRows=slots.results as unknown as SlotRow[]
+ const source:Source={...readSlots(slotRows),minuteCounts:unpackMinutes(minutes.results as unknown as PackedMinutes[]),truncated:slotRows.length>=SLOT_ROW_LIMIT}
+ if(syncedAt){
+  sources.delete(key);sources.set(key,{at:Date.now(),source})
+  while(sources.size>SOURCE_MAX_ENTRIES)sources.delete(sources.keys().next().value!)
+ }
+ return {source,cached:false}
 }
+/** Stage and reason only; never names, numbers or query values. */
+function logFailure(stage:string,e:unknown){console.error(JSON.stringify({event:'LYNX_CALL_INSIGHTS_FAILURE',stage,reason:String((e as Error)?.message??e).slice(0,160)}))}
 
 /** An SDR's own view: the SDR alone, plus their ATL cluster on each selected day
  * for the team-average comparison. Never widens beyond that cluster. */
@@ -178,6 +186,9 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
  if(url.pathname!==CALL_INSIGHTS_PATH)return fail('Not found',404)
  if(request.headers.get('Sec-Fetch-Site')==='cross-site')return fail('Cross-site request denied',403)
  if(request.method!=='GET')return fail('Method not allowed',405)
+ const started=Date.now(),timing:string[]=[]
+ let stage='scope',mark=started
+ const lap=(name:string)=>{const now=Date.now();timing.push(name+';dur='+(now-mark));mark=now}
  if([...params.keys()].some(k=>!['day','from','to','preview','manager','focus'].includes(k)||params.getAll(k).length!==1)||params.has('day')&&(params.has('from')||params.has('to'))||params.has('from')!==params.has('to'))return fail('Unexpected call insights query')
  try{
   const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
@@ -197,12 +208,14 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const limited=await rateLimit(env,hash);if(limited)return limited
   const verifiedRole=(preview??role.toUpperCase()) as ManagementRole|'SDR'
   const window={fromUtc:chicagoDayWindow(day).fromUtc,toUtc:chicagoDayWindow(to).toUtc},dates=JSON.stringify(dayRange(window.fromUtc.slice(0,10),new Date(Date.parse(window.toUtc)-1).toISOString().slice(0,10)))
-  const [actorResult,currentResult,peopleResult,linesResult,workspaceResult]=await db.batch([
+  const [actorResult,currentResult,peopleResult,linesResult,workspaceResult,employeeResult,freshResult]=await db.batch([
    preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(actorSql).bind(hash,verifiedRole,verifiedRole),
    db.prepare(directorySql),db.prepare(datedRolesSql).bind(...periodBinds(day,to)),
-   db.prepare(datedLinesSql).bind(...periodBinds(day,to)),db.prepare(workspaceSql)
+   db.prepare(datedLinesSql).bind(...periodBinds(day,to)),db.prepare(workspaceSql),
+   db.prepare(employeeSql),db.prepare(freshnessSql).bind(shiftDay(today,-3))
   ])
-  if([actorResult,currentResult,peopleResult,linesResult,workspaceResult].some(r=>!r.success))return fail('Management scope unavailable',503)
+  lap('scope')
+  if([actorResult,currentResult,peopleResult,linesResult,workspaceResult,employeeResult,freshResult].some(r=>!r.success))return fail('Management scope unavailable',503)
   const actorRows=actorResult.results as Row[]
   if(actorRows.length!==1||!validId(actorRows[0].user_id))return fail('Verified employee required',403)
   const root=actorRows[0].user_id
@@ -218,22 +231,25 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const selfAtl=sdrSelf?sdrSelfScope(membership,[to],root,currentRoot).atlId:null
   const selection=sdrSelf?{focus:{type:'sdr' as const,id:root,name:name(root)},level:'SDR' as const,team:[{id:root,name:name(root)??'SDR #'+root,atlId:selfAtl,atlName:selfAtl===null?null:name(selfAtl)}],teamAtls:[],workspaceFilter:null}:resolveFocus(params.get('focus'),verifiedRole as ManagementRole,scope!,name,workspaces)
   if(!selection)return fail('Selection is outside your verified team',403)
-  const [minuteResult,inboundResult,employeeResult,freshResult,dispositionResult]=await db.batch([
-   db.prepare(minuteSql).bind(dates,window.fromUtc,window.toUtc),
-   db.prepare(inboundSql).bind(dates,window.fromUtc,window.toUtc),
-   db.prepare(employeeSql),
-   db.prepare(freshnessSql).bind(shiftDay(today,-3)),
-   db.prepare(dispositionSql).bind(dates,window.fromUtc,window.toUtc)
-  ])
-  if([minuteResult,inboundResult,employeeResult,freshResult,dispositionResult].some(r=>!r.success))return fail('SAGI call source unavailable. No activity was inferred.',503)
-  const rows=minuteResult.results as unknown as MinuteRow[]
+  const fresh=(freshResult.results as Row[])[0]??{},lastSyncUtc=utcStamp(fresh.last_sync_utc)
+  const windowBinds=[dates,window.fromUtc,window.toUtc],filter=selection.workspaceFilter?JSON.stringify([...selection.workspaceFilter].sort()):null,filterBinds=[filter,filter??'[]']
+  stage='calls'
+  const read=await readSource(db,windowBinds,filterBinds,lastSyncUtc)
+  if(!read)return fail('SAGI call source unavailable. No activity was inferred.',503)
+  lap(read.cached?'calls-cached':'calls')
+  const {rows,dispositionRows,inbound,minuteCounts,truncated}=read.source
   const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name,r.sagi_caller_name].filter((n):n is string=>typeof n==='string')}))
-  const dispositionRows=dispositionResult.results as unknown as DispositionRow[]
-  const summary=buildCallInsights({day,to,level:selection.level,rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
-  const callers=teamCallerNames(rows,employees,selection.team,selection.workspaceFilter),[contacts,insights]=await Promise.all([readContacts(db,dates,window,callers,selection.workspaceFilter),readBusiestDispositions(db,summary,callers,selection.workspaceFilter)])
+  const source={day,to,rows,minuteCounts,dispositionRows,inbound,workspaces,employees}
+  const summary=buildCallInsights({...source,level:selection.level,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated})
+  const callers=teamCallerNames(rows,employees,selection.team,selection.workspaceFilter)
+  stage='detail'
+  const [contacts,insights]=await Promise.all([
+   optional('contacts',()=>readContacts(db,windowBinds,callers,filterBinds),null),
+   optional('busiest-minute',()=>readBusiestMinutes(db,summary,callers,workspaces,filterBinds),summary)
+  ])
+  lap('detail')
   // Team average for an SDR: computed here from their own cluster; only averages leave the server.
-  const comparison=sdrSelf&&cluster?(()=>{const avg=teamAverage(buildCallInsights({day,to,level:'ATL',rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:cluster.sdrs.map(id=>({id,name:'',atlId:null,atlName:null})),teamAtls:cluster.atls}));return avg?{atlName:selfAtl===null?null:name(selfAtl),...avg}:null})():null
-  const fresh=(freshResult.results as Row[])[0]??{}
-  return reply({contacts,ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,comparison,options:sdrSelf?{atls:[],sdrs:[{id:root,name:name(root)??'SDR #'+root,atlId:selfAtl}],clients:[]}:focusOptions(verifiedRole as ManagementRole,scope!,name,workspaces),today,partialDay:to===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
- }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}
+  const comparison=sdrSelf&&cluster?(()=>{const avg=teamAverage(buildCallInsights({...source,level:'ATL',team:cluster.sdrs.map(id=>({id,name:'',atlId:null,atlName:null})),teamAtls:cluster.atls}));return avg?{atlName:selfAtl===null?null:name(selfAtl),...avg}:null})():null
+  return reply({contacts,ok:true,schema:CALL_INSIGHTS_SCHEMA,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,comparison,options:sdrSelf?{atls:[],sdrs:[{id:root,name:name(root)??'SDR #'+root,atlId:selfAtl}],clients:[]}:focusOptions(verifiedRole as ManagementRole,scope!,name,workspaces),today,partialDay:to===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc},...insights},200,{'Server-Timing':[...timing,'total;dur='+(Date.now()-started)].join(', ')})
+ }catch(e){logFailure(stage,e);return fail('SAGI call source unavailable. No activity was inferred.',503)}
 }

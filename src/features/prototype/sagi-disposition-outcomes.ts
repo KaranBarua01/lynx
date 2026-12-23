@@ -41,6 +41,11 @@ export function dispositionGroup(key:string):{label:string;outcome:CallOutcome;p
  if(key==='#blank_long')return {label:BLANK_LONG_LABEL,outcome:'connected'}
  return byAlias.get(key)??{label:key,outcome:'unclassified'}
 }
+/** Disposition key for a raw value: normalized text, with blanks split by the 45 s rule. */
+export function dispositionKey(raw:string|null|undefined,seconds:number|null|undefined){
+ const key=normalizeDisposition(raw)
+ return BLANK_DISPOSITIONS.includes(key)?(seconds??0)>=BLANK_CONNECTED_SECONDS?'#blank_long':'#blank_short':key
+}
 export function callOutcome(raw:string|null|undefined,seconds:number|null|undefined):CallOutcome{
  const key=normalizeDisposition(raw)
  if(BLANK_DISPOSITIONS.includes(key))return (seconds??0)>=BLANK_CONNECTED_SECONDS?'connected':'not_connected'
@@ -51,11 +56,6 @@ const quote=(s:string)=>"'"+s.replace(/'/g,"''")+"'"
 const list=(values:string[])=>'('+values.map(quote).join(',')+')'
 const aliasesOf=(outcome:CallOutcome)=>DISPOSITION_GROUPS.filter(g=>g.outcome===outcome).flatMap(g=>g.aliases)
 /** SQL disposition key: lower case, trimmed, double spaces collapsed. */
-export const DISPOSITION_SQL="lower(trim(replace(replace(coalesce(disposition,''),'  ',' '),'  ',' ')))"
+const DISPOSITION_SQL="lower(trim(replace(replace(coalesce(disposition,''),'  ',' '),'  ',' ')))"
 const BLANK_SQL=DISPOSITION_SQL+' IN '+list(BLANK_DISPOSITIONS)
 export const CONNECTED_SQL='('+DISPOSITION_SQL+' IN '+list(aliasesOf('connected'))+' OR ('+BLANK_SQL+' AND coalesce(duration_seconds,0)>='+BLANK_CONNECTED_SECONDS+'))'
-export const WRONG_NUMBER_SQL='('+DISPOSITION_SQL+' IN '+list(aliasesOf('wrong_number'))+')'
-export const NOT_CONNECTED_SQL='('+DISPOSITION_SQL+' IN '+list(aliasesOf('not_connected'))+' OR ('+BLANK_SQL+' AND coalesce(duration_seconds,0)<'+BLANK_CONNECTED_SECONDS+'))'
-export const BLANK_DISPOSITION_SQL='('+BLANK_SQL+')'
-/** Key per call for the disposition breakdown; blanks split by the 45 s rule. */
-export const DISPOSITION_KEY_SQL="CASE WHEN "+BLANK_SQL+" THEN CASE WHEN coalesce(duration_seconds,0)>="+BLANK_CONNECTED_SECONDS+" THEN '#blank_long' ELSE '#blank_short' END ELSE "+DISPOSITION_SQL+" END"

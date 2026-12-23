@@ -1,6 +1,8 @@
-import {useEffect,useState,type ReactNode} from 'react'
+import {Component,useEffect,useState,type ReactNode} from 'react'
+import {useOgShell} from '@/features/lynx-og/shell'
+import {CallInsightsError,FRESH_CLOSED_MS,FRESH_TODAY_MS,fetchCallInsights,recallView,rememberView} from './call-insights-load.ts'
 import {chicagoDay,dayOffset} from './story-simple-model.ts'
-import {BURST_CALLS_PER_MINUTE,CONVERSATION_OVER_SECONDS,dayRange,hourOfDayLabel,istHourLabel,type BusiestPeriod,type CallInsights as Insights,type ClientSplit,type Positives} from './call-insights-model.ts'
+import {BURST_CALLS_PER_MINUTE,CONVERSATION_OVER_SECONDS,dayRange,hourOfDayLabel,istHourLabel,type BusiestHour,type BusiestMinute,type CallInsights as Insights,type ClientSplit,type Positives} from './call-insights-model.ts'
 import type {ManagementRole} from './story-sdr-management-model.ts'
 import './call-insights.css'
 import {DenseRegister,type Column} from './story-dense-register'
@@ -120,15 +122,16 @@ function HourlyGrid({d,onSdr,onClient,canOpenClient}:{d:Payload;onSdr:(id:number
  </>
 }
 
-const dispositionText=(p:BusiestPeriod)=>p.dispositions?p.dispositions.map(x=>x.label+' '+x.calls).join(', '):'Unavailable'
+const dispositionText=(p:BusiestMinute|BusiestHour)=>p.dispositions?p.dispositions.map(x=>x.label+' '+x.calls).join(', '):'Unavailable'
 /** Connection rate over every other hour of the selection, to judge whether the rush paid off. */
-const otherHours=(s:{calls:number;connected:number},h:BusiestPeriod)=>({calls:s.calls-h.calls,connected:s.connected-h.connected})
-function BusiestCard({title,p,multi,hour,rest}:{title:string;p:BusiestPeriod;multi:boolean;hour?:boolean;rest?:{calls:number;connected:number}}){
+const otherHours=(s:{calls:number;connected:number},h:BusiestHour)=>({calls:s.calls-h.calls,connected:s.connected-h.connected})
+function BusiestCard({title,p,multi,hour,rest}:{title:string;p:BusiestMinute|BusiestHour;multi:boolean;hour?:boolean;rest?:{calls:number;connected:number}}){
  const max=Math.max(1,...(p.dispositions??[]).map(x=>x.calls))
  return <section className="cin-panel cin-busiest"><header><h3>{title}</h3><p>{multi?shortDay(p.day)+', ':''}{p.ist} IST · {p.ct} CT</p></header>
   <p className="cin-busiest-total"><b>{fmt(p.calls)}</b> call{p.calls===1?'':'s'}{hour?' in '+p.activeMinutes+' different minute'+(p.activeMinutes===1?'':'s'):''}</p>
+  {p.dispositions===null?<p className="cin-note">Details for this minute are unavailable. Refresh to try again.</p>:<>
   <h4>Dispositions used</h4>
-  {!p.dispositions?<p className="cin-note">Dispositions unavailable. Refresh to try again.</p>:<ul className="cin-disps">{p.dispositions.map(x=><li key={x.label}><span>{x.label}<small>{outcomeLabels[x.outcome]}</small></span><i aria-hidden="true"><b style={{width:x.calls/max*100+'%'}}/></i><span className="cin-num"><b>{fmt(x.calls)}</b><em>{pct(x.calls,p.calls)}</em></span></li>)}</ul>}
+  <ul className="cin-disps">{p.dispositions.map(x=><li key={x.label}><span>{x.label}<small>{outcomeLabels[x.outcome]}</small></span><i aria-hidden="true"><b style={{width:x.calls/max*100+'%'}}/></i><span className="cin-num"><b>{fmt(x.calls)}</b><em>{pct(x.calls,p.calls)}</em></span></li>)}</ul>
   <dl className="cin-recon">
    <div><dt>Connected</dt><dd>{fmt(p.connected)} <small>{pct(p.connected,p.calls)}</small></dd></div>
    {rest&&<div><dt>Connection rate in other hours<small>{fmt(rest.calls)} calls outside this hour</small></dt><dd>{pct(rest.connected,rest.calls)}</dd></div>}
@@ -136,12 +139,12 @@ function BusiestCard({title,p,multi,hour,rest}:{title:string;p:BusiestPeriod;mul
    <div><dt>Talk time</dt><dd>{duration(p.talkSeconds)}</dd></div>
    <div><dt>Left blank</dt><dd>{fmt(p.blank)} <small>{pct(p.blank,p.calls)}</small></dd></div>
    <div className="cin-recon-total"><dt>Clients called<small>{p.clients.map(c=>c.name+' '+c.calls).join(', ')}</small></dt><dd>{fmt(p.clients.length)}</dd></div>
-  </dl>
+  </dl></>}
  </section>
 }
 function BusiestTable({d,showAtl,onSelect}:{d:Payload;showAtl:boolean;onSelect:(id:number)=>void}){
  const rows=d.sdrs.flatMap(s=>s.busiestMinute&&s.busiestHour?[{s,m:s.busiestMinute,h:s.busiestHour,rest:otherHours(s,s.busiestHour)}]:[]).sort((a,b)=>b.h.calls-a.h.calls||a.s.name.localeCompare(b.s.name))
- const when=(p:BusiestPeriod)=>(d.multiDay?shortDay(p.day)+', ':'')+p.ist
+ const when=(p:BusiestMinute|BusiestHour)=>(d.multiDay?shortDay(p.day)+', ':'')+p.ist
  const columns:Column[]=[{key:'sdr',label:'SDR',width:170},...(showAtl?[{key:'atl',label:'ATL',width:150}]:[]),
   {key:'m',label:'Busiest minute (calls)',width:110},{key:'mWhen',label:'Busiest minute (IST)',width:140},{key:'mDisp',label:'Dispositions in that minute',width:250,filter:'contains'},
   {key:'h',label:'Busiest hour (calls)',width:110},{key:'hWhen',label:'Busiest hour (IST)',width:170},{key:'hDisp',label:'Dispositions in that hour',width:380,filter:'contains'},
@@ -194,23 +197,36 @@ function FocusPicker({role,options,value,onChange,disabled}:{role:ViewerRole;opt
  </div>
 }
 
-export function CallInsights({role,preview,atlFocus=''}:{role:ViewerRole;preview?:{role:ManagementRole;manager:number};atlFocus?:''|'unassigned'|number}){
- const today=chicagoDay(),[range,setRange]=useState<Range>({from:today,to:today}),[data,setData]=useState<Payload|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
+class CallInsightsBoundary extends Component<{children:ReactNode},{failed:boolean}>{
+ state={failed:false}
+ static getDerivedStateFromError(){return {failed:true}}
+ render(){
+  if(!this.state.failed)return this.props.children
+  return <section className="ss-section cin-root" aria-label="SAGI call activity"><p role="alert" className="ss-error">SAGI calls could not be shown. The rest of your workspace is not affected. <button type="button" onClick={()=>this.setState({failed:false})}>Try again</button> <button type="button" onClick={()=>window.location.reload()}>Reload page</button></p></section>
+ }
+}
+type CallInsightsProps={role:ViewerRole;preview?:{role:ManagementRole;manager:number};atlFocus?:''|'unassigned'|number}
+export function CallInsights(props:CallInsightsProps){return <CallInsightsBoundary><CallInsightsView {...props}/></CallInsightsBoundary>}
+function CallInsightsView({role,preview,atlFocus=''}:CallInsightsProps){
+ const viewer=useOgShell()?.identity?.id??'',today=chicagoDay(),[range,setRange]=useState<Range>({from:today,to:today}),[data,setData]=useState<{query:string;p:Payload}|null>(null),[failure,setFailure]=useState<{query:string;message:string;needsReload:boolean}|null>(null),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
  const [focus,setFocus]=useState(()=>typeof atlFocus==='number'?'atl:'+atlFocus:''),[options,setOptions]=useState<Options|null>(null)
  useEffect(()=>{setFocus(typeof atlFocus==='number'?'atl:'+atlFocus:'')},[atlFocus])
  const query=new URLSearchParams({from:range.from,to:range.to,...(focus?{focus}:{}),...(preview?{preview:preview.role,manager:String(preview.manager)}:{})}).toString()
  useEffect(()=>{
-  const c=new AbortController();setLoading(true);setError('')
-  fetch('/api/lynx-call-insights?'+query,{credentials:'same-origin',cache:'no-store',signal:c.signal}).then(async r=>{
-   const b=await r.json().catch(()=>null) as Record<string,unknown>|null
-   if(!r.ok||!b||b.ok!==true)throw Error(typeof b?.error==='string'?b.error:'SAGI call source unavailable')
+  const c=new AbortController(),key=JSON.stringify([viewer,role,query]),show=(p:Payload)=>{setData({query,p});setOptions(p.options);setLoading(false)}
+  setFailure(null)
+  const kept=reload===0||data?.query!==query?recallView<Payload>(key,range.to<today?FRESH_CLOSED_MS:FRESH_TODAY_MS):null
+  if(kept){show(kept);return}
+  setLoading(true)
+  fetchCallInsights(query,{signal:c.signal}).then(b=>{
    const p=b as unknown as Payload
-   if(p.day!==range.from||p.to!==range.to||!Array.isArray(p.sdrs)||!Array.isArray(p.minutes)||!p.grid||!p.focus||(role==='SDR'?p.focus.type!=='sdr':focusKey(p.focus)!==focus))throw Error('Unexpected call insights response')
-   if(!c.signal.aborted){setData(p);setOptions(p.options)}
-  }).catch(e=>{if(!c.signal.aborted){setData(null);setError(e instanceof Error?e.message:'SAGI call source unavailable')}}).finally(()=>{if(!c.signal.aborted)setLoading(false)})
+   if(p.day!==range.from||p.to!==range.to||!Array.isArray(p.sdrs)||!Array.isArray(p.minutes)||!p.grid||!p.focus||(role==='SDR'?p.focus.type!=='sdr':focusKey(p.focus)!==focus))throw new CallInsightsError('Unexpected call insights response')
+   if(!c.signal.aborted){rememberView(key,p);show(p)}
+  }).catch(e=>{if(!c.signal.aborted){setData(null);setFailure({query,message:e instanceof CallInsightsError?e.message:'SAGI call source unavailable',needsReload:e instanceof CallInsightsError&&e.needsReload});setLoading(false)}})
   return()=>c.abort()
- },[query,reload])
- const d=data?.day===range.from&&data.to===range.to&&(role==='SDR'||focusKey(data.focus)===focus)?data:null,t=d?.team,r=d?.reconciliation,multi=!!d?.multiDay,when=multi?'in this period':'on this day'
+ },[query,reload,viewer])
+ // While a new selection loads, the previous one stays visible but dimmed and labelled with its own dates.
+ const error=failure?.query===query?failure:null,d=error?null:data?.p??null,stale=!!d&&data?.query!==query,t=d?.team,r=d?.reconciliation,multi=!!d?.multiDay,when=multi?'in this period':'on this day'
  const sdrView=d?.level==='SDR',clientView=d?.level==='CLIENT',one=sdrView?d?.sdrs[0]:undefined
  const scopeLabel=!d?(role==='TL'?'Department':role==='SDR'?'My calls':'Cluster'):role==='SDR'?'My calls':({department:'Department',cluster:'Cluster',atl:'Cluster · '+(d.focus.name??'ATL'),sdr:'SDR · '+(d.focus.name??'SDR'),client:'Client · '+(d.focus.name??'Client')} as const)[d.focus.type]
  const who=sdrView?'this SDR':clientView?'your SDRs for this client':d?.level==='ATL'?'this cluster':'the department'
@@ -222,8 +238,9 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ViewerRole;preview
    <RangePicker range={range} today={today} loading={loading} onChange={setRange} onRefresh={()=>setReload(n=>n+1)}/></div>
   {d&&<p className="cin-fresh" role="status">{rangeText(d.day,d.to)} · US Central {multi?'days':'day'}{d.partialDay?' · today in progress':''} · last synced call {istTime(d.freshness.lastCallUtc)} · SAGI syncs hourly{d.preview?' · Super Admin preview, read only':''}{d.truncated?' · result truncated, figures are incomplete':''}</p>}
   {loading&&!d&&<p role="status" className="ss-status">Loading SAGI call activity…</p>}
-  {error&&<p role="alert" className="ss-error">{error} <button type="button" onClick={()=>setReload(n=>n+1)}>Retry</button></p>}
-  {d&&t&&<>
+  {stale&&d&&<p role="status" className="cin-updating">Loading your new selection… Still showing {d.focus.name?d.focus.name+', ':''}{rangeText(d.day,d.to)}.</p>}
+  {error&&<p role="alert" className="ss-error">{error.message} {error.needsReload?<button type="button" onClick={()=>window.location.reload()}>Reload page</button>:<button type="button" onClick={()=>setReload(n=>n+1)}>Retry</button>}</p>}
+  {d&&t&&<div className="cin-results" data-stale={stale||undefined} inert={stale}>
    <div className="ss-stats cin-stats">
     <Stat label="Calls" value={fmt(t.calls+t.ownPhoneCalls)} detail={sdrView?(one?.matched?fmt(one.outbound)+' outbound · '+fmt(one.inbound)+' inbound':'No calls '+when):clientView?fmt(t.matchedSdrs)+' of your SDRs called for this client':t.matchedSdrs+' of '+t.sdrs+' SDRs with SAGI calls'}/>
     <Stat label="Connections" value={fmt(t.connected)} detail={<>{pct(t.connected,t.calls)} of calls · {fmt(t.wrongNumbers)} wrong numbers<span className="cin-ct">SuperAGI answered: {fmt(t.answered)}</span></>}/>
@@ -284,6 +301,6 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ViewerRole;preview
     {d.missedInbound.org!==null&&<p className="cin-note">Org-wide: {fmt(d.missedInbound.org)} missed of {fmt(d.missedInbound.orgInbound)} inbound{d.missedInbound.unmappedWorkspaces?' · '+d.missedInbound.unmappedWorkspaces+' workspaces with missed calls have no client mapping':''}.</p>}
    </section>}
    <p className="ss-foot">Times are IST in 12-hour format, with US Central (CT) in small text where useful. Dates are US Central days, so one day’s calls run across IST midnight. Client = the SAGI workspace’s mapped client; unmapped workspaces show as “Unmapped”. Connected, Not Connected and Wrong Number come from the SDR’s disposition (Karan’s mapping); a blank disposition under 45 s counts as no answer and 45 s or more as connected. Conversation = connected and over {CONVERSATION_OVER_SECONDS/60} minutes. Talk time = seconds on connected calls. “SuperAGI answered” is SuperAGI’s own completed status, which also counts voicemail and bot pickups. Attribution matches caller names exactly after ignoring case, spacing and punctuation, with no fuzzy matching, so missing or unmatched activity is not zero.</p>
-  </>}
+  </div>}
  </section>
 }

@@ -14,7 +14,11 @@ export const NON_SDR_CALLERS=['logan roliff']
 export const NO_AGENT_CALLER='unassigned'
 const IST_OFFSET_MS=19800000
 
-export type MinuteRow={sdr_name:string|null;minute_utc:string;direction:string;workspace_label:string;calls:number;connected:number;conversations:number;talk_seconds:number;talk_unknown:number;status_unknown:number;wrong_numbers?:number;answered?:number;blank?:number;long_not_connected?:number;unclassified?:number}
+/** Calls started in the slot beginning at `minute_utc` (a minute or a half hour). */
+export type MinuteRow={sdr_name:string|null;minute_utc:string;direction:string;workspace_label:string;calls:number;connected:number;conversations:number;talk_seconds:number;talk_unknown:number;status_unknown:number;wrong_numbers?:number;answered?:number;blank?:number;long_not_connected?:number;unclassified?:number;dkey?:string;seconds?:number}
+export type MinuteCount={sdr_name:string|null;minute_utc:string;calls:number}
+/** Bump when the response shape changes, so a tab opened before a release asks to reload instead of failing. */
+export const CALL_INSIGHTS_SCHEMA=2
 export type InboundRow={workspace_label:string;calls:number;missed:number}
 export type WorkspaceClient={workspace_label:string;client_id:number;client_name:string;atl_id:number|null}
 export type Employee={user_id:number;names:string[]}
@@ -33,11 +37,15 @@ export type DispositionInsight={label:string;outcome:CallOutcome;calls:number;ba
  * the workspace itself, labelled "Unmapped: <label>". */
 export type ClientSplit=Counts&{key:string;clientId:number|null;name:string;sdrs:number;positives:Positives}
 export type PeriodDisposition={label:string;outcome:CallOutcome;calls:number;seconds:number}
-/** One SDR's busiest clock minute, or clock hour in IST, on a single date; ties
- * go to the earliest. `dispositions` stays null until the lookup for these
- * exact windows is attached, and when that lookup is unavailable. */
-export type BusiestPeriod=Clock&{fromUtc:string;toUtc:string;calls:number;connected:number;conversations:number;talkSeconds:number;wrongNumbers:number;blank:number;activeMinutes:number;clients:{name:string;calls:number}[];dispositions:PeriodDisposition[]|null}
-export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:string|null;matched:boolean;ownPhoneCalls:number;outbound:number;inbound:number;activeMinutes:number;activeHours:number;activeDays:number;callsPerActiveHour:number|null;busiestMinute:BusiestPeriod|null;busiestHour:BusiestPeriod|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null;clients:ClientSplit[];positives:Positives}
+type PeriodDetail={connected:number;conversations:number;talkSeconds:number;wrongNumbers:number;blank:number;clients:{name:string;calls:number}[];dispositions:PeriodDisposition[]}
+type PeriodDetailMissing={connected:null;conversations:null;talkSeconds:null;wrongNumbers:null;blank:null;clients:never[];dispositions:null}
+type BusiestWindow=Clock&{fromUtc:string;toUtc:string;calls:number;activeMinutes:number}
+/** One SDR's busiest IST clock hour on a single date; ties go to the earliest. */
+export type BusiestHour=BusiestWindow&PeriodDetail
+/** One SDR's busiest clock minute. Its detail comes from a separate lookup and
+ * stays null, never zero, until that is attached or when it is unavailable. */
+export type BusiestMinute=BusiestWindow&(PeriodDetail|PeriodDetailMissing)
+export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:string|null;matched:boolean;ownPhoneCalls:number;outbound:number;inbound:number;activeMinutes:number;activeHours:number;activeDays:number;callsPerActiveHour:number|null;busiestMinute:BusiestMinute|null;busiestHour:BusiestHour|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null;clients:ClientSplit[];positives:Positives}
 /** `key` orders IST hours of the day across IST midnight (11 AM first, as a US
  * Central day starts at 11:30 AM IST), so one day or a range adds up by hour. */
 export type HourInsight={key:number;label:string;calls:number;connected:number;conversations:number;talkSeconds:number}
@@ -137,7 +145,23 @@ export function workspaceClients(workspaces:WorkspaceClient[]){
  return (label:string)=>{const w=map.get(label);return w?{key:'c'+w.client_id,clientId:w.client_id,name:w.client_name}:{key:'w:'+label,clientId:null,name:'Unmapped: '+label}}
 }
 
-export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbound,workspaces,employees,team,teamAtls,workspaceFilter=null,truncated=false,ownPhoneCredits=OWN_PHONE_CALL_CREDITS}:{day:string;to?:string;level:Level;rows:MinuteRow[];dispositionRows?:DispositionRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];workspaceFilter?:Set<string>|null;truncated?:boolean;ownPhoneCredits?:OwnPhoneCallCredit[]}):CallInsights{
+/** Outcomes, clients and dispositions of a set of aggregated calls. */
+function periodDetail(rows:MinuteRow[],clientOf:(label:string)=>{name:string}):PeriodDetail{
+ const c=zero(),clients=new Map<string,number>(),used=new Map<string,PeriodDisposition>()
+ for(const r of rows){
+  add(c,r);const client=clientOf(r.workspace_label).name;clients.set(client,(clients.get(client)??0)+r.calls)
+  if(r.dkey===undefined)continue
+  const g=dispositionGroup(r.dkey),d=used.get(g.label)??{label:g.label,outcome:g.outcome,calls:0,seconds:0};used.set(g.label,d);d.calls+=r.calls;d.seconds+=r.seconds??0
+ }
+ return {connected:c.connected,conversations:c.conversations,talkSeconds:c.talkSeconds,wrongNumbers:c.wrongNumbers,blank:c.blank,
+  clients:[...clients].map(([name,calls])=>({name,calls})).sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name)),
+  dispositions:[...used.values()].sort((a,b)=>b.calls-a.calls||a.label.localeCompare(b.label))}
+}
+const detailMissing:PeriodDetailMissing={connected:null,conversations:null,talkSeconds:null,wrongNumbers:null,blank:null,clients:[],dispositions:null}
+
+/** `minuteCounts` carries per-minute counts when `rows` are half-hour slots; it must
+ * already be limited to `workspaceFilter`. Without it, `rows` are per minute. */
+export function buildCallInsights({day,to=day,level,rows,minuteCounts,dispositionRows=[],inbound,workspaces,employees,team,teamAtls,workspaceFilter=null,truncated=false,ownPhoneCredits=OWN_PHONE_CALL_CREDITS}:{day:string;to?:string;level:Level;rows:MinuteRow[];minuteCounts?:MinuteCount[];dispositionRows?:DispositionRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];workspaceFilter?:Set<string>|null;truncated?:boolean;ownPhoneCredits?:OwnPhoneCallCredit[]}):CallInsights{
  const multiDay=to!==day,cluster=level!=='TL',resolve=callerResolver(employees,team),clientOf=workspaceClients(workspaces)
  const rec={total:0,team:0,otherEmployees:0,unattributed:0,ambiguous:0,noAgent:0,excludedNonSdr:0},unmatchedNames=new Set<string>(),unattributed=zero()
  type Per={counts:Counts;outbound:number;inbound:number;minutes:Map<string,number>;hours:Map<number,number>;clients:Map<string,Counts>;days:Set<string>}
@@ -159,7 +183,6 @@ export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbo
   rec.team+=r.calls;add(teamCounts,r)
   const p=per.get(id)??{counts:zero(),outbound:0,inbound:0,minutes:new Map<string,number>(),hours:new Map<number,number>(),clients:new Map<string,Counts>(),days:new Set<string>()};per.set(id,p)
   add(p.counts,r);if(r.direction==='inbound')p.inbound+=r.calls;else p.outbound+=r.calls
-  p.minutes.set(r.minute_utc,(p.minutes.get(r.minute_utc)??0)+r.calls)
   const absHour=istHourKey(r.minute_utc);p.hours.set(absHour,(p.hours.get(absHour)??0)+r.calls)
   const ctDay=ctDayOf(r.minute_utc);p.days.add(ctDay)
   const dd=daily.get(ctDay)??{counts:zero(),sdrs:new Set<number>()};add(dd.counts,r);dd.sdrs.add(id);daily.set(ctDay,dd)
@@ -167,9 +190,13 @@ export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbo
   const tc=clients.get(client.key)??{counts:zero(),sdrs:new Set<number>()};add(tc.counts,r);tc.sdrs.add(id);clients.set(client.key,tc)
   const hk=istHourOfDayKey(r.minute_utc),hour=hours.get(hk)??{key:hk,label:hourOfDayLabel(hk),calls:0,connected:0,conversations:0,talkSeconds:0};hours.set(hk,hour)
   hour.calls+=r.calls;hour.connected+=r.connected;hour.conversations+=r.conversations;hour.talkSeconds+=r.talk_seconds
-  const tm=minutes.get(r.minute_utc)??{calls:0,sdrs:new Set<number>()};minutes.set(r.minute_utc,tm);tm.calls+=r.calls;tm.sdrs.add(id)
   const sc=sdrCells.get(id)??new Map<number,[number,number]>();cell(sc,hk,r);sdrCells.set(id,sc)
   const cc=clientCells.get(client.key)??new Map<number,[number,number]>();cell(cc,hk,r);clientCells.set(client.key,cc)
+ }
+ for(const r of minuteCounts??rows.filter(r=>!workspaceFilter||workspaceFilter.has(r.workspace_label))){
+  const caller=resolve(r.sdr_name),p=caller.kind==='team'?per.get(caller.id):undefined;if(caller.kind!=='team'||!p)continue
+  p.minutes.set(r.minute_utc,(p.minutes.get(r.minute_utc)??0)+r.calls)
+  const tm=minutes.get(r.minute_utc)??{calls:0,sdrs:new Set<number>()};minutes.set(r.minute_utc,tm);tm.calls+=r.calls;tm.sdrs.add(caller.id)
  }
  const dispositions=new Map<string,{label:string;outcome:CallOutcome;calls:number;bands:[number,number,number,number];seconds:number;sdrs:Set<number>}>()
  const sdrPositives=new Map<number,Positives>(),clientPositives=new Map<string,Positives>(),teamPositives=noPositives()
@@ -183,42 +210,37 @@ export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbo
  const clientName=(key:string)=>{const label=key.startsWith('w:')?key.slice(2):null;return label!==null?{clientId:null,name:'Unmapped: '+label}:(()=>{const w=workspaces.find(x=>'c'+x.client_id===key)!;return {clientId:w.client_id,name:w.client_name}})()}
  const split=(m:Map<string,Counts>,sdrsOf:(key:string)=>number,positivesOf:(key:string)=>Positives=()=>noPositives()):ClientSplit[]=>[...m.entries()].map(([key,c])=>({...c,key,...clientName(key),sdrs:sdrsOf(key),positives:positivesOf(key)})).sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name))
  const selection={from:chicagoDayWindow(day).fromUtc,to:chicagoDayWindow(to).toUtc}
- type Busy={minute:string;hour:number;m:{counts:Counts;clients:Map<string,number>};h:{counts:Counts;clients:Map<string,number>;minutes:Set<string>;first:string}}
- const busy=new Map<number,Busy>()
- for(const [id,p] of per){
-  const minute=[...p.minutes].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0][0],hour=[...p.hours].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0][0]
-  busy.set(id,{minute,hour,m:{counts:zero(),clients:new Map()},h:{counts:zero(),clients:new Map(),minutes:new Set(),first:''}})
- }
+ const busiestHours=new Map<number,{hour:number;rows:MinuteRow[]}>()
+ for(const [id,p] of per)busiestHours.set(id,{hour:[...p.hours].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0][0],rows:[]})
  for(const r of rows){
   if(workspaceFilter&&!workspaceFilter.has(r.workspace_label))continue
   const caller=resolve(r.sdr_name);if(caller.kind!=='team')continue
-  const b=busy.get(caller.id)!,client=clientOf(r.workspace_label).name
-  if(r.minute_utc===b.minute){add(b.m.counts,r);b.m.clients.set(client,(b.m.clients.get(client)??0)+r.calls)}
-  if(istHourKey(r.minute_utc)===b.hour){add(b.h.counts,r);b.h.clients.set(client,(b.h.clients.get(client)??0)+r.calls);b.h.minutes.add(r.minute_utc);if(!b.h.first||r.minute_utc<b.h.first)b.h.first=r.minute_utc}
+  const b=busiestHours.get(caller.id)!;if(istHourKey(r.minute_utc)===b.hour)b.rows.push(r)
  }
- const period=(c:Counts,clients:Map<string,number>,activeMinutes:number)=>({calls:c.calls,connected:c.connected,conversations:c.conversations,talkSeconds:c.talkSeconds,wrongNumbers:c.wrongNumbers,blank:c.blank,activeMinutes,clients:[...clients].map(([name,calls])=>({name,calls})).sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name)),dispositions:null})
- const busiest=(id:number):{busiestMinute:BusiestPeriod|null;busiestHour:BusiestPeriod|null}=>{
-  const b=busy.get(id);if(!b)return {busiestMinute:null,busiestHour:null}
-  const iso=(ms:number)=>new Date(ms).toISOString(),start=b.hour*3600000-IST_OFFSET_MS,end=start+3600000
-  // An IST hour can cross US Central midnight; only the selected days' part is counted.
-  const from=iso(start)<selection.from?selection.from:iso(start),until=iso(end)>selection.to?selection.to:iso(end)
+ const iso=(ms:number)=>new Date(ms).toISOString()
+ const busiest=(id:number,minuteCalls:[string,number][]):{busiestMinute:BusiestMinute|null;busiestHour:BusiestHour|null}=>{
+  const {hour,rows:hourRows}=busiestHours.get(id)!,start=hour*3600000-IST_OFFSET_MS,end=start+3600000
+  const top=[...minuteCalls].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0]
   return {
-   busiestMinute:{...clockOf(b.minute),fromUtc:b.minute+':00.000Z',toUtc:iso(minuteMs(b.minute)+60000),...period(b.m.counts,b.m.clients,1)},
-   busiestHour:{ist:istHourLabel(b.hour)+' – '+istHourLabel(b.hour+1),ct:ctClock(iso(start).slice(0,16))+' – '+ctClock(iso(end).slice(0,16)),day:ctDayOf(b.h.first),fromUtc:from,toUtc:until,...period(b.h.counts,b.h.clients,b.h.minutes.size)}
+   busiestMinute:top?{...clockOf(top[0]),fromUtc:top[0]+':00.000Z',toUtc:iso(minuteMs(top[0])+60000),calls:top[1],activeMinutes:1,...detailMissing}:null,
+   // An IST hour can cross US Central midnight; only the selected days' part is counted.
+   busiestHour:{ist:istHourLabel(hour)+' – '+istHourLabel(hour+1),ct:ctClock(iso(start).slice(0,16))+' – '+ctClock(iso(end).slice(0,16)),day:ctDayOf(hourRows.reduce((a,r)=>r.minute_utc<a?r.minute_utc:a,hourRows[0].minute_utc)),
+    fromUtc:iso(start)<selection.from?selection.from:iso(start),toUtc:iso(end)>selection.to?selection.to:iso(end),
+    calls:hourRows.reduce((n,r)=>n+r.calls,0),activeMinutes:minuteCalls.filter(([m])=>istHourKey(m)===hour).length,...periodDetail(hourRows,clientOf)}
   }
  }
  const sdrs:SdrInsight[]=team.map(m=>{
   const p=per.get(m.id)
   if(!p)return {...zero(),id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:false,ownPhoneCalls:0,outbound:0,inbound:0,activeMinutes:0,activeHours:0,activeDays:0,callsPerActiveHour:null,busiestMinute:null,busiestHour:null,burstMinutes:0,firstCall:null,lastCall:null,clients:[],positives:noPositives()}
   const sorted=[...p.minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0]))
-  const activeHours=new Set(sorted.map(([k])=>istHourKey(k))).size
+  const activeHours=p.hours.size
   const own=level==='CLIENT'?0:[...p.days].reduce((n,d)=>n+ownPhoneCalls(m.id,d,ownPhoneCredits),0)
-  return {...p.counts,id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:true,ownPhoneCalls:own,outbound:p.outbound+own,inbound:p.inbound,activeMinutes:sorted.length,activeHours,activeDays:p.days.size,callsPerActiveHour:activeHours?Math.round(p.counts.calls/activeHours*10)/10:null,...busiest(m.id),burstMinutes:sorted.filter(([,n])=>n>BURST_CALLS_PER_MINUTE).length,firstCall:multiDay?null:clockOf(sorted[0][0]),lastCall:multiDay?null:clockOf(sorted[sorted.length-1][0]),clients:split(p.clients,()=>1),positives:sdrPositives.get(m.id)??noPositives()}
+  return {...p.counts,id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:true,ownPhoneCalls:own,outbound:p.outbound+own,inbound:p.inbound,activeMinutes:sorted.length,activeHours,activeDays:p.days.size,callsPerActiveHour:activeHours?Math.round(p.counts.calls/activeHours*10)/10:null,...busiest(m.id,sorted),burstMinutes:sorted.filter(([,n])=>n>BURST_CALLS_PER_MINUTE).length,firstCall:multiDay||!sorted.length?null:clockOf(sorted[0][0]),lastCall:multiDay||!sorted.length?null:clockOf(sorted[sorted.length-1][0]),clients:split(p.clients,()=>1),positives:sdrPositives.get(m.id)??noPositives()}
  }).filter(s=>level!=='CLIENT'||s.matched).sort((a,b)=>b.calls+b.ownPhoneCalls-a.calls-a.ownPhoneCalls||Number(b.matched)-Number(a.matched)||a.name.localeCompare(b.name))
  const minuteList:MinuteInsight[]=[...minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([key,v])=>({key,...clockOf(key),calls:v.calls,sdrs:v.sdrs.size,burstSdrs:[...v.sdrs].filter(id=>(per.get(id)?.minutes.get(key)??0)>BURST_CALLS_PER_MINUTE).length}))
  const hourList=[...hours.values()].sort((a,b)=>a.key-b.key)
  const top=<T extends PeakMinute>(list:T[]):T|null=>[...list].sort((a,b)=>b.calls-a.calls||a.key.localeCompare(b.key)||a.sdrName.localeCompare(b.sdrName))[0]??null
- const peakOf=(s:SdrInsight,p:BusiestPeriod)=>({key:p.fromUtc.slice(0,16),ist:p.ist,ct:p.ct,day:p.day,calls:p.calls,sdrId:s.id,sdrName:s.name})
+ const peakOf=(s:SdrInsight,p:BusiestMinute|BusiestHour)=>({key:p.fromUtc.slice(0,16),ist:p.ist,ct:p.ct,day:p.day,calls:p.calls,sdrId:s.id,sdrName:s.name})
  const peakMinute=top<PeakMinute>(sdrs.flatMap(s=>s.busiestMinute?[peakOf(s,s.busiestMinute)]:[]))
  const peakHour=top<PeakHour>(sdrs.flatMap(s=>s.busiestHour?[{...peakOf(s,s.busiestHour),connected:s.busiestHour.connected}]:[]))
  const gridHours=hourList.length?Array.from({length:hourList[hourList.length-1].key-hourList[0].key+1},(_,i)=>{const key=hourList[0].key+i;return {key,label:hourOfDayLabel(key)}}):[]
@@ -247,22 +269,16 @@ export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbo
  }
 }
 
-export type BusiestDispositionRow={win:string;dkey:string;calls:number;seconds:number}
-/** `[window id, raw SAGI caller name, from, to)` for each SDR's busiest minute (`m<id>`) and hour (`h<id>`). */
-export function busiestWindows(c:CallInsights,callers:Map<string,number>):[string,string,string,string][]{
- const names=new Map<number,string[]>()
- for(const [name,id] of callers)names.set(id,[...names.get(id)??[],name])
- return c.sdrs.flatMap(s=>(names.get(s.id)??[]).flatMap(name=>([['m',s.busiestMinute],['h',s.busiestHour]] as const).flatMap(([k,p])=>p?[[k+s.id,name,p.fromUtc,p.toUtc] as [string,string,string,string]]:[])))
+/** `[SDR id, raw SAGI caller name, from, to)` for each SDR's busiest minute. */
+export function busiestMinuteWindows(c:CallInsights,callers:Map<string,number>):[number,string,string,string][]{
+ const byId=new Map(c.sdrs.map(s=>[s.id,s.busiestMinute]))
+ return [...callers].flatMap(([name,id])=>{const p=byId.get(id);return p?[[id,name,p.fromUtc,p.toUtc] as [number,string,string,string]]:[]})
 }
-/** Adds the dispositions used in each SDR's busiest minute and hour. */
-export function withBusiestDispositions(c:CallInsights,rows:BusiestDispositionRow[]):CallInsights{
- const byWindow=new Map<string,Map<string,PeriodDisposition>>()
- for(const r of rows){
-  const g=dispositionGroup(r.dkey),m=byWindow.get(r.win)??new Map<string,PeriodDisposition>(),d=m.get(g.label)??{label:g.label,outcome:g.outcome,calls:0,seconds:0}
-  d.calls+=r.calls;d.seconds+=r.seconds;m.set(g.label,d);byWindow.set(r.win,m)
- }
- const attach=(p:BusiestPeriod|null,win:string)=>p&&{...p,dispositions:[...byWindow.get(win)?.values()??[]].sort((a,b)=>b.calls-a.calls||a.label.localeCompare(b.label))}
- return {...c,sdrs:c.sdrs.map(s=>({...s,busiestMinute:attach(s.busiestMinute,'m'+s.id),busiestHour:attach(s.busiestHour,'h'+s.id)}))}
+/** Adds outcomes, clients and dispositions to each SDR's busiest minute. */
+export function withBusiestMinutes(c:CallInsights,rows:(MinuteRow&{sdrId:number})[],workspaces:WorkspaceClient[]):CallInsights{
+ const clientOf=workspaceClients(workspaces),byId=new Map<number,MinuteRow[]>()
+ for(const r of rows)byId.set(r.sdrId,[...byId.get(r.sdrId)??[],r])
+ return {...c,sdrs:c.sdrs.map(s=>{const found=byId.get(s.id);return s.busiestMinute&&found?{...s,busiestMinute:{...s.busiestMinute,...periodDetail(found,clientOf)}}:s})}
 }
 
 /** Average per SDR who called in the selection; rates are pooled over the team's
