@@ -4,8 +4,9 @@
  * is derived from `started_at_utc`. The reporting day is the US Central day;
  * clocks are shown in IST (fixed UTC+5:30) with Central time as secondary. */
 import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls,type OwnPhoneCallCredit} from './sagi-own-phone-calls.ts'
+import {CONVERSATION_OVER_SECONDS,dispositionGroup,type CallOutcome,type PositiveKind} from './sagi-disposition-outcomes.ts'
+export {CONVERSATION_OVER_SECONDS}
 export const CALL_INSIGHTS_ZONE='America/Chicago'
-export const CONVERSATION_SECONDS=30
 /** One SDR placing more than this many calls in a single minute is a burst. */
 export const BURST_CALLS_PER_MINUTE=5
 /** Callers who are not SDRs and are absent from the employee registry. */
@@ -13,7 +14,7 @@ export const NON_SDR_CALLERS=['logan roliff']
 export const NO_AGENT_CALLER='unassigned'
 const IST_OFFSET_MS=19800000
 
-export type MinuteRow={sdr_name:string|null;minute_utc:string;direction:string;workspace_label:string;calls:number;connected:number;conversations:number;talk_seconds:number;talk_unknown:number;status_unknown:number}
+export type MinuteRow={sdr_name:string|null;minute_utc:string;direction:string;workspace_label:string;calls:number;connected:number;conversations:number;talk_seconds:number;talk_unknown:number;status_unknown:number;wrong_numbers?:number;answered?:number;blank?:number;long_not_connected?:number;unclassified?:number}
 export type InboundRow={workspace_label:string;calls:number;missed:number}
 export type WorkspaceClient={workspace_label:string;client_id:number;client_name:string;atl_id:number|null}
 export type Employee={user_id:number;names:string[]}
@@ -21,12 +22,17 @@ export type TeamMember={id:number;name:string;atlId:number|null;atlName:string|n
 export type Level='ATL'|'TL'|'SDR'|'CLIENT'
 /** `day` is the US Central reporting day of the moment, shown in multi-day ranges. */
 export type Clock={ist:string;ct:string;day:string}
-type Counts={calls:number;connected:number;conversations:number;talkSeconds:number;talkUnknown:number;statusUnknown:number}
+/** `connected` and `conversations` follow the disposition rules (sagi-disposition-outcomes.ts);
+ * `answered` is SuperAGI's own "completed" status, kept for comparison. */
+type Counts={calls:number;connected:number;conversations:number;talkSeconds:number;talkUnknown:number;statusUnknown:number;wrongNumbers:number;answered:number;blank:number;longNotConnected:number;unclassified:number}
+export type Positives=Record<PositiveKind,number>
+export type DispositionRow={sdr_name:string|null;workspace_label:string;dkey:string;calls:number;b1:number;b2:number;b3:number;b4:number;seconds:number}
+export type DispositionInsight={label:string;outcome:CallOutcome;calls:number;bands:[number,number,number,number];seconds:number;sdrs:number}
 /** A client is the workspace's mapped `client_registry` row (Karan's rule:
  * workspace_label -> sagi_workspace_mapping.account -> client_registry), else
  * the workspace itself, labelled "Unmapped: <label>". */
-export type ClientSplit=Counts&{key:string;clientId:number|null;name:string;sdrs:number}
-export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:string|null;matched:boolean;ownPhoneCalls:number;outbound:number;inbound:number;activeMinutes:number;activeHours:number;activeDays:number;callsPerActiveHour:number|null;peakMinuteCalls:number|null;peakMinute:Clock|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null;clients:ClientSplit[]}
+export type ClientSplit=Counts&{key:string;clientId:number|null;name:string;sdrs:number;positives:Positives}
+export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:string|null;matched:boolean;ownPhoneCalls:number;outbound:number;inbound:number;activeMinutes:number;activeHours:number;activeDays:number;callsPerActiveHour:number|null;peakMinuteCalls:number|null;peakMinute:Clock|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null;clients:ClientSplit[];positives:Positives}
 /** `key` orders IST hours of the day across IST midnight (11 AM first, as a US
  * Central day starts at 11:30 AM IST), so one day or a range adds up by hour. */
 export type HourInsight={key:number;label:string;calls:number;connected:number;conversations:number;talkSeconds:number}
@@ -36,8 +42,8 @@ export type DayInsight={day:string;calls:number;ownPhoneCalls:number;connected:n
 export type CallInsights={
  /** `day` is the first and `to` the last US Central day of the selection. */
  day:string;to:string;days:number;multiDay:boolean;zone:string;window:{fromUtc:string;toUtc:string}
- team:Counts&{ownPhoneCalls:number;sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null}
- hours:HourInsight[];minutes:MinuteInsight[];daily:DayInsight[];sdrs:SdrInsight[];clients:ClientSplit[]
+ team:Counts&{positives:Positives;ownPhoneCalls:number;sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null}
+ hours:HourInsight[];minutes:MinuteInsight[];daily:DayInsight[];sdrs:SdrInsight[];clients:ClientSplit[];dispositions:DispositionInsight[]
  grid:{hours:{key:number;label:string}[];sdrs:(GridRow&{id:number;name:string})[];clients:(GridRow&{key:string;clientId:number|null;name:string})[]}
  /** ATL (cluster), SDR and client views carry only the selected SDRs' calls;
   * org-wide reconciliation and unattributed figures are null. An SDR view
@@ -49,8 +55,9 @@ export type CallInsights={
  truncated:boolean
 }
 
-const zero=():Counts=>({calls:0,connected:0,conversations:0,talkSeconds:0,talkUnknown:0,statusUnknown:0})
-const add=(c:Counts,r:MinuteRow)=>{c.calls+=r.calls;c.connected+=r.connected;c.conversations+=r.conversations;c.talkSeconds+=r.talk_seconds;c.talkUnknown+=r.talk_unknown;c.statusUnknown+=r.status_unknown}
+const zero=():Counts=>({calls:0,connected:0,conversations:0,talkSeconds:0,talkUnknown:0,statusUnknown:0,wrongNumbers:0,answered:0,blank:0,longNotConnected:0,unclassified:0})
+const noPositives=():Positives=>({meeting:0,presentation:0,interested:0,callback:0,nda_rfq:0})
+const add=(c:Counts,r:MinuteRow)=>{c.calls+=r.calls;c.connected+=r.connected;c.conversations+=r.conversations;c.talkSeconds+=r.talk_seconds;c.talkUnknown+=r.talk_unknown;c.statusUnknown+=r.status_unknown;c.wrongNumbers+=r.wrong_numbers??0;c.answered+=r.answered??0;c.blank+=r.blank??0;c.longNotConnected+=r.long_not_connected??0;c.unclassified+=r.unclassified??0}
 /** Plain-matching rule (SAGI name review, table A): case, spacing and punctuation
  * only. Apostrophes are dropped; `.`, `-`, `_` and `,` separate words. */
 export const normalizeCallerName=(name:string|null|undefined)=>String(name??'').toLowerCase().replace(/[\u2019']/g,'').replace(/[.\-_,]/g,' ').replace(/\s+/g,' ').trim()
@@ -99,13 +106,30 @@ export function employeeNameIndex(employees:Employee[]){
  for(const e of employees)for(const raw of e.names){const n=normalizeCallerName(raw);if(!n)continue;const s=index.get(n)??new Set<number>();s.add(e.user_id);index.set(n,s)}
  return index
 }
+type Caller={kind:'team';id:number}|{kind:'noAgent'|'excluded'|'ambiguous'|'unmatched'|'other';name:string}
+/** One attribution rule for every query: exact normalized name to exactly one employee, then team membership. */
+export function callerResolver(employees:Employee[],team:TeamMember[]){
+ const index=employeeNameIndex(employees),members=new Set(team.map(m=>m.id)),cache=new Map<string,Caller>()
+ return (raw:string|null):Caller=>{
+  const name=normalizeCallerName(raw),hit=cache.get(name);if(hit)return hit
+  const ids=index.get(name)
+  const c:Caller=!name||name===NO_AGENT_CALLER?{kind:'noAgent',name}:NON_SDR_CALLERS.includes(name)?{kind:'excluded',name}:!ids?{kind:'unmatched',name}:ids.size!==1?{kind:'ambiguous',name}:members.has([...ids][0])?{kind:'team',id:[...ids][0]}:{kind:'other',name}
+  cache.set(name,c);return c
+ }
+}
+/** Raw SAGI caller names that resolve to a member of the team, for the contacts query. */
+export function teamCallerNames(rows:{sdr_name:string|null;workspace_label:string}[],employees:Employee[],team:TeamMember[],workspaceFilter:Set<string>|null=null){
+ const resolve=callerResolver(employees,team),out=new Map<string,number>()
+ for(const r of rows){if(workspaceFilter&&!workspaceFilter.has(r.workspace_label))continue;const c=resolve(r.sdr_name);if(c.kind==='team'&&r.sdr_name!==null)out.set(r.sdr_name,c.id)}
+ return out
+}
 export function workspaceClients(workspaces:WorkspaceClient[]){
  const map=new Map(workspaces.map(w=>[w.workspace_label,w]))
  return (label:string)=>{const w=map.get(label);return w?{key:'c'+w.client_id,clientId:w.client_id,name:w.client_name}:{key:'w:'+label,clientId:null,name:'Unmapped: '+label}}
 }
 
-export function buildCallInsights({day,to=day,level,rows,inbound,workspaces,employees,team,teamAtls,workspaceFilter=null,truncated=false,ownPhoneCredits=OWN_PHONE_CALL_CREDITS}:{day:string;to?:string;level:Level;rows:MinuteRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];workspaceFilter?:Set<string>|null;truncated?:boolean;ownPhoneCredits?:OwnPhoneCallCredit[]}):CallInsights{
- const multiDay=to!==day,cluster=level!=='TL',index=employeeNameIndex(employees),members=new Map(team.map(m=>[m.id,m])),clientOf=workspaceClients(workspaces)
+export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbound,workspaces,employees,team,teamAtls,workspaceFilter=null,truncated=false,ownPhoneCredits=OWN_PHONE_CALL_CREDITS}:{day:string;to?:string;level:Level;rows:MinuteRow[];dispositionRows?:DispositionRow[];inbound:InboundRow[];workspaces:WorkspaceClient[];employees:Employee[];team:TeamMember[];teamAtls:number[];workspaceFilter?:Set<string>|null;truncated?:boolean;ownPhoneCredits?:OwnPhoneCallCredit[]}):CallInsights{
+ const multiDay=to!==day,cluster=level!=='TL',resolve=callerResolver(employees,team),clientOf=workspaceClients(workspaces)
  const rec={total:0,team:0,otherEmployees:0,unattributed:0,ambiguous:0,noAgent:0,excludedNonSdr:0},unmatchedNames=new Set<string>(),unattributed=zero()
  type Per={counts:Counts;outbound:number;inbound:number;minutes:Map<string,number>;clients:Map<string,Counts>;days:Set<string>}
  const per=new Map<number,Per>(),teamCounts=zero(),hours=new Map<number,HourInsight>(),minutes=new Map<string,{calls:number;sdrs:Set<number>}>()
@@ -114,13 +138,15 @@ export function buildCallInsights({day,to=day,level,rows,inbound,workspaces,empl
  for(const r of rows){
   if(workspaceFilter&&!workspaceFilter.has(r.workspace_label))continue
   rec.total+=r.calls
-  const name=normalizeCallerName(r.sdr_name)
-  if(!name||name===NO_AGENT_CALLER){rec.noAgent+=r.calls;continue}
-  if(NON_SDR_CALLERS.includes(name)){rec.excludedNonSdr+=r.calls;continue}
-  const ids=index.get(name)
-  if(!ids||ids.size!==1){if(ids)rec.ambiguous+=r.calls;else unmatchedNames.add(name);rec.unattributed+=r.calls;add(unattributed,r);continue}
-  const id=[...ids][0]
-  if(!members.has(id)){rec.otherEmployees+=r.calls;continue}
+  const caller=resolve(r.sdr_name)
+  if(caller.kind!=='team'){
+   if(caller.kind==='noAgent')rec.noAgent+=r.calls
+   else if(caller.kind==='excluded')rec.excludedNonSdr+=r.calls
+   else if(caller.kind==='other')rec.otherEmployees+=r.calls
+   else{if(caller.kind==='ambiguous')rec.ambiguous+=r.calls;else unmatchedNames.add(caller.name);rec.unattributed+=r.calls;add(unattributed,r)}
+   continue
+  }
+  const id=caller.id
   rec.team+=r.calls;add(teamCounts,r)
   const p=per.get(id)??{counts:zero(),outbound:0,inbound:0,minutes:new Map<string,number>(),clients:new Map<string,Counts>(),days:new Set<string>()};per.set(id,p)
   add(p.counts,r);if(r.direction==='inbound')p.inbound+=r.calls;else p.outbound+=r.calls
@@ -135,15 +161,24 @@ export function buildCallInsights({day,to=day,level,rows,inbound,workspaces,empl
   const sc=sdrCells.get(id)??new Map<number,[number,number]>();cell(sc,hk,r);sdrCells.set(id,sc)
   const cc=clientCells.get(client.key)??new Map<number,[number,number]>();cell(cc,hk,r);clientCells.set(client.key,cc)
  }
+ const dispositions=new Map<string,{label:string;outcome:CallOutcome;calls:number;bands:[number,number,number,number];seconds:number;sdrs:Set<number>}>()
+ const sdrPositives=new Map<number,Positives>(),clientPositives=new Map<string,Positives>(),teamPositives=noPositives()
+ for(const r of dispositionRows){
+  if(workspaceFilter&&!workspaceFilter.has(r.workspace_label))continue
+  const caller=resolve(r.sdr_name);if(caller.kind!=='team')continue
+  const g=dispositionGroup(r.dkey),d=dispositions.get(g.label)??{label:g.label,outcome:g.outcome,calls:0,bands:[0,0,0,0] as [number,number,number,number],seconds:0,sdrs:new Set<number>()};dispositions.set(g.label,d)
+  d.calls+=r.calls;d.bands[0]+=r.b1;d.bands[1]+=r.b2;d.bands[2]+=r.b3;d.bands[3]+=r.b4;d.seconds+=r.seconds;d.sdrs.add(caller.id)
+  if(g.positive){const sp=sdrPositives.get(caller.id)??noPositives();sp[g.positive]+=r.calls;sdrPositives.set(caller.id,sp);const ck=clientOf(r.workspace_label).key,cp=clientPositives.get(ck)??noPositives();cp[g.positive]+=r.calls;clientPositives.set(ck,cp);teamPositives[g.positive]+=r.calls}
+ }
  const clientName=(key:string)=>{const label=key.startsWith('w:')?key.slice(2):null;return label!==null?{clientId:null,name:'Unmapped: '+label}:(()=>{const w=workspaces.find(x=>'c'+x.client_id===key)!;return {clientId:w.client_id,name:w.client_name}})()}
- const split=(m:Map<string,Counts>,sdrsOf:(key:string)=>number):ClientSplit[]=>[...m.entries()].map(([key,c])=>({...c,key,...clientName(key),sdrs:sdrsOf(key)})).sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name))
+ const split=(m:Map<string,Counts>,sdrsOf:(key:string)=>number,positivesOf:(key:string)=>Positives=()=>noPositives()):ClientSplit[]=>[...m.entries()].map(([key,c])=>({...c,key,...clientName(key),sdrs:sdrsOf(key),positives:positivesOf(key)})).sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name))
  const sdrs:SdrInsight[]=team.map(m=>{
   const p=per.get(m.id)
-  if(!p)return {...zero(),id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:false,ownPhoneCalls:0,outbound:0,inbound:0,activeMinutes:0,activeHours:0,activeDays:0,callsPerActiveHour:null,peakMinuteCalls:null,peakMinute:null,burstMinutes:0,firstCall:null,lastCall:null,clients:[]}
+  if(!p)return {...zero(),id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:false,ownPhoneCalls:0,outbound:0,inbound:0,activeMinutes:0,activeHours:0,activeDays:0,callsPerActiveHour:null,peakMinuteCalls:null,peakMinute:null,burstMinutes:0,firstCall:null,lastCall:null,clients:[],positives:noPositives()}
   const sorted=[...p.minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0])),peak=[...sorted].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0]
   const activeHours=new Set(sorted.map(([k])=>istHourKey(k))).size
   const own=level==='CLIENT'?0:[...p.days].reduce((n,d)=>n+ownPhoneCalls(m.id,d,ownPhoneCredits),0)
-  return {...p.counts,id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:true,ownPhoneCalls:own,outbound:p.outbound+own,inbound:p.inbound,activeMinutes:sorted.length,activeHours,activeDays:p.days.size,callsPerActiveHour:activeHours?Math.round(p.counts.calls/activeHours*10)/10:null,peakMinuteCalls:peak[1],peakMinute:clockOf(peak[0]),burstMinutes:sorted.filter(([,n])=>n>BURST_CALLS_PER_MINUTE).length,firstCall:multiDay?null:clockOf(sorted[0][0]),lastCall:multiDay?null:clockOf(sorted[sorted.length-1][0]),clients:split(p.clients,()=>1)}
+  return {...p.counts,id:m.id,name:m.name,atlId:m.atlId,atlName:m.atlName,matched:true,ownPhoneCalls:own,outbound:p.outbound+own,inbound:p.inbound,activeMinutes:sorted.length,activeHours,activeDays:p.days.size,callsPerActiveHour:activeHours?Math.round(p.counts.calls/activeHours*10)/10:null,peakMinuteCalls:peak[1],peakMinute:clockOf(peak[0]),burstMinutes:sorted.filter(([,n])=>n>BURST_CALLS_PER_MINUTE).length,firstCall:multiDay?null:clockOf(sorted[0][0]),lastCall:multiDay?null:clockOf(sorted[sorted.length-1][0]),clients:split(p.clients,()=>1),positives:sdrPositives.get(m.id)??noPositives()}
  }).filter(s=>level!=='CLIENT'||s.matched).sort((a,b)=>b.calls+b.ownPhoneCalls-a.calls-a.ownPhoneCalls||Number(b.matched)-Number(a.matched)||a.name.localeCompare(b.name))
  const minuteList:MinuteInsight[]=[...minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([key,v])=>({key,...clockOf(key),calls:v.calls,sdrs:v.sdrs.size,burstSdrs:[...v.sdrs].filter(id=>(per.get(id)?.minutes.get(key)??0)>BURST_CALLS_PER_MINUTE).length}))
  const hourList=[...hours.values()].sort((a,b)=>a.key-b.key)
@@ -151,7 +186,7 @@ export function buildCallInsights({day,to=day,level,rows,inbound,workspaces,empl
  const peakHour=[...hourList].sort((a,b)=>b.calls-a.calls||a.key-b.key)[0]??null
  const gridHours=hourList.length?Array.from({length:hourList[hourList.length-1].key-hourList[0].key+1},(_,i)=>{const key=hourList[0].key+i;return {key,label:hourOfDayLabel(key)}}):[]
  const cellsOf=(m:Map<number,[number,number]>|undefined)=>gridHours.map(h=>m?.get(h.key)??[0,0] as [number,number])
- const clientList=split(new Map([...clients].map(([k,v])=>[k,v.counts])),key=>clients.get(key)!.sdrs.size)
+ const clientList=split(new Map([...clients].map(([k,v])=>[k,v.counts])),key=>clients.get(key)!.sdrs.size,key=>clientPositives.get(key)??noPositives())
  const byWorkspace=new Map(workspaces.map(w=>[w.workspace_label,w])),atls=new Set(teamAtls)
  const teamWorkspaces=level==='SDR'?[]:inbound.flatMap(r=>{
   const w=byWorkspace.get(r.workspace_label),inScope=workspaceFilter?workspaceFilter.has(r.workspace_label):!!w&&w.atl_id!==null&&atls.has(w.atl_id)
@@ -163,8 +198,9 @@ export function buildCallInsights({day,to=day,level,rows,inbound,workspaces,empl
  const dailyList:DayInsight[]=[...daily.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([d,v])=>({day:d,calls:v.counts.calls,ownPhoneCalls:ownByDay(d),connected:v.counts.connected,conversations:v.counts.conversations,talkSeconds:v.counts.talkSeconds,sdrs:v.sdrs.size}))
  return {
   day,to,days:dayRange(day,to).length,multiDay,zone:CALL_INSIGHTS_ZONE,window:{fromUtc:chicagoDayWindow(day).fromUtc,toUtc:chicagoDayWindow(to).toUtc},
-  team:{...teamCounts,ownPhoneCalls:sdrs.reduce((n,s)=>n+s.ownPhoneCalls,0),sdrs:level==='CLIENT'?sdrs.length:team.length,matchedSdrs:sdrs.filter(s=>s.matched).length,activeMinutes:minuteList.length,peakMinute,peakHour,burstMinutes:sdrs.reduce((n,s)=>n+s.burstMinutes,0),firstCall:firstMinute?clockOf(firstMinute):null,lastCall:lastMinute?clockOf(lastMinute):null},
+  team:{...teamCounts,positives:teamPositives,ownPhoneCalls:sdrs.reduce((n,s)=>n+s.ownPhoneCalls,0),sdrs:level==='CLIENT'?sdrs.length:team.length,matchedSdrs:sdrs.filter(s=>s.matched).length,activeMinutes:minuteList.length,peakMinute,peakHour,burstMinutes:sdrs.reduce((n,s)=>n+s.burstMinutes,0),firstCall:firstMinute?clockOf(firstMinute):null,lastCall:lastMinute?clockOf(lastMinute):null},
   hours:hourList,minutes:multiDay?[]:minuteList,daily:dailyList,sdrs,clients:clientList,
+  dispositions:[...dispositions.values()].map(d=>({label:d.label,outcome:d.outcome,calls:d.calls,bands:d.bands,seconds:d.seconds,sdrs:d.sdrs.size})).sort((a,b)=>b.calls-a.calls||a.label.localeCompare(b.label)),
   grid:{hours:gridHours,sdrs:sdrs.filter(s=>s.matched).map(s=>({id:s.id,name:s.name,cells:cellsOf(sdrCells.get(s.id))})),clients:clientList.map(c=>({key:c.key,clientId:c.clientId,name:c.name,cells:cellsOf(clientCells.get(c.key))}))},
   level,
   reconciliation:cluster?null:{...rec,unattributedNames:unmatchedNames.size},

@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
+import {callOutcome,dispositionGroup,normalizeDisposition,DISPOSITION_GROUPS,CONNECTED_SQL,WRONG_NUMBER_SQL,NOT_CONNECTED_SQL} from '../../features/prototype/sagi-disposition-outcomes.ts'
 import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls} from '../../features/prototype/sagi-own-phone-calls.ts'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,dispositionSql,contactsBySdrSql,contactsTotalSql,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
-import {buildCallInsights,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,teamCallerNames,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
 const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
@@ -69,7 +70,9 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
    team:[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'},{id:4,name:'Ben O.',atlId:2,atlName:'Ana'},{id:6,name:'Missing SDR',atlId:2,atlName:'Ana'}],teamAtls:[2]})
   assert.equal(result.reconciliation.total,17)
   assert.deepEqual({...result.reconciliation},{total:17,team:12,otherEmployees:1,unattributed:1,unattributedNames:1,ambiguous:0,noAgent:2,excludedNonSdr:1})
-  assert.equal(result.team.calls,12);assert.equal(result.team.connected,4);assert.equal(result.team.conversations,3);assert.equal(result.team.talkSeconds,45+12+120+60)
+  // Fixture dispositions are 'Unknown' (blank): only blank calls of 45 s or more connect; none runs over 2 min.
+  assert.equal(result.team.calls,12);assert.equal(result.team.connected,3);assert.equal(result.team.conversations,0);assert.equal(result.team.talkSeconds,45+60+120)
+  assert.equal(result.team.answered,4);assert.equal(result.team.blank,12);assert.equal(result.team.wrongNumbers,0);assert.equal(result.team.unclassified,0)
   const asha=result.sdrs.find(s=>s.id===1)
   assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.deepEqual(asha.peakMinute,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
   assert.deepEqual(asha.firstCall,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.deepEqual(asha.lastCall,{ist:'10:40 PM',ct:'11:10 AM',day:'2026-12-17'});assert.equal(asha.activeHours,4);assert.equal(asha.callsPerActiveHour,2.8)
@@ -79,9 +82,9 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
   assert.equal(result.team.peakHour.label,'7 PM');assert.equal(result.team.burstMinutes,1)
   assert.deepEqual(result.hours.map(h=>[h.label,h.calls]),[['7 PM',8],['8 PM',2],['9 PM',1],['10 PM',1]])
   assert.deepEqual(result.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM'])
-  assert.deepEqual(result.grid.sdrs.find(r=>r.id===1).cells,[[7,0],[2,2],[1,0],[1,1]])
+  assert.deepEqual(result.grid.sdrs.find(r=>r.id===1).cells,[[7,0],[2,1],[1,0],[1,1]])
   assert.deepEqual(result.clients.map(c=>[c.name,c.calls,c.sdrs]),[['Alpha',11,1],['Beta',1,1]])
-  assert.equal(result.unattributed.calls,1);assert.equal(result.unattributed.conversations,1)
+  assert.equal(result.unattributed.calls,1);assert.equal(result.unattributed.conversations,0)
   assert.deepEqual(result.missedInbound,{org:2,orgInbound:3,team:1,workspaces:[{workspace:'W1',clientId:31,client:'Alpha',missed:1,inbound:2}],unmappedWorkspaces:1})
  }finally{sql.close()}
 })
@@ -357,5 +360,61 @@ test('a range keeps an SDR who changed ATL inside it, under their latest ATL; si
   assert.ok(!range('2026-12-11','2026-12-15','ATL',21).sdrs.includes(32),'after the move only the new ATL has the mover')
   for(const [day,root] of [['2026-12-09',21],['2026-12-09',20],['2026-12-17',20],['2026-12-21',20]])assert.deepEqual(range(day,day,'ATL',root).sdrs.sort(),teamOn(sql,day,'ATL',root).sdrs.sort(),day+' '+root)
   assert.equal(range('2026-12-05','2026-12-15','ATL',99),null)
+ }finally{sql.close()}
+})
+
+test('dispositions map to Karan’s three outcomes; blanks split at 45 s; unknown spellings stay unclassified',()=>{
+ for(const [d,s,o] of [['Connected',5,'connected'],['Not Intrested',10,'connected'],['  follo up ',0,'connected'],['Not the right Person',3,'connected'],['Do not call',2,'connected'],['No Answer',300,'not_connected'],['Voice Mail',40,'not_connected'],["Didn't ring",0,'not_connected'],['DND',0,'not_connected'],['Wrong Number',20,'wrong_number'],['No Longer in Service',5,'wrong_number'],['Invalid number',5,'wrong_number'],['Unmarked',44,'not_connected'],['Unmarked',45,'connected'],['',200,'connected'],[null,10,'not_connected'],['Unknown',46,'connected'],['Gatekeeper',90,'unclassified']])assert.equal(callOutcome(d,s),o,String(d)+' '+s)
+ assert.deepEqual(dispositionGroup('#blank_long'),{label:'Unmarked, 45 s or more',outcome:'connected'});assert.equal(dispositionGroup('#blank_short').outcome,'not_connected')
+ assert.equal(dispositionGroup('meeting').positive,'meeting');assert.equal(dispositionGroup('presentations').positive,'presentation');assert.equal(dispositionGroup('gatekeeper').outcome,'unclassified')
+ assert.equal(normalizeDisposition('  Not   the Right  Person '),'not the right person')
+ const aliases=DISPOSITION_GROUPS.flatMap(g=>g.aliases);assert.equal(new Set(aliases).size,aliases.length,'each spelling belongs to one group')
+})
+
+test('SQL outcomes match the mapping call by call; minute and disposition queries count bands, positives and blanks',()=>{
+ const sql=new DatabaseSync(':memory:');try{
+  sql.exec(callLogs)
+  const ins=sql.prepare("INSERT INTO sagi_call_logs(workspace_label,sagi_call_id,sdr_name,started_at_utc,call_date_local,call_hour_local,call_timezone,direction,disposition,call_status,duration_seconds,contact_number) VALUES(?,?,?,?,'2026-12-17',14,'UTC','outbound',?,?,?,?)")
+  const calls=[['W1','Asha Rao','Not interested','completed',150,'+15550001'],['W1','Asha Rao','Not intrested','completed',40,'+15550001'],['W1','Asha Rao','No Answer','completed',130,'+15550002'],['W1','Asha Rao','Unmarked','completed',44,'+15550003'],['W1','Asha Rao','Unmarked','completed',300,'+15550004'],['W2','Asha Rao','Meeting','completed',400,'+15550005'],['W2','Asha Rao','Wrong Number','completed',20,'+15550006'],['W2','Asha Rao','Gatekeeper','completed',60,'+15550007'],['W2','Ben Ode','Presentation','completed',200,'+15550008'],['W1','Ben Ode','Voicemail','voicemail',25,'+15550001']]
+  calls.forEach((c,i)=>ins.run(c[0],'x'+i,c[1],'2026-12-17T14:'+String(10+i).padStart(2,'0')+':00.000Z',c[2],c[3],c[4],c[5]))
+  for(const r of sql.prepare("SELECT disposition,duration_seconds,CASE WHEN "+CONNECTED_SQL+" THEN 'connected' WHEN "+WRONG_NUMBER_SQL+" THEN 'wrong_number' WHEN "+NOT_CONNECTED_SQL+" THEN 'not_connected' ELSE 'unclassified' END o FROM sagi_call_logs").all())assert.equal(r.o,callOutcome(r.disposition,r.duration_seconds),r.disposition+' '+r.duration_seconds)
+  const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
+  const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc),dispositionRows=sql.prepare(dispositionSql).all(dates,w.fromUtc,w.toUtc)
+  const employees=[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben Ode']}],team=[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'},{id:4,name:'Ben Ode',atlId:2,atlName:'Ana'}]
+  const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:2}]
+  const r=buildCallInsights({day:'2026-12-17',level:'TL',rows,dispositionRows,inbound:[],workspaces,employees,team,teamAtls:[2]})
+  assert.equal(r.team.calls,10);assert.equal(r.team.connected,5);assert.equal(r.team.conversations,4);assert.equal(r.team.wrongNumbers,1);assert.equal(r.team.unclassified,1);assert.equal(r.team.blank,2);assert.equal(r.team.longNotConnected,1);assert.equal(r.team.answered,9)
+  assert.equal(r.team.talkSeconds,150+40+300+400+200)
+  const label=l=>r.dispositions.find(x=>x.label===l)
+  assert.deepEqual({calls:label('Not Interested').calls,bands:label('Not Interested').bands,outcome:label('Not Interested').outcome},{calls:2,bands:[1,0,1,0],outcome:'connected'})
+  assert.deepEqual(label('No Answer').bands,[0,0,1,0]);assert.equal(label('Unmarked, under 45 s').calls,1);assert.equal(label('Unmarked, 45 s or more').calls,1);assert.equal(label('gatekeeper').outcome,'unclassified')
+  assert.deepEqual(r.team.positives,{meeting:1,presentation:1,interested:0,callback:0,nda_rfq:0})
+  assert.equal(r.sdrs.find(s=>s.id===1).positives.meeting,1);assert.equal(r.sdrs.find(s=>s.id===4).positives.presentation,1)
+  assert.deepEqual(r.clients.find(c=>c.name==='Beta').positives,{meeting:1,presentation:1,interested:0,callback:0,nda_rfq:0});assert.equal(r.clients.find(c=>c.name==='Beta').wrongNumbers,1)
+  const asha=r.sdrs.find(s=>s.id===1);assert.equal(asha.calls,8);assert.equal(asha.connected,4);assert.equal(asha.conversations,3)
+ }finally{sql.close()}
+})
+
+test('contacts count unique prospects and reach without ever returning a dialed number',()=>{
+ for(const q of [contactsBySdrSql,contactsTotalSql]){
+  const selectList=q.slice(0,q.indexOf(' FROM sagi_call_logs')),cleaned=selectList.replace('COUNT(DISTINCT contact_number)','').replace(/COUNT\(DISTINCT CASE WHEN [\s\S]*? THEN contact_number END\)/,'')
+  assert.ok(selectList.includes('COUNT(DISTINCT contact_number)'));assert.ok(!cleaned.includes('contact_number'),'contact_number only inside COUNT(DISTINCT ...)')
+  for(const col of ['contact_email','contact_name','call_notes','call_recording_url'])assert.ok(!q.includes(col))
+ }
+ const sql=new DatabaseSync(':memory:');try{
+  sql.exec(callLogs)
+  const ins=sql.prepare("INSERT INTO sagi_call_logs(workspace_label,sagi_call_id,sdr_name,started_at_utc,call_date_local,call_hour_local,call_timezone,direction,disposition,call_status,duration_seconds,contact_number) VALUES(?,?,?,?,'2026-12-17',14,'UTC','outbound',?,?,?,?)")
+  const calls=[['W1','Asha Rao','No Answer',0,'+15550001'],['W1','Asha Rao','Not interested',60,'+15550001'],['W1','Asha Rao','No Answer',0,'+15550002'],['W2','Asha Rao','Busy',0,'+15550003'],['W1','Ben Ode','Connected',30,'+15550002'],['W1','Other Team','Connected',30,'+15550009']]
+  calls.forEach((c,i)=>ins.run(c[0],'c'+i,c[1],'2026-12-17T14:'+String(10+i).padStart(2,'0')+':00.000Z',c[2],'completed',c[3],c[4]))
+  const w=chicagoDayWindow('2026-12-17'),dates=JSON.stringify(w.utcDates)
+  const rows=sql.prepare(minuteSql).all(dates,w.fromUtc,w.toUtc)
+  const callers=teamCallerNames(rows,[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben Ode']},{user_id:5,names:['Other Team']}],[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'},{id:4,name:'Ben Ode',atlId:2,atlName:'Ana'}])
+  assert.deepEqual([...callers.entries()].sort(),[['Asha Rao',1],['Ben Ode',4]])
+  const names=JSON.stringify([...callers.keys()])
+  const total=sql.prepare(contactsTotalSql).get(dates,w.fromUtc,w.toUtc,names,null,'[]'),bySdr=sql.prepare(contactsBySdrSql).all(dates,w.fromUtc,w.toUtc,names,null,'[]')
+  assert.deepEqual({...total},{dials:5,contacts:3,reached:2});assert.deepEqual(Object.keys(total).sort(),['contacts','dials','reached'])
+  assert.deepEqual(bySdr.map(r=>({...r})).sort((a,b)=>a.sdr_name.localeCompare(b.sdr_name)),[{sdr_name:'Asha Rao',dials:4,contacts:3,reached:1},{sdr_name:'Ben Ode',dials:1,contacts:1,reached:1}])
+  const w1=sql.prepare(contactsTotalSql).get(dates,w.fromUtc,w.toUtc,names,'["W1"]','["W1"]');assert.deepEqual({...w1},{dials:4,contacts:2,reached:2})
+  for(const r of [total,...bySdr])assert.ok(!Object.values(r).some(v=>String(v).startsWith('+1555')),'no dialed number in results')
  }finally{sql.close()}
 })
