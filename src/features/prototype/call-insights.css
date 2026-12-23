@@ -62,3 +62,10 @@
 .cin-heat th:first-child,.cin-heat td:first-child{text-align:left;position:sticky;left:0;background:var(--og-paper);z-index:1;min-width:150px}
 .cin-cell{min-width:58px;border-left:1px solid var(--og-line)}
 .cin-cell small{display:block;font-size:9px;color:var(--og-muted)}
+.cin-range{display:grid;gap:6px;justify-items:end}
+.cin-custom{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.cin-custom label{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--og-muted)}
+.cin-range-label{margin:0;font-size:12px;color:var(--og-muted)}
+.cin-range-label b{color:var(--og-text);font-weight:650}
+.cin-days{gap:3px}
+@media(max-width:980px){.cin-range{justify-items:start}}

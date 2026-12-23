@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {chicagoDay,dayOffset} from './story-simple-model.ts'
-import {BURST_CALLS_PER_MINUTE,CONVERSATION_SECONDS,istHourLabel,type CallInsights as Insights,type ClientSplit} from './call-insights-model.ts'
+import {BURST_CALLS_PER_MINUTE,CONVERSATION_SECONDS,dayRange,hourOfDayLabel,istHourLabel,type CallInsights as Insights,type ClientSplit} from './call-insights-model.ts'
 import type {ManagementRole} from './story-sdr-management-model.ts'
 import './call-insights.css'
 import {DenseRegister,type Column} from './story-dense-register'
@@ -20,14 +20,42 @@ const istTime=(iso:string|null)=>iso?ist.format(new Date(iso))+' IST':'Not recor
 const IST_MINUTES=330
 const absMinute=(key:string)=>Date.parse(key+':00.000Z')/60000
 const focusKey=(f:Focus)=>f.id===null?'':f.type+':'+f.id
+const MAX_DAYS=31
+const dayLabel=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'numeric',month:'short'})
+const yearLabel=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'})
+const shortDay=(d:string)=>dayLabel.format(new Date(d+'T12:00:00Z'))
+const longDay=(d:string)=>yearLabel.format(new Date(d+'T12:00:00Z'))
+const rangeText=(from:string,to:string)=>from===to?longDay(from):(from.slice(0,4)===to.slice(0,4)?shortDay(from):longDay(from))+' – '+longDay(to)
+type Range={from:string;to:string}
+type Preset='today'|'yesterday'|'last7'|'week'|'month'|'custom'
+function presetRange(p:Exclude<Preset,'custom'>,today:string):Range{
+ if(p==='today')return {from:today,to:today}
+ if(p==='yesterday'){const d=dayOffset(today,-1);return {from:d,to:d}}
+ if(p==='last7')return {from:dayOffset(today,-6),to:today}
+ if(p==='week'){const dow=(new Date(today+'T12:00:00Z').getUTCDay()+6)%7;return {from:dayOffset(today,-dow),to:today}}
+ return {from:today.slice(0,8)+'01',to:today}
+}
+const presetLabels:Record<Preset,string>={today:'Today',yesterday:'Yesterday',last7:'Last 7 days',week:'This week',month:'This month',custom:'Custom'}
+function RangePicker({range,today,onChange,loading,onRefresh}:{range:Range;today:string;onChange:(r:Range)=>void;loading:boolean;onRefresh:()=>void}){
+ const match=(['today','yesterday','last7','week','month'] as const).find(p=>{const r=presetRange(p,today);return r.from===range.from&&r.to===range.to})
+ const [custom,setCustom]=useState(!match),[draft,setDraft]=useState(range)
+ useEffect(()=>setDraft(range),[range.from,range.to])
+ const span=dayRange(draft.from<=draft.to?draft.from:draft.to,draft.from<=draft.to?draft.to:draft.from).length
+ const valid=!!draft.from&&!!draft.to&&draft.from<=draft.to&&draft.to<=today&&span<=MAX_DAYS
+ return <div className="cin-range" role="group" aria-label="Call activity dates">
+  <div className="ss-period cin-controls">{(['today','yesterday','last7','week','month'] as const).map(p=><button key={p} type="button" aria-pressed={!custom&&match===p} onClick={()=>{setCustom(false);onChange(presetRange(p,today))}}>{presetLabels[p]}</button>)}<button type="button" aria-pressed={custom} onClick={()=>setCustom(true)}>Custom</button><button type="button" disabled={loading} onClick={onRefresh}>Refresh</button></div>
+  {custom&&<div className="cin-custom"><label>From<input type="date" aria-label="From (US Central day)" value={draft.from} max={today} onChange={e=>setDraft(d=>({...d,from:e.target.value}))}/></label><label>To<input type="date" aria-label="To (US Central day)" value={draft.to} max={today} onChange={e=>setDraft(d=>({...d,to:e.target.value}))}/></label><button type="button" disabled={!valid} onClick={()=>onChange(draft)}>Apply</button>{!valid&&draft.from&&draft.to&&<small className="cin-muted">{draft.from>draft.to?'From must be on or before To.':span>MAX_DAYS?'Choose at most '+MAX_DAYS+' days.':'Choose days up to today.'}</small>}</div>}
+  <p className="cin-range-label"><b>{rangeText(range.from,range.to)}</b> · US Central {range.from===range.to?'day':'days ('+dayRange(range.from,range.to).length+')'}</p>
+ </div>
+}
 
 function Stat({label,value,detail}:{label:string;value:ReactNode;detail?:ReactNode}){return <div className="ss-stat"><span>{label}</span><b>{value}</b>{detail&&<small>{detail}</small>}</div>}
 
 function HourChart({d}:{d:Payload}){
- if(!d.hours.length)return <p role="status" className="cin-empty">No calls matched on this day.</p>
+ if(!d.hours.length)return <p role="status" className="cin-empty">No calls matched {d.multiDay?'in this period':'on this day'}.</p>
  const first=d.hours[0].key,last=d.hours[d.hours.length-1].key,max=Math.max(...d.hours.map(h=>h.calls))
  return <div className="cin-hours" role="img" aria-label="Calls per hour, IST">{Array.from({length:last-first+1},(_,i)=>{
-  const key=first+i,h=d.hours.find(x=>x.key===key),label=istHourLabel(key)
+  const key=first+i,h=d.hours.find(x=>x.key===key),label=hourOfDayLabel(key)
   return <div className="cin-hour" key={key} title={label+' IST · '+(h?fmt(h.calls)+' calls, '+fmt(h.connected)+' connected, '+fmt(h.conversations)+' conversations':'no calls')}>
    <span className="cin-hour-value">{h?fmt(h.calls):''}</span>
    <div className="cin-hour-bar" style={{height:h?Math.max(2,h.calls/max*100)+'%':'0'}}><i style={{height:h&&h.calls?h.connected/h.calls*100+'%':'0'}}/></div>
@@ -46,17 +74,28 @@ function MinuteChart({d}:{d:Payload}){
   <div className="cin-minute-axis" style={{gridTemplateColumns:'repeat('+(end-start)/60+',minmax(0,1fr))'}}>{Array.from({length:(end-start)/60},(_,i)=><span key={i}>{istHourLabel(start/60+i)}</span>)}</div></div>
 }
 
+function DailyChart({d}:{d:Payload}){
+ const days=dayRange(d.day,d.to),byDay=new Map(d.daily.map(x=>[x.day,x])),max=Math.max(1,...d.daily.map(x=>x.calls+x.ownPhoneCalls))
+ if(!d.daily.length)return <p role="status" className="cin-empty">No calls matched in this period.</p>
+ return <div className="cin-hours cin-days" role="img" aria-label="Calls per US Central day">{days.map(day=>{const x=byDay.get(day),total=x?x.calls+x.ownPhoneCalls:0
+  return <div className="cin-hour" key={day} title={shortDay(day)+' · '+(x?fmt(total)+' calls, '+fmt(x.connected)+' connected, '+fmt(x.conversations)+' conversations, '+x.sdrs+' SDRs':'no calls')}>
+   <span className="cin-hour-value">{x?fmt(total):''}</span>
+   <div className="cin-hour-bar" style={{height:x?Math.max(2,total/max*100)+'%':'0'}}><i style={{height:x&&total?x.connected/total*100+'%':'0'}}/></div>
+   <span className="cin-axis">{days.length>14&&days.indexOf(day)%2?'':shortDay(day)}</span>
+  </div>})}</div>
+}
+
 function ClientTable({clients,showSdrs,onClient,title='Calls by client'}:{clients:ClientSplit[];showSdrs?:boolean;onClient?:(id:number)=>void;title?:string}){
- if(!clients.length)return <p className="cin-empty">No calls matched on this day.</p>
+ if(!clients.length)return <p className="cin-empty">No calls matched.</p>
  const columns:Column[]=[{key:'client',label:'Client',width:220},{key:'calls',label:'Calls',width:90},{key:'connected',label:'Connected',width:110},{key:'connectedPct',label:'Connected %',width:120},{key:'conversations',label:'Conversations',width:120},{key:'conversationsPct',label:'Conversations %',width:130},{key:'talk',label:'Talk time (s)',width:120},...(showSdrs?[{key:'sdrs',label:'SDRs',width:80}]:[])]
  return <DenseRegister compact title={title} layoutVersion="cin-clients-v1" columns={columns} rows={clients.map(c=>({id:c.key,client:c.name,clientId:c.clientId,calls:c.calls,connected:c.connected,connectedPct:rate(c.connected,c.calls),conversations:c.conversations,conversationsPct:rate(c.conversations,c.calls),talk:c.talkSeconds,sdrs:c.sdrs}))} renderCell={(r,c)=>c.key==='client'?(r.clientId!==null&&onClient?<button type="button" className="cin-link" onClick={()=>onClient(Number(r.clientId))}>{r.client}</button>:<span className={r.clientId===null?'cin-muted':undefined}>{r.client}</span>):c.key==='talk'?duration(Number(r.talk)):undefined}/>
 }
 
 function SdrTable({d,showAtl,onSelect}:{d:Payload;showAtl:boolean;onSelect:(id:number)=>void}){
  const clientsCol=d.level!=='CLIENT',matched=d.sdrs.filter(s=>s.matched),unmatched=d.sdrs.filter(s=>!s.matched)
- const columns:Column[]=[{key:'sdr',label:'SDR',width:200},...(showAtl?[{key:'atl',label:'ATL',width:160}]:[]),{key:'calls',label:'Calls',width:90},{key:'inbound',label:'Inbound',width:90},{key:'connected',label:'Connected',width:110},{key:'connectedPct',label:'Connected %',width:120},{key:'conversations',label:'Conversations',width:120},{key:'conversationsPct',label:'Conversations %',width:130},{key:'talk',label:'Talk time (s)',width:120},{key:'perHour',label:'Calls / active hour',width:140},{key:'activeHours',label:'Active hours',width:110},{key:'peak',label:'Peak minute calls',width:140},{key:'burst',label:'Burst minutes',width:120},{key:'first',label:'First call (IST)',width:130,filter:'pick'},{key:'last',label:'Last call (IST)',width:130,filter:'pick'},...(clientsCol?[{key:'clients',label:'Clients',width:300,filter:'contains' as const}]:[])]
- return <>{matched.length>0?<DenseRegister compact title="SDR call activity" layoutVersion="cin-sdrs-v1" columns={columns} rows={matched.map(s=>({id:String(s.id),sdr:s.name,atl:s.atlName??'No verified ATL',calls:s.calls+s.ownPhoneCalls,inbound:s.inbound,connected:s.connected,connectedPct:rate(s.connected,s.calls),conversations:s.conversations,conversationsPct:rate(s.conversations,s.calls),talk:s.talkSeconds,perHour:s.callsPerActiveHour,activeHours:s.activeHours,peak:s.peakMinuteCalls,burst:s.burstMinutes,first:s.firstCall?.ist??null,last:s.lastCall?.ist??null,clients:s.clients.map(c=>c.name+' '+c.calls).join(', ')}))} renderCell={(r,c)=>c.key==='sdr'?<button type="button" className="cin-link" aria-label={'Open '+r.sdr+' call activity'} onClick={()=>onSelect(Number(r.id))}>{r.sdr}</button>:c.key==='talk'?duration(Number(r.talk)):c.key==='burst'&&Number(r.burst)>0?<span data-warning="true">{r.burst}</span>:undefined}/>:<p className="cin-empty">No calls matched on this day.</p>}
- {unmatched.length>0&&<div className="cin-unmatched"><div className="cin-name">No calls on this day<small>{unmatched.length} of {d.sdrs.length} SDRs</small></div><p>{unmatched.map((s,i)=><span key={s.id}>{i>0&&' · '}<button type="button" className="cin-link" onClick={()=>onSelect(s.id)}>{s.name}</button>{showAtl&&s.atlName?' ('+s.atlName+')':''}</span>)}</p><p>No SAGI calls under their name on this day. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.</p></div>}</>
+ const columns:Column[]=[{key:'sdr',label:'SDR',width:200},...(showAtl?[{key:'atl',label:'ATL',width:160}]:[]),{key:'calls',label:'Calls',width:90},{key:'inbound',label:'Inbound',width:90},{key:'connected',label:'Connected',width:110},{key:'connectedPct',label:'Connected %',width:120},{key:'conversations',label:'Conversations',width:120},{key:'conversationsPct',label:'Conversations %',width:130},{key:'talk',label:'Talk time (s)',width:120},{key:'perHour',label:'Calls / active hour',width:140},{key:'activeHours',label:'Active hours',width:110},{key:'peak',label:'Peak minute calls',width:140},{key:'burst',label:'Burst minutes',width:120},...(d.multiDay?[{key:'activeDays',label:'Days active',width:110}]:[{key:'first',label:'First call (IST)',width:130,filter:'pick' as const},{key:'last',label:'Last call (IST)',width:130,filter:'pick' as const}]),...(clientsCol?[{key:'clients',label:'Clients',width:300,filter:'contains' as const}]:[])]
+ return <>{matched.length>0?<DenseRegister compact title="SDR call activity" layoutVersion="cin-sdrs-v1" columns={columns} rows={matched.map(s=>({id:String(s.id),sdr:s.name,atl:s.atlName??'No verified ATL',calls:s.calls+s.ownPhoneCalls,inbound:s.inbound,connected:s.connected,connectedPct:rate(s.connected,s.calls),conversations:s.conversations,conversationsPct:rate(s.conversations,s.calls),talk:s.talkSeconds,perHour:s.callsPerActiveHour,activeHours:s.activeHours,peak:s.peakMinuteCalls,burst:s.burstMinutes,first:s.firstCall?.ist??null,last:s.lastCall?.ist??null,activeDays:s.activeDays,clients:s.clients.map(c=>c.name+' '+c.calls).join(', ')}))} renderCell={(r,c)=>c.key==='sdr'?<button type="button" className="cin-link" aria-label={'Open '+r.sdr+' call activity'} onClick={()=>onSelect(Number(r.id))}>{r.sdr}</button>:c.key==='talk'?duration(Number(r.talk)):c.key==='burst'&&Number(r.burst)>0?<span data-warning="true">{r.burst}</span>:undefined}/>:<p className="cin-empty">No calls matched {d.multiDay?'in this period':'on this day'}.</p>}
+ {unmatched.length>0&&<div className="cin-unmatched"><div className="cin-name">No calls {d.multiDay?'in this period':'on this day'}<small>{unmatched.length} of {d.sdrs.length} SDRs</small></div><p>{unmatched.map((s,i)=><span key={s.id}>{i>0&&' · '}<button type="button" className="cin-link" onClick={()=>onSelect(s.id)}>{s.name}</button>{showAtl&&s.atlName?' ('+s.atlName+')':''}</span>)}</p><p>No SAGI calls under their name {d.multiDay?'in this period':'on this day'}. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.</p></div>}</>
 }
 
 function HourlyGrid({d,onSdr,onClient,canOpenClient}:{d:Payload;onSdr:(id:number)=>void;onClient:(id:number)=>void;canOpenClient:(id:number)=>boolean}){
@@ -67,7 +106,7 @@ function HourlyGrid({d,onSdr,onClient,canOpenClient}:{d:Payload;onSdr:(id:number
  const byKey=new Map(rows.map(r=>[r.key,r]))
  return <>
   <div className="ss-period cin-grid-toggle" role="group" aria-label="Hourly grid rows"><button type="button" aria-pressed={by==='sdr'} onClick={()=>setBy('sdr')}>SDRs</button><button type="button" aria-pressed={by==='client'} onClick={()=>setBy('client')}>Clients</button></div>
-  {!g.hours.length||!rows.length?<p className="cin-empty">No calls matched on this day.</p>:<DenseRegister compact key={by} title={by==='sdr'?'Calls per hour by SDR':'Calls per hour by client'} layoutVersion={'cin-grid-'+by+'-'+g.hours.map(h=>h.key).join('.')} columns={columns} rows={rows.map(r=>({id:r.key,name:r.name,...Object.fromEntries(g.hours.map((h,i)=>['h'+h.key,r.cells[i]?.[0]??0])),total:r.cells.reduce((n,c)=>n+c[0],0),connected:r.cells.reduce((n,c)=>n+c[1],0)}))} renderCell={(r,c)=>{const row=byKey.get(r.id);if(!row)return undefined
+  {!g.hours.length||!rows.length?<p className="cin-empty">No calls matched.</p>:<DenseRegister compact key={by} title={by==='sdr'?'Calls per hour by SDR':'Calls per hour by client'} layoutVersion={'cin-grid-'+by+'-'+g.hours.map(h=>h.key).join('.')} columns={columns} rows={rows.map(r=>({id:r.key,name:r.name,...Object.fromEntries(g.hours.map((h,i)=>['h'+h.key,r.cells[i]?.[0]??0])),total:r.cells.reduce((n,c)=>n+c[0],0),connected:r.cells.reduce((n,c)=>n+c[1],0)}))} renderCell={(r,c)=>{const row=byKey.get(r.id);if(!row)return undefined
    if(c.key==='name')return row.open?<button type="button" className="cin-link" onClick={row.open}>{row.name}</button>:<span className={row.muted?'cin-muted':undefined}>{row.name}</span>
    const i=g.hours.findIndex(h=>'h'+h.key===c.key);if(i<0)return undefined
    const cell=row.cells[i]??[0,0]
@@ -89,22 +128,22 @@ function FocusPicker({role,options,value,onChange,disabled}:{role:ManagementRole
 }
 
 export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;preview?:{role:ManagementRole;manager:number};atlFocus?:''|'unassigned'|number}){
- const today=chicagoDay(),[day,setDay]=useState(today),[data,setData]=useState<Payload|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
+ const today=chicagoDay(),[range,setRange]=useState<Range>({from:today,to:today}),[data,setData]=useState<Payload|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[reload,setReload]=useState(0)
  const [focus,setFocus]=useState(()=>typeof atlFocus==='number'?'atl:'+atlFocus:''),[options,setOptions]=useState<Options|null>(null)
  useEffect(()=>{setFocus(typeof atlFocus==='number'?'atl:'+atlFocus:'')},[atlFocus])
- const query=new URLSearchParams({day,...(focus?{focus}:{}),...(preview?{preview:preview.role,manager:String(preview.manager)}:{})}).toString()
+ const query=new URLSearchParams({from:range.from,to:range.to,...(focus?{focus}:{}),...(preview?{preview:preview.role,manager:String(preview.manager)}:{})}).toString()
  useEffect(()=>{
   const c=new AbortController();setLoading(true);setError('')
   fetch('/api/lynx-call-insights?'+query,{credentials:'same-origin',cache:'no-store',signal:c.signal}).then(async r=>{
    const b=await r.json().catch(()=>null) as Record<string,unknown>|null
    if(!r.ok||!b||b.ok!==true)throw Error(typeof b?.error==='string'?b.error:'SAGI call source unavailable')
    const p=b as unknown as Payload
-   if(p.day!==day||!Array.isArray(p.sdrs)||!Array.isArray(p.minutes)||!p.grid||!p.focus||focusKey(p.focus)!==focus)throw Error('Unexpected call insights response')
+   if(p.day!==range.from||p.to!==range.to||!Array.isArray(p.sdrs)||!Array.isArray(p.minutes)||!p.grid||!p.focus||focusKey(p.focus)!==focus)throw Error('Unexpected call insights response')
    if(!c.signal.aborted){setData(p);setOptions(p.options)}
   }).catch(e=>{if(!c.signal.aborted){setData(null);setError(e instanceof Error?e.message:'SAGI call source unavailable')}}).finally(()=>{if(!c.signal.aborted)setLoading(false)})
   return()=>c.abort()
  },[query,reload])
- const d=data?.day===day&&focusKey(data.focus)===focus?data:null,t=d?.team,r=d?.reconciliation
+ const d=data?.day===range.from&&data.to===range.to&&focusKey(data.focus)===focus?data:null,t=d?.team,r=d?.reconciliation,multi=!!d?.multiDay,when=multi?'in this period':'on this day'
  const sdrView=d?.level==='SDR',clientView=d?.level==='CLIENT',one=sdrView?d?.sdrs[0]:undefined
  const scopeLabel=!d?(role==='TL'?'Department':'Cluster'):({department:'Department',cluster:'Cluster',atl:'Cluster · '+(d.focus.name??'ATL'),sdr:'SDR · '+(d.focus.name??'SDR'),client:'Client · '+(d.focus.name??'Client')} as const)[d.focus.type]
  const who=sdrView?'this SDR':clientView?'your SDRs for this client':d?.level==='ATL'?'this cluster':'the department'
@@ -113,24 +152,24 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;pre
  return <section className="ss-section cin-root" aria-label="SAGI call activity" aria-busy={loading}>
   <FocusPicker role={role} options={options} value={focus} disabled={loading&&!options} onChange={setFocus}/>
   <div className="ss-split"><div><span className="ss-kicker">{scopeLabel} / SAGI calls · times in IST</span><h2>Call activity{d&&d.focus.name?' · '+d.focus.name:''}</h2><p className="ss-foot">Observed dialing for {d?who:'your current verified '+(role==='TL'?'department':'cluster')}, within your verified team. Planned allocation is separate.</p></div>
-   <div className="ss-period cin-controls" role="group" aria-label="Call activity day"><button type="button" aria-pressed={day===today} onClick={()=>setDay(today)}>Today</button><button type="button" aria-pressed={day===dayOffset(today,-1)} onClick={()=>setDay(dayOffset(today,-1))}>Yesterday</button><label>Day (US Central)<input type="date" aria-label="Call activity day" value={day} max={today} onChange={e=>{if(e.target.value)setDay(e.target.value)}}/></label><button type="button" disabled={loading} onClick={()=>setReload(n=>n+1)}>Refresh</button></div></div>
-  {d&&<p className="cin-fresh" role="status">{d.day} US Central day{d.partialDay?' · in progress':''} · last synced call {istTime(d.freshness.lastCallUtc)} · SAGI syncs hourly{d.preview?' · Super Admin preview, read only':''}{d.truncated?' · result truncated, figures are incomplete':''}</p>}
+   <RangePicker range={range} today={today} loading={loading} onChange={setRange} onRefresh={()=>setReload(n=>n+1)}/></div>
+  {d&&<p className="cin-fresh" role="status">{rangeText(d.day,d.to)} · US Central {multi?'days':'day'}{d.partialDay?' · today in progress':''} · last synced call {istTime(d.freshness.lastCallUtc)} · SAGI syncs hourly{d.preview?' · Super Admin preview, read only':''}{d.truncated?' · result truncated, figures are incomplete':''}</p>}
   {loading&&!d&&<p role="status" className="ss-status">Loading SAGI call activity…</p>}
   {error&&<p role="alert" className="ss-error">{error} <button type="button" onClick={()=>setReload(n=>n+1)}>Retry</button></p>}
   {d&&t&&<>
    <div className="ss-stats cin-stats">
-    <Stat label="Calls" value={fmt(t.calls+t.ownPhoneCalls)} detail={sdrView?(one?.matched?fmt(one.outbound)+' outbound · '+fmt(one.inbound)+' inbound':'No calls on this day'):clientView?fmt(t.matchedSdrs)+' of your SDRs called for this client':t.matchedSdrs+' of '+t.sdrs+' SDRs with SAGI calls'}/>
+    <Stat label="Calls" value={fmt(t.calls+t.ownPhoneCalls)} detail={sdrView?(one?.matched?fmt(one.outbound)+' outbound · '+fmt(one.inbound)+' inbound':'No calls '+when):clientView?fmt(t.matchedSdrs)+' of your SDRs called for this client':t.matchedSdrs+' of '+t.sdrs+' SDRs with SAGI calls'}/>
     <Stat label="Connections" value={fmt(t.connected)} detail={pct(t.connected,t.calls)+' of calls · status completed'}/>
     <Stat label="Conversations" value={fmt(t.conversations)} detail={pct(t.conversations,t.calls)+' · connected ≥ '+CONVERSATION_SECONDS+' s'}/>
     <Stat label="Talk time" value={duration(t.talkSeconds)} detail={t.talkUnknown?t.talkUnknown+' connected calls without duration':'Connected seconds, completed calls'}/>
-    <Stat label="Peak minute" value={fmt(t.peakMinute?.calls)} detail={t.peakMinute?<>at {t.peakMinute.ist} IST{sdrView?'':' · '+t.peakMinute.sdrs+' SDR'+(t.peakMinute.sdrs===1?'':'s')}<span className="cin-ct">{t.peakMinute.ct} CT</span></>:'No calls'}/>
-    <Stat label="Peak hour" value={fmt(t.peakHour?.calls)} detail={t.peakHour?t.peakHour.label+' IST hour · '+pct(t.peakHour.connected,t.peakHour.calls)+' connected':'No calls'}/>
+    <Stat label="Peak minute" value={fmt(t.peakMinute?.calls)} detail={t.peakMinute?<>{multi?shortDay(t.peakMinute.day)+', ':'at '}{t.peakMinute.ist} IST{sdrView?'':' · '+t.peakMinute.sdrs+' SDR'+(t.peakMinute.sdrs===1?'':'s')}<span className="cin-ct">{t.peakMinute.ct} CT</span></>:'No calls'}/>
+    <Stat label="Peak hour" value={fmt(t.peakHour?.calls)} detail={t.peakHour?t.peakHour.label+' IST hour'+(multi?', all days':'')+' · '+pct(t.peakHour.connected,t.peakHour.calls)+' connected':'No calls'}/>
     <Stat label="Burst minutes" value={fmt(t.burstMinutes)} detail={(sdrView?'Minutes':'SDR-minutes')+' with more than '+BURST_CALLS_PER_MINUTE+' calls'}/>
-    {sdrView?<Stat label="First – last call" value={t.firstCall?t.firstCall.ist+' – '+t.lastCall!.ist:'—'} detail={t.firstCall?<>IST · {fmt(t.activeMinutes)} active minutes<span className="cin-ct">{t.firstCall.ct} – {t.lastCall!.ct} CT</span></>:'No calls on this day'}/>:<Stat label="Missed inbound" value={fmt(d.missedInbound.team)} detail={(clientView?'This client’s workspaces':d.level==='ATL'?'This cluster’s client workspaces':'Your clients’ workspaces')+(d.missedInbound.org===null?'':' · '+fmt(d.missedInbound.org)+' org-wide')}/>}
+    {sdrView&&multi?<Stat label="Days active" value={fmt(one?.activeDays)} detail={'of '+d.days+' US Central days · '+fmt(t.activeMinutes)+' active minutes'}/>:sdrView?<Stat label="First – last call" value={t.firstCall?t.firstCall.ist+' – '+t.lastCall!.ist:'—'} detail={t.firstCall?<>IST · {fmt(t.activeMinutes)} active minutes<span className="cin-ct">{t.firstCall.ct} – {t.lastCall!.ct} CT</span></>:'No calls on this day'}/>:<Stat label="Missed inbound" value={fmt(d.missedInbound.team)} detail={(clientView?'This client’s workspaces':d.level==='ATL'?'This cluster’s client workspaces':'Your clients’ workspaces')+(d.missedInbound.org===null?'':' · '+fmt(d.missedInbound.org)+' org-wide')}/>}
    </div>
    <div className="cin-grid">
-    <section className="cin-panel"><header><h3>Calls per hour</h3><p>Calls by {who}, by IST hour. Darker share is connected.</p></header><HourChart d={d}/></section>
-    {r?<section className="cin-panel"><header><h3>Where the calls came from</h3><p>Every SAGI call on this day, so nothing is hidden.</p></header>
+    <section className="cin-panel"><header><h3>Calls per hour</h3><p>Calls by {who}, by IST hour{multi?' of the day, added across '+d.days+' days':''}. Darker share is connected.</p></header><HourChart d={d}/></section>
+    {r?<section className="cin-panel"><header><h3>Where the calls came from</h3><p>Every SAGI call {when}, so nothing is hidden.</p></header>
      <dl className="cin-recon">
       <div><dt>Your team, exact name match</dt><dd>{fmt(r.team)}</dd></div>
       <div><dt>Other employees</dt><dd>{fmt(r.otherEmployees)}</dd></div>
@@ -140,26 +179,26 @@ export function CallInsights({role,preview,atlFocus=''}:{role:ManagementRole;pre
       <div className="cin-recon-total"><dt>All SAGI calls</dt><dd>{fmt(r.total)}</dd></div>
      </dl>
      {d.unattributed&&<p className="cin-note">Unattributed calls may include your team. They stay out of SDR rows until a name is confirmed; {fmt(d.unattributed.connected)} connected, {fmt(d.unattributed.conversations)} conversations.</p>}
-    </section>:sdrView&&one?<section className="cin-panel"><header><h3>SDR summary</h3><p>Only {one.name}’s own SAGI calls on this day.</p></header>
+    </section>:sdrView&&one?<section className="cin-panel"><header><h3>SDR summary</h3><p>Only {one.name}’s own SAGI calls {when}.</p></header>
      <dl className="cin-recon"><div><dt>Reporting ATL</dt><dd>{one.atlName??'Not verified'}</dd></div><div><dt>Calls per active hour<small>{one.activeHours} IST hours with calls</small></dt><dd>{fmt(one.callsPerActiveHour)}</dd></div><div><dt>Connection rate</dt><dd>{pct(one.connected,one.calls)}</dd></div><div><dt>Conversation rate</dt><dd>{pct(one.conversations,one.calls)}</dd></div><div className="cin-recon-total"><dt>Clients called</dt><dd>{fmt(one.clients.length)}</dd></div></dl>
-     <p className="cin-note">{one.matched?'Prospect contact details and recordings are not shown here.':'No SAGI calls under this name on this day. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.'}</p>
+     <p className="cin-note">{one.matched?'Prospect contact details and recordings are not shown here.':'No SAGI calls under this name '+when+'. They may not have dialed, their SAGI caller name may differ, or calls are not synced yet. Not counted as zero.'}</p>
     </section>:clientView?<section className="cin-panel"><header><h3>Client summary</h3><p>Calls by your SDRs on {d.focus.name}’s SAGI workspace{d.missedInbound.workspaces.length===1?'':'s'}.</p></header>
-     <dl className="cin-recon"><div><dt>SDRs who called</dt><dd>{fmt(t.matchedSdrs)}</dd></div><div><dt>Connection rate</dt><dd>{pct(t.connected,t.calls)}</dd></div><div><dt>Conversation rate</dt><dd>{pct(t.conversations,t.calls)}</dd></div><div className="cin-recon-total"><dt>First – last call</dt><dd>{t.firstCall?t.firstCall.ist+' – '+t.lastCall!.ist:'—'}</dd></div></dl>
+     <dl className="cin-recon"><div><dt>SDRs who called</dt><dd>{fmt(t.matchedSdrs)}</dd></div><div><dt>Connection rate</dt><dd>{pct(t.connected,t.calls)}</dd></div><div><dt>Conversation rate</dt><dd>{pct(t.conversations,t.calls)}</dd></div>{multi?<div className="cin-recon-total"><dt>Days with calls</dt><dd>{fmt(d.daily.length)} of {d.days}</dd></div>:<div className="cin-recon-total"><dt>First – last call</dt><dd>{t.firstCall?t.firstCall.ist+' – '+t.lastCall!.ist:'—'}</dd></div>}</dl>
      <p className="cin-note">Client comes from the SAGI workspace mapping. Calls by callers outside your team are not included.</p>
     </section>:<section className="cin-panel"><header><h3>Cluster scope</h3><p>Every figure here counts only calls by {d.focus.type==='atl'?(d.focus.name??'this ATL')+'’s':'your own'} SDRs.</p></header>
-     <dl className="cin-recon"><div><dt>SDRs in this cluster<small>Current verified reporting lines</small></dt><dd>{fmt(t.sdrs)}</dd></div><div><dt>With SAGI calls on this day</dt><dd>{fmt(t.matchedSdrs)}</dd></div><div className="cin-recon-total"><dt>Calls by these SDRs</dt><dd>{fmt(t.calls)}</dd></div></dl>
+     <dl className="cin-recon"><div><dt>SDRs in this cluster<small>Current verified reporting lines</small></dt><dd>{fmt(t.sdrs)}</dd></div><div><dt>With SAGI calls {when}</dt><dd>{fmt(t.matchedSdrs)}</dd></div><div className="cin-recon-total"><dt>Calls by these SDRs</dt><dd>{fmt(t.calls)}</dd></div></dl>
      <p className="cin-note">Other teams’ calls, and calls whose SAGI caller name matches no employee, are not shown in a cluster view. {d.role==='TL'?'Choose Department for the full reconciliation.':'Your TL sees the department reconciliation.'}</p>
     </section>}
    </div>
-   <section className="cin-panel"><header><h3>Calls per minute</h3><p>Calls by {who} in each minute, axis in IST. Highlighted minutes include an SDR placing more than {BURST_CALLS_PER_MINUTE} calls. Busiest: {t.peakMinute?t.peakMinute.calls+' calls at '+t.peakMinute.ist:'—'}; active {fmt(t.activeMinutes)} minutes, {t.firstCall?.ist??'—'} – {t.lastCall?.ist??'—'} IST.</p></header><MinuteChart d={d}/></section>
-   <section className="cin-panel"><header><h3>Hourly distribution</h3><p>Calls in each IST hour, with connected calls underneath, for {who}. Select a name to open it.</p></header><HourlyGrid key={focus} d={d} onSdr={id=>setFocus('sdr:'+id)} onClient={openClient} canOpenClient={canOpenClient}/></section>
-   {sdrView&&one?.matched&&<section className="cin-panel"><header><h3>Calls by client</h3><p>{one.name}’s calls on this day, by the client mapped to each SAGI workspace.</p></header><ClientTable clients={one.clients} onClient={openClient}/></section>}
+   {multi?<section className="cin-panel"><header><h3>Calls per day</h3><p>Calls by {who} on each US Central day. Darker share is connected. Days without bars had no calls recorded.</p></header><DailyChart d={d}/></section>:<section className="cin-panel"><header><h3>Calls per minute</h3><p>Calls by {who} in each minute, axis in IST. Highlighted minutes include an SDR placing more than {BURST_CALLS_PER_MINUTE} calls. Busiest: {t.peakMinute?t.peakMinute.calls+' calls at '+t.peakMinute.ist:'—'}; active {fmt(t.activeMinutes)} minutes, {t.firstCall?.ist??'—'} – {t.lastCall?.ist??'—'} IST.</p></header><MinuteChart d={d}/></section>}
+   <section className="cin-panel"><header><h3>Hourly distribution</h3><p>Calls in each IST hour{multi?' of the day, added across '+d.days+' days':''}, with connected calls underneath, for {who}. Select a name to open it.</p></header><HourlyGrid key={focus} d={d} onSdr={id=>setFocus('sdr:'+id)} onClient={openClient} canOpenClient={canOpenClient}/></section>
+   {sdrView&&one?.matched&&<section className="cin-panel"><header><h3>Calls by client</h3><p>{one.name}’s calls {when}, by the client mapped to each SAGI workspace.</p></header><ClientTable clients={one.clients} onClient={openClient}/></section>}
    {!sdrView&&<section className="cin-panel"><header><h3>{clientView?'SDRs who called for '+(d.focus.name??'this client'):'By SDR'}</h3><p>Select an SDR to open their own calls and their calls by client. SAGI caller name to your current team, exact after ignoring case, spacing and punctuation.</p></header><SdrTable d={d} showAtl={d.role==='TL'&&(d.focus.type==='department'||clientView)} onSelect={id=>setFocus('sdr:'+id)}/></section>}
    {!sdrView&&<section className="cin-panel"><header><h3>Missed inbound calls</h3><p>Inbound calls not completed, by workspace mapped to {clientView?'this client':d.level==='ATL'?'this cluster’s clients':'your clients'}. Workspaces can be shared or reused, so treat client names as indicative.</p></header>
     {d.missedInbound.workspaces.length?<DenseRegister compact title="Missed inbound calls" layoutVersion="cin-missed-v1" columns={[{key:'client',label:'Client',width:220},{key:'workspace',label:'Workspace',width:220},{key:'missed',label:'Missed',width:100},{key:'inbound',label:'Inbound',width:100}]} rows={d.missedInbound.workspaces.map(w=>({id:w.workspace,client:w.client,workspace:w.workspace,missed:w.missed,inbound:w.inbound}))} renderCell={(r,c)=>c.key==='missed'&&Number(r.missed)>0?<span data-warning="true">{fmt(Number(r.missed))}</span>:undefined}/>:<p className="cin-empty">No inbound calls on these workspaces.</p>}
     {d.missedInbound.org!==null&&<p className="cin-note">Org-wide: {fmt(d.missedInbound.org)} missed of {fmt(d.missedInbound.orgInbound)} inbound{d.missedInbound.unmappedWorkspaces?' · '+d.missedInbound.unmappedWorkspaces+' workspaces with missed calls have no client mapping':''}.</p>}
    </section>}
-   <p className="ss-foot">Times are IST in 12-hour format, with US Central (CT) in small text where useful. The reporting day is the US Central day, so one day’s calls run across IST midnight. Client = the SAGI workspace’s mapped client; unmapped workspaces show as “Unmapped”. Connection = call status completed. Conversation = completed and at least {CONVERSATION_SECONDS} seconds connected. Talk time = connected seconds on completed calls. Attribution matches caller names exactly after ignoring case, spacing and punctuation, with no fuzzy matching, so missing or unmatched activity is not zero.</p>
+   <p className="ss-foot">Times are IST in 12-hour format, with US Central (CT) in small text where useful. Dates are US Central days, so one day’s calls run across IST midnight. Client = the SAGI workspace’s mapped client; unmapped workspaces show as “Unmapped”. Connection = call status completed. Conversation = completed and at least {CONVERSATION_SECONDS} seconds connected. Talk time = connected seconds on completed calls. Attribution matches caller names exactly after ignoring case, spacing and punctuation, with no fuzzy matching, so missing or unmatched activity is not zero.</p>
   </>}
  </section>
 }

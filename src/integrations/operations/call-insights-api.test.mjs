@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls} from '../../features/prototype/sagi-own-phone-calls.ts'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,MAX_RANGE_DAYS,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
-import {buildCallInsights,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
 const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
@@ -69,11 +69,11 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
   assert.deepEqual({...result.reconciliation},{total:17,team:12,otherEmployees:1,unattributed:1,unattributedNames:1,ambiguous:0,noAgent:2,excludedNonSdr:1})
   assert.equal(result.team.calls,12);assert.equal(result.team.connected,4);assert.equal(result.team.conversations,3);assert.equal(result.team.talkSeconds,45+12+120+60)
   const asha=result.sdrs.find(s=>s.id===1)
-  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.deepEqual(asha.peakMinute,{ist:'7:41 PM',ct:'8:11 AM'});assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
-  assert.deepEqual(asha.firstCall,{ist:'7:41 PM',ct:'8:11 AM'});assert.deepEqual(asha.lastCall,{ist:'10:40 PM',ct:'11:10 AM'});assert.equal(asha.activeHours,4);assert.equal(asha.callsPerActiveHour,2.8)
+  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.deepEqual(asha.peakMinute,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
+  assert.deepEqual(asha.firstCall,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.deepEqual(asha.lastCall,{ist:'10:40 PM',ct:'11:10 AM',day:'2026-12-17'});assert.equal(asha.activeHours,4);assert.equal(asha.callsPerActiveHour,2.8)
   assert.deepEqual(asha.clients.map(c=>[c.name,c.calls]),[['Alpha',11]])
   const missing=result.sdrs.find(s=>s.id===6);assert.equal(missing.matched,false);assert.equal(missing.callsPerActiveHour,null);assert.equal(missing.peakMinuteCalls,null)
-  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',calls:8,sdrs:2,burstSdrs:1})
+  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:8,sdrs:2,burstSdrs:1})
   assert.equal(result.team.peakHour.label,'7 PM');assert.equal(result.team.burstMinutes,1)
   assert.deepEqual(result.hours.map(h=>[h.label,h.calls]),[['7 PM',8],['8 PM',2],['9 PM',1],['10 PM',1]])
   assert.deepEqual(result.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM'])
@@ -118,7 +118,7 @@ test('ATL view carries only its own SDRs and its own clients, never org-wide or 
   assert.deepEqual(result.missedInbound.workspaces.map(x=>x.workspace),['W1']);assert.equal(result.missedInbound.team,1)
   assert.equal(result.team.calls,11);assert.deepEqual(result.sdrs.map(s=>s.id),[1])
   assert.equal(result.hours.reduce((n,h)=>n+h.calls,0),11);assert.equal(result.minutes.reduce((n,m)=>n+m.calls,0),11)
-  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',calls:7,sdrs:1,burstSdrs:1})
+  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:7,sdrs:1,burstSdrs:1})
   const body=JSON.stringify(result)
   for(const outsider of ['Ben Ode','Other Team','Typo Name','Logan Roliff','Beta','W2','W3'])assert.ok(!body.includes(outsider),outsider+' must not reach the ATL view')
  }finally{sql.close()}
@@ -175,7 +175,7 @@ test('a selected cluster or SDR never carries another cluster or SDR’s calls',
   assert.equal(ana.team.calls,11);assert.equal(ana.reconciliation,null);assert.deepEqual(ana.missedInbound.workspaces.map(x=>x.workspace),['W1'])
   for(const outsider of ['Ben Ode','Ira','Beta','W2','Other Team','Typo Name','Logan Roliff'])assert.ok(!anaBody.includes(outsider),outsider)
   const ben=view('sdr:4'),benBody=JSON.stringify(ben)
-  assert.equal(ben.level,'SDR');assert.equal(ben.team.calls,1);assert.deepEqual(ben.hours.map(h=>[h.label,h.calls]),[['7 PM',1]]);assert.deepEqual(ben.team.firstCall,{ist:'7:41 PM',ct:'8:11 AM'})
+  assert.equal(ben.level,'SDR');assert.equal(ben.team.calls,1);assert.deepEqual(ben.hours.map(h=>[h.label,h.calls]),[['7 PM',1]]);assert.deepEqual(ben.team.firstCall,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'})
   assert.deepEqual(ben.sdrs[0].clients.map(c=>[c.name,c.calls]),[['Beta',1]])
   assert.equal(ben.reconciliation,null);assert.equal(ben.unattributed,null);assert.equal(ben.missedInbound.team,null);assert.deepEqual(ben.missedInbound.workspaces,[])
   for(const outsider of ['Asha Rao','Alpha','W1','Other Team','Typo Name'])assert.ok(!benBody.includes(outsider),outsider)
@@ -313,4 +313,33 @@ test('own-phone calls count in totals on weekdays 1-21 Dec only and never distor
  assert.equal(otherCluster.team.ownPhoneCalls,0);assert.equal(otherCluster.team.calls,0);assert.ok(!JSON.stringify(otherCluster).includes('Sunil'))
  assert.deepEqual(OWN_PHONE_CALL_CREDITS,[{userId:1026,name:'Sunil Gupta',from:'2026-12-01',to:'2026-12-21',callsPerWeekday:50}])
  assert.equal(ownPhoneCalls(1026,'2026-12-21'),50);assert.equal(ownPhoneCalls(1026,'2026-12-20'),0);assert.equal(ownPhoneCalls(1025,'2026-12-17'),0)
+})
+
+test('a date range totals each US Central day and IST hour of day, with days active and dated peaks',()=>{
+ const row=(name,minute,calls,connected,workspace='W1')=>({sdr_name:name,minute_utc:minute,direction:'outbound',workspace_label:workspace,calls,connected,conversations:connected,talk_seconds:connected*40,talk_unknown:0,status_unknown:0})
+ const employees=[{user_id:1026,names:['Sunil Gupta']},{user_id:7,names:['Asha Rao']}]
+ const team=[{id:1026,name:'Sunil Gupta',atlId:2,atlName:'Ana'},{id:7,name:'Asha Rao',atlId:2,atlName:'Ana'}]
+ const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2}]
+ const credits=[{userId:1026,name:'Sunil Gupta',from:'2026-12-01',to:'2026-12-21',callsPerWeekday:50}]
+ const rows=[row('Sunil Gupta','2026-12-17T14:00',4,2),row('Asha Rao','2026-12-17T14:01',3,1),row('Sunil Gupta','2026-12-18T14:10',7,1),row('Sunil Gupta','2026-12-19T03:05',2,0),row('Asha Rao','2026-12-19T15:00',1,1)]
+ const r=buildCallInsights({day:'2026-12-17',to:'2026-12-19',level:'TL',rows,inbound:[],workspaces,employees,team,teamAtls:[2],ownPhoneCredits:credits})
+ assert.equal(r.multiDay,true);assert.equal(r.days,3);assert.equal(r.to,'2026-12-19');assert.deepEqual(r.window,{fromUtc:'2026-12-17T06:00:00.000Z',toUtc:'2026-12-20T06:00:00.000Z'})
+ assert.equal(ctDayOf('2026-12-19T03:05'),'2026-12-18');assert.equal(ctDayOf('2026-12-19T15:00'),'2026-12-19')
+ assert.deepEqual(r.daily.map(d=>[d.day,d.calls,d.ownPhoneCalls,d.sdrs]),[['2026-12-17',7,50,2],['2026-12-18',9,50,1],['2026-12-19',1,0,1]])
+ assert.equal(r.team.calls,17);assert.equal(r.team.ownPhoneCalls,100);assert.deepEqual(r.minutes,[])
+ assert.deepEqual(r.hours.map(h=>[h.label,h.calls]),[['7 PM',14],['8 PM',1],['8 AM',2]])
+ assert.equal(hourOfDayLabel(istHourOfDayKey('2026-12-19T03:05')),'8 AM');assert.ok(istHourOfDayKey('2026-12-19T03:05')>istHourOfDayKey('2026-12-17T18:35'),'after-midnight IST hours sort after evening hours')
+ const sunil=r.sdrs.find(s=>s.id===1026)
+ assert.equal(sunil.activeDays,2);assert.equal(sunil.firstCall,null);assert.equal(sunil.lastCall,null);assert.equal(sunil.ownPhoneCalls,100);assert.deepEqual(sunil.peakMinute,{ist:'7:40 PM',ct:'8:10 AM',day:'2026-12-18'})
+ assert.equal(r.team.firstCall,null);assert.deepEqual({calls:r.team.peakMinute.calls,day:r.team.peakMinute.day},{calls:7,day:'2026-12-18'})
+ assert.deepEqual(r.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM','11 PM','12 AM','1 AM','2 AM','3 AM','4 AM','5 AM','6 AM','7 AM','8 AM'])
+ assert.deepEqual(r.grid.sdrs.find(g=>g.id===1026).cells.filter(c=>c[0]),[[11,3],[2,0]])
+ const single=buildCallInsights({day:'2026-12-17',level:'TL',rows:rows.slice(0,2),inbound:[],workspaces,employees,team,teamAtls:[2],ownPhoneCredits:credits})
+ assert.equal(single.multiDay,false);assert.equal(single.team.calls,7);assert.equal(single.minutes.length,2);assert.deepEqual(single.team.firstCall,{ist:'7:30 PM',ct:'8:00 AM',day:'2026-12-17'})
+ assert.equal(MAX_RANGE_DAYS,31);assert.equal(dayRange('2026-12-01','2026-12-31').length,31)
+})
+
+test('range queries need both from and to and never mix them with day',async()=>{
+ for(const q of ['?from=2026-12-01','?to=2026-12-02','?day=2026-12-17&from=2026-12-01&to=2026-12-02','?from=2026-12-01&to=2026-12-02&from=2026-12-03'])assert.equal((await handleCallInsights(get(q),{})).status,400,q)
+ assert.equal((await handleCallInsights(get('?from=2026-12-01&to=2026-12-07'),{})).status,401)
 })

@@ -5,10 +5,12 @@ import {actorSql,directorySql} from './call-allocation-api.ts'
 import {datedDirectorySql,datedHierarchySql,datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {ctToday} from './prototype.ts'
-import {buildCallInsights,chicagoDayWindow,shiftDay,validDay,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,chicagoDayWindow,dayRange,shiftDay,validDay,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
 
 export const CALL_INSIGHTS_PATH='/api/lynx-call-insights'
-export const MINUTE_ROW_LIMIT=25000
+export const MINUTE_ROW_LIMIT=150000
+/** Longest selectable range, in US Central days. */
+export const MAX_RANGE_DAYS=31
 type Row=Record<string,unknown>
 const reply=(body:unknown,status=200,extra:Record<string,string>={})=>Response.json(body,{status,headers:{'Cache-Control':'private, no-store','Vary':'Cookie','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',...extra}})
 const fail=(error:string,status=400)=>reply({ok:false,error},status)
@@ -86,7 +88,7 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
  if(url.pathname!==CALL_INSIGHTS_PATH)return fail('Not found',404)
  if(request.headers.get('Sec-Fetch-Site')==='cross-site')return fail('Cross-site request denied',403)
  if(request.method!=='GET')return fail('Method not allowed',405)
- if([...params.keys()].some(k=>!['day','preview','manager','focus'].includes(k)||params.getAll(k).length!==1))return fail('Unexpected call insights query')
+ if([...params.keys()].some(k=>!['day','from','to','preview','manager','focus'].includes(k)||params.getAll(k).length!==1)||params.has('day')&&(params.has('from')||params.has('to'))||params.has('from')!==params.has('to'))return fail('Unexpected call insights query')
  try{
   const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
   if(!hash||!role)return fail('Verified LYNX login required',401)
@@ -95,22 +97,26 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
    if(preview!=='ATL'&&preview!=='TL'||!managerParam||!validId(Number(managerParam))||!await currentLynxPreviewOwner(request,env))return fail('Verified owner preview required',403)
   }else if(managerParam!==null||role!=='atl'&&role!=='tl')return fail('Verified active SDR ATL or TL required for this view',403)
   if(!env.injcoedb)return fail('Call data unavailable',503)
-  const db=env.injcoedb,today=ctToday(),day=params.get('day')??today
-  if(!validDay(day)||day>today||day<shiftDay(today,-400))return fail('Choose a valid US Central day up to today')
+  const db=env.injcoedb,today=ctToday(),day=params.get('from')??params.get('day')??today,to=params.get('to')??day
+  if(!validDay(day)||!validDay(to)||day>to||to>today||day<shiftDay(today,-400))return fail('Choose valid US Central days up to today')
+  const days=dayRange(day,to)
+  if(days.length>MAX_RANGE_DAYS)return fail('Choose at most '+MAX_RANGE_DAYS+' days')
   const limited=await rateLimit(env,hash);if(limited)return limited
   const verifiedRole=(preview??role.toUpperCase()) as ManagementRole
-  const window=chicagoDayWindow(day),dates=JSON.stringify(window.utcDates)
+  const window={fromUtc:chicagoDayWindow(day).fromUtc,toUtc:chicagoDayWindow(to).toUtc},dates=JSON.stringify(dayRange(window.fromUtc.slice(0,10),new Date(Date.parse(window.toUtc)-1).toISOString().slice(0,10)))
   const [actorResult,currentResult,peopleResult,linesResult,workspaceResult]=await db.batch([
    preview?db.prepare('SELECT ? user_id').bind(Number(managerParam)):db.prepare(actorSql).bind(hash,verifiedRole,verifiedRole),
-   db.prepare(directorySql),db.prepare(datedRolesSql).bind(...periodBinds(day,day)),
-   db.prepare(datedLinesSql).bind(...periodBinds(day,day)),db.prepare(workspaceSql)
+   db.prepare(directorySql),db.prepare(datedRolesSql).bind(...periodBinds(day,to)),
+   db.prepare(datedLinesSql).bind(...periodBinds(day,to)),db.prepare(workspaceSql)
   ])
   if([actorResult,currentResult,peopleResult,linesResult,workspaceResult].some(r=>!r.success))return fail('Management scope unavailable',503)
   const actorRows=actorResult.results as Row[]
   if(actorRows.length!==1||!validId(actorRows[0].user_id))return fail('Verified employee required',403)
   const root=actorRows[0].user_id
   const person=(r:Row)=>({user_id:Number(r.user_id),display_name:String(r.display_name),role:String(r.role)})
-  const dated=datedMembership(toDatedRoles(peopleResult.results as Row[]),toDatedLines(linesResult.results as Row[]),['SDR']).on(day)
+  // One day: the team on that day. A range: everyone on the team on any of its days.
+  const membership=datedMembership(toDatedRoles(peopleResult.results as Row[]),toDatedLines(linesResult.results as Row[]),['SDR'])
+  const dated=days.length===1?membership.on(day):{people:membership.peopleForDays(days),lines:membership.linesForDays(days)}
   const directory=dated.people.filter(p=>['SDR','ATL','TL'].includes(p.role)).map(p=>({user_id:p.user_id,display_name:p.display_name,role:p.role}))
   // The viewer is verified as of today; keep them as the root even on days before they held the role.
   const currentRoot=(currentResult.results as Row[]).map(person).find(p=>p.user_id===root)
@@ -131,8 +137,8 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   if([minuteResult,inboundResult,employeeResult,freshResult].some(r=>!r.success))return fail('SAGI call source unavailable. No activity was inferred.',503)
   const rows=minuteResult.results as unknown as MinuteRow[]
   const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name,r.sagi_caller_name].filter((n):n is string=>typeof n==='string')}))
-  const insights=buildCallInsights({day,level:selection.level,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
+  const insights=buildCallInsights({day,to,level:selection.level,rows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
   const fresh=(freshResult.results as Row[])[0]??{}
-  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,options:focusOptions(verifiedRole,scope,name,workspaces),today,partialDay:day===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
+  return reply({ok:true,role:verifiedRole,preview:preview!==null,root:{id:root,name:name(root)},focus:selection.focus,options:focusOptions(verifiedRole,scope,name,workspaces),today,partialDay:to===today,freshness:{lastCallUtc:utcStamp(fresh.last_call_utc),lastSyncUtc:utcStamp(fresh.last_sync_utc)},...insights})
  }catch{return fail('SAGI call source unavailable. No activity was inferred.',503)}
 }
