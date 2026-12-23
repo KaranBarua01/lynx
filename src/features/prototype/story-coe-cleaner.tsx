@@ -11,7 +11,7 @@ import {ListHistory} from './story-coe-list-history';
 import {appendContacts} from '../operations/coe-add-contacts-model';
 import {BriefRead} from '../operations/campaign-content-forms';
 import {legacyBrief,type Brief} from '../../integrations/operations/campaign-content.ts';
-import {readSheet,sheetToXlsx,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet,type ContactList,contactSourceLine,contactsKey} from '../operations/coe-cleaner-model';
+import {readSheet,sheetToXlsx,pickDelivery,acceptedCleanerFile,mergePending,ACCEPTED_CLEANER_FILES,PENDING_KEY,type Sheet,type PendingClean,type SavedSheet,type ContactList,MAX_CONTACT_LIST_ROWS,contactSourceLine,contactsKey} from '../operations/coe-cleaner-model';
 
 export type CleanerPrefill={clientId?:number;campaignId?:string;sheetId?:number;contactListId?:number;addContacts?:boolean;start?:boolean;title?:string}
 type Client={clientId:number;account:string;name:string}
@@ -115,6 +115,7 @@ export function StoryCoeCleaner({prefill,onLists}:{prefill:CleanerPrefill|null;o
  const lastContacts=useRef('');
  useEffect(()=>{
   if(!(saved||contactList)||step!=='sheet'||!sheet||!edited||sheetSave==='conflict')return;
+  if(contactList&&sheet.rows.length>MAX_CONTACT_LIST_ROWS){setSheetSave('error');setError('Not saved: a contact list holds up to '+MAX_CONTACT_LIST_ROWS.toLocaleString()+' rows and this one has '+sheet.rows.length.toLocaleString()+'. Delete rows or move some to another list.');return}
   const body=contactsKey(sheet.headers,sheet.rows,excluded);
   if(body===lastContacts.current&&!(contactList&&linkSources.current.length))return;
   setSheetSave('saving');

@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useState,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {Building2,FileUp,History,ListPlus,X} from 'lucide-react';
-import {ACCEPTED_CLEANER_FILES,acceptedCleanerFile,checkCompanies,coeMasterToRaw,COE_MASTER_EXPORT_FIELDS,CONTACT_RAW_HEADERS as H,parseCompanyPaste,readSheet,sheetNames,SOURCE_LABEL,type Cell,type CompanyCheck,type ContactList,type ContactListSummary,type Sheet,type SheetSummary} from '../operations/coe-cleaner-model';
+import {ACCEPTED_CLEANER_FILES,MAX_CONTACT_LIST_ROWS,acceptedCleanerFile,checkCompanies,coeMasterToRaw,COE_MASTER_EXPORT_FIELDS,CONTACT_RAW_HEADERS as H,parseCompanyPaste,readSheet,sheetNames,SOURCE_LABEL,type Cell,type CompanyCheck,type ContactList,type ContactListSummary,type Sheet,type SheetSummary} from '../operations/coe-cleaner-model';
 import {checkEligibility,destinationKeys,detectMapping,mappedRows,rawDomains,REASON_LABEL,type Breakdown,type Checked} from '../operations/coe-add-contacts-model';
 import {listSheets} from './story-coe-sheets';
 import {getSavedSheet} from './story-coe-company-list';
@@ -137,7 +137,7 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
  const add=()=>{if(!result||added)return;const rows=[...selected].sort((a,b)=>a-b).filter(i=>result.checked[i].eligible).map(i=>result.rows[i]);
   const r=onAdd(rows,links);setAdded(r);setStage('done')};
  const toggle=(i:number)=>setSelected(s=>{const n=new Set(s);if(n.has(i))n.delete(i);else n.add(i);return n});
- const t=result?.totals;
+ const t=result?.totals,room=Math.max(0,MAX_CONTACT_LIST_ROWS-sheet.rows.length),tooMany=selected.size>room;
  const body=<div className="fixed inset-0 z-[1000] flex items-start justify-center overflow-auto bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Add contacts" data-add-contacts>
   <div className="w-full max-w-5xl space-y-4 rounded-2xl border border-border bg-background p-5 shadow-2xl">
    <div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">Add contacts</h2><p className="text-xs text-muted-foreground" data-destination>Adding to <strong>{list.name}</strong> · {list.clientName} #{list.clientId}{list.campaignId?' · '+list.campaignId:''} · {sheet.rows.length} contacts now</p></div><button className={btn} type="button" aria-label="Close" disabled={busy} onClick={onClose}><X size={14}/></button></div>
@@ -199,7 +199,8 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
       <td className="p-2">{text(r[col('Company Name')])}</td><td className="p-2 whitespace-nowrap">{text(r[col('First Name')])} {text(r[col('Last Name')])}</td><td className="p-2">{text(r[col('Title')])}</td><td className="p-2">{text(r[col('Email 1')])}</td><td className="p-2 whitespace-nowrap">{text(r[col('Contact Phone 1')])}</td>
       <td className="p-2 whitespace-nowrap">{SOURCE_LABEL[text(r[col('Source')])]||text(r[col('Source')])}</td>
       <td className="p-2">{c.eligible?'Eligible':'Excluded'}{c.reasons.length>0&&<span className="block text-[11px]">{c.reasons.map(x=>REASON_LABEL[x]).join(' · ')}</span>}</td></tr>})}</tbody></table>{shown.length>1000&&<p className="p-2 text-xs">Showing the first 1,000 of {shown.length}. Use the filters to narrow.</p>}</div>
-    <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs">{selected.size} selected · {shown.length} shown</span><button className="ss-primary" type="button" disabled={!selected.size||!!added} onClick={add}>Add {selected.size} to "{list.name}"</button></div>
+    {tooMany&&<p role="alert" className="ss-error" data-row-limit>A contact list holds up to {MAX_CONTACT_LIST_ROWS.toLocaleString()} rows. This list has {sheet.rows.length.toLocaleString()}, so select at most {room.toLocaleString()}, or start another list for the rest.</p>}
+    <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs">{selected.size} selected · {shown.length} shown</span><button className="ss-primary" type="button" disabled={!selected.size||!!added||tooMany} onClick={add}>Add {selected.size} to "{list.name}"</button></div>
    </div>}
    {stage==='done'&&added&&result&&<div className="space-y-3" data-add-result>
     <div className="grid gap-2 text-xs sm:grid-cols-5">{([['Added',added.added],['Already present',added.alreadyPresent],['Excluded',result.totals.original-result.totals.eligible],['Failed',result.failed],['Remaining eligible',Math.max(0,result.totals.eligible-added.added-added.alreadyPresent)]] as const).map(([k,v])=><div key={k} className="rounded-xl border border-border p-2"><div className="text-muted-foreground">{k}</div><strong className="text-base">{v}</strong></div>)}</div>

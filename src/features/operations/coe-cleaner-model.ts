@@ -274,6 +274,8 @@ export function contactsKey(headers:readonly string[],rows:readonly Cell[][],exc
  return JSON.stringify([headers.slice(0,40).map(h=>String(h??'').trim().slice(0,60)),rows.map(r=>r.slice(0,40).map(cell)),[...excluded].sort((a,b)=>a-b)])
 }
 
+/** CHUCK refuses a contact list with more rows than this (lynxContactLists MAX_ROWS). */
+export const MAX_CONTACT_LIST_ROWS=10000
 export type ContactListStatus='draft'|'cleaned'|'submitted'|'archived'
 export type ContactListSummary={listId:number;name:string;clientId:number;clientName:string;campaignId:string|null;deliveryId:string|null;status:ContactListStatus;contactCount:number;companyCount:number;sourceCompanyListIds:number[];prospectedBy:string;version:number;cleanedWorkbookId:number|null;createdAt:string;updatedAt:string}
 export type ContactListClean={jobId:string;rowsKey:string;at:string;by:string;summary:{callRows:number;emailRows:number;workbookFileName:string;csvFileName:string;tag:string}}
