@@ -78,7 +78,8 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
   assert.deepEqual(asha.firstCall,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.deepEqual(asha.lastCall,{ist:'10:40 PM',ct:'11:10 AM',day:'2026-12-17'});assert.equal(asha.activeHours,4);assert.equal(asha.callsPerActiveHour,2.8)
   assert.deepEqual(asha.clients.map(c=>[c.name,c.calls]),[['Alpha',11]])
   const missing=result.sdrs.find(s=>s.id===6);assert.equal(missing.matched,false);assert.equal(missing.callsPerActiveHour,null);assert.equal(missing.peakMinuteCalls,null)
-  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:8,sdrs:2,burstSdrs:1})
+  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:7,sdrId:1,sdrName:'Asha Rao'})
+  assert.equal(result.minutes.find(m=>m.key==='2026-12-17T14:11').calls,8,'the minute chart still totals every SDR')
   assert.equal(result.team.peakHour.label,'7 PM');assert.equal(result.team.burstMinutes,1)
   assert.deepEqual(result.hours.map(h=>[h.label,h.calls]),[['7 PM',8],['8 PM',2],['9 PM',1],['10 PM',1]])
   assert.deepEqual(result.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM'])
@@ -123,7 +124,7 @@ test('ATL view carries only its own SDRs and its own clients, never org-wide or 
   assert.deepEqual(result.missedInbound.workspaces.map(x=>x.workspace),['W1']);assert.equal(result.missedInbound.team,1)
   assert.equal(result.team.calls,11);assert.deepEqual(result.sdrs.map(s=>s.id),[1])
   assert.equal(result.hours.reduce((n,h)=>n+h.calls,0),11);assert.equal(result.minutes.reduce((n,m)=>n+m.calls,0),11)
-  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:7,sdrs:1,burstSdrs:1})
+  assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:7,sdrId:1,sdrName:'Asha Rao'})
   const body=JSON.stringify(result)
   for(const outsider of ['Ben Ode','Other Team','Typo Name','Logan Roliff','Beta','W2','W3'])assert.ok(!body.includes(outsider),outsider+' must not reach the ATL view')
  }finally{sql.close()}
@@ -443,4 +444,23 @@ test('an SDR sees only their own calls, compared with their dated ATL cluster av
  assert.equal(avg.calls,20);assert.equal(avg.connected,7);assert.equal(avg.talkSeconds,420);assert.equal(avg.connectionRate,35);assert.equal(avg.callsPerActiveHour,12.5)
  assert.ok(!/Me SDR|Peer|Other|Unknown/.test(JSON.stringify(avg)),'averages carry no names')
  assert.equal(teamAverage(buildCallInsights({day:'2026-12-17',level:'ATL',rows:[],inbound:[],workspaces,employees,team:[{id:2,name:'',atlId:null,atlName:null}],teamAtls:[20]})),null)
+})
+
+test('peak calls per minute is the most calls one SDR started in a minute, never a sum across SDRs',()=>{
+ const row=(name,minute,calls,workspace='W1')=>({sdr_name:name,minute_utc:minute,direction:'outbound',workspace_label:workspace,calls,connected:0,conversations:0,talk_seconds:0,talk_unknown:0,status_unknown:0})
+ const employees=[{user_id:1,names:['Asha Rao']},{user_id:2,names:['Bilal Khan']},{user_id:3,names:['Chen Li']},{user_id:9,names:['Outside Team']}]
+ const team=[1,2,3].map(id=>({id,name:employees.find(e=>e.user_id===id).names[0],atlId:20,atlName:'Bea ATL'}))
+ const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:20},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:20}]
+ const view=(rows,extra={})=>buildCallInsights({day:'2026-12-17',level:'ATL',rows,inbound:[],workspaces,employees,team,teamAtls:[20],...extra})
+ const rows=[row('Asha Rao','2026-12-17T14:00',4),row('Bilal Khan','2026-12-17T14:00',4),row('Chen Li','2026-12-17T15:30',6,'W2'),row('Chen Li','2026-12-17T15:31',2),row('Outside Team','2026-12-17T14:00',20)]
+ const r=view(rows)
+ assert.equal(r.minutes.find(m=>m.key==='2026-12-17T14:00').calls,8,'chart minute totals both SDRs')
+ assert.deepEqual({calls:r.team.peakMinute.calls,sdr:r.team.peakMinute.sdrName,ist:r.team.peakMinute.ist},{calls:6,sdr:'Chen Li',ist:'9:00 PM'},'one SDR\'s 6 beats two SDRs\' 4 + 4; other teams never count')
+ assert.deepEqual(r.sdrs.map(s=>[s.name,s.peakMinuteCalls]),[['Chen Li',6],['Asha Rao',4],['Bilal Khan',4]])
+ const tie=view(rows.slice(0,2))
+ assert.deepEqual([tie.team.peakMinute.calls,tie.team.peakMinute.sdrName],[4,'Asha Rao'],'ties go to the earliest minute, then name')
+ const client=buildCallInsights({day:'2026-12-17',level:'CLIENT',rows,inbound:[],workspaces,employees,team,teamAtls:[20],workspaceFilter:new Set(['W1'])})
+ assert.deepEqual([client.team.peakMinute.calls,client.team.peakMinute.sdrName],[4,'Asha Rao'],'a client view counts only that client\'s calls')
+ assert.equal(view([]).team.peakMinute,null)
+ assert.equal(teamAverage(r).peakMinuteCalls,4.7,'team average of each SDR\'s own peak')
 })

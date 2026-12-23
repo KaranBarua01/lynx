@@ -37,12 +37,14 @@ export type SdrInsight=Counts&{id:number;name:string;atlId:number|null;atlName:s
  * Central day starts at 11:30 AM IST), so one day or a range adds up by hour. */
 export type HourInsight={key:number;label:string;calls:number;connected:number;conversations:number;talkSeconds:number}
 export type MinuteInsight=Clock&{key:string;calls:number;sdrs:number;burstSdrs:number}
+/** Most calls one SDR started in a single minute; never a sum across SDRs. */
+export type PeakMinute=Clock&{key:string;calls:number;sdrId:number;sdrName:string}
 export type GridRow={cells:[number,number][]}
 export type DayInsight={day:string;calls:number;ownPhoneCalls:number;connected:number;conversations:number;talkSeconds:number;sdrs:number}
 export type CallInsights={
  /** `day` is the first and `to` the last US Central day of the selection. */
  day:string;to:string;days:number;multiDay:boolean;zone:string;window:{fromUtc:string;toUtc:string}
- team:Counts&{positives:Positives;ownPhoneCalls:number;sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:MinuteInsight|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null}
+ team:Counts&{positives:Positives;ownPhoneCalls:number;sdrs:number;matchedSdrs:number;activeMinutes:number;peakMinute:PeakMinute|null;peakHour:HourInsight|null;burstMinutes:number;firstCall:Clock|null;lastCall:Clock|null}
  hours:HourInsight[];minutes:MinuteInsight[];daily:DayInsight[];sdrs:SdrInsight[];clients:ClientSplit[];dispositions:DispositionInsight[]
  grid:{hours:{key:number;label:string}[];sdrs:(GridRow&{id:number;name:string})[];clients:(GridRow&{key:string;clientId:number|null;name:string})[]}
  /** ATL (cluster), SDR and client views carry only the selected SDRs' calls;
@@ -182,7 +184,10 @@ export function buildCallInsights({day,to=day,level,rows,dispositionRows=[],inbo
  }).filter(s=>level!=='CLIENT'||s.matched).sort((a,b)=>b.calls+b.ownPhoneCalls-a.calls-a.ownPhoneCalls||Number(b.matched)-Number(a.matched)||a.name.localeCompare(b.name))
  const minuteList:MinuteInsight[]=[...minutes.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([key,v])=>({key,...clockOf(key),calls:v.calls,sdrs:v.sdrs.size,burstSdrs:[...v.sdrs].filter(id=>(per.get(id)?.minutes.get(key)??0)>BURST_CALLS_PER_MINUTE).length}))
  const hourList=[...hours.values()].sort((a,b)=>a.key-b.key)
- const peakMinute=[...minuteList].sort((a,b)=>b.calls-a.calls||a.key.localeCompare(b.key))[0]??null
+ const peakMinute:PeakMinute|null=sdrs.flatMap(s=>{
+  const best=[...(per.get(s.id)?.minutes.entries()??[])].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0]
+  return best?[{key:best[0],...clockOf(best[0]),calls:best[1],sdrId:s.id,sdrName:s.name}]:[]
+ }).sort((a,b)=>b.calls-a.calls||a.key.localeCompare(b.key)||a.sdrName.localeCompare(b.sdrName))[0]??null
  const peakHour=[...hourList].sort((a,b)=>b.calls-a.calls||a.key-b.key)[0]??null
  const gridHours=hourList.length?Array.from({length:hourList[hourList.length-1].key-hourList[0].key+1},(_,i)=>{const key=hourList[0].key+i;return {key,label:hourOfDayLabel(key)}}):[]
  const cellsOf=(m:Map<number,[number,number]>|undefined)=>gridHours.map(h=>m?.get(h.key)??[0,0] as [number,number])
@@ -218,5 +223,5 @@ export function teamAverage(c:CallInsights){
  const sum=(f:(s:SdrInsight)=>number)=>active.reduce((a,s)=>a+f(s),0),per=(x:number)=>Math.round(x/n*10)/10
  const calls=sum(s=>s.calls),connected=sum(s=>s.connected),conversations=sum(s=>s.conversations),hourly=active.map(s=>s.callsPerActiveHour).filter((x):x is number=>x!==null)
  const positive=(s:SdrInsight)=>Object.values(s.positives).reduce((a,x)=>a+x,0)
- return {sdrs:n,calls:per(calls+sum(s=>s.ownPhoneCalls)),connected:per(connected),conversations:per(conversations),talkSeconds:Math.round(sum(s=>s.talkSeconds)/n),wrongNumbers:per(sum(s=>s.wrongNumbers)),positives:per(sum(positive)),meetings:per(sum(s=>s.positives.meeting)),connectionRate:calls?Math.round(connected/calls*1000)/10:null,conversationRate:calls?Math.round(conversations/calls*1000)/10:null,blankRate:calls?Math.round(sum(s=>s.blank)/calls*1000)/10:null,callsPerActiveHour:hourly.length?Math.round(hourly.reduce((a,x)=>a+x,0)/hourly.length*10)/10:null}
+ return {sdrs:n,calls:per(calls+sum(s=>s.ownPhoneCalls)),peakMinuteCalls:per(sum(s=>s.peakMinuteCalls??0)),connected:per(connected),conversations:per(conversations),talkSeconds:Math.round(sum(s=>s.talkSeconds)/n),wrongNumbers:per(sum(s=>s.wrongNumbers)),positives:per(sum(positive)),meetings:per(sum(s=>s.positives.meeting)),connectionRate:calls?Math.round(connected/calls*1000)/10:null,conversationRate:calls?Math.round(conversations/calls*1000)/10:null,blankRate:calls?Math.round(sum(s=>s.blank)/calls*1000)/10:null,callsPerActiveHour:hourly.length?Math.round(hourly.reduce((a,x)=>a+x,0)/hourly.length*10)/10:null}
 }
