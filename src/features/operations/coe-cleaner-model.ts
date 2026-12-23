@@ -318,3 +318,39 @@ export function linkedContactLists(lists:readonly ContactListSummary[]):Map<numb
  for(const l of lists)for(const id of l.sourceCompanyListIds){const a=out.get(id)||[];a.push(l);out.set(id,a)}
  return out
 }
+
+/** What a saved research list keeps, whichever kind it is. */
+export type ListDraft={name:string;sheet:Sheet;excluded:Set<number>;links:number[]}
+const sameCell=(a:Cell|undefined,b:Cell|undefined)=>a===b||text(a)===text(b)
+/** True when both sheets would be saved as the same rows. Rows an edit did not touch are the
+ * same objects, so this stays quick on a 10,000-row list. */
+export function sameRows(a:{sheet:Sheet;excluded:ReadonlySet<number>},b:{sheet:Sheet;excluded:ReadonlySet<number>}):boolean{
+ if(a.sheet===b.sheet&&a.excluded===b.excluded)return true
+ if(a.sheet.headers.length!==b.sheet.headers.length||a.sheet.headers.some((h,i)=>h!==b.sheet.headers[i]))return false
+ const x=savedRows(a.sheet,a.excluded),y=savedRows(b.sheet,b.excluded)
+ return x.rows.length===y.rows.length&&x.excluded.length===y.excluded.length&&x.excluded.every((r,i)=>r===y.excluded[i])&&x.rows.every((r,i)=>r===y.rows[i]||a.sheet.headers.every((_,c)=>sameCell(r[c],y.rows[i][c])))
+}
+export const sameDraft=(a:ListDraft,b:ListDraft)=>a.name.trim()===b.name.trim()&&a.links.length===b.links.length&&a.links.every(l=>b.links.includes(l))&&sameRows(a,b)
+/** Contacts at each website of these contact lists: how many people, and in which lists. */
+export function contactsByDomain(lists:readonly Pick<ContactList,'listId'|'headers'|'rows'>[]):Map<string,{contacts:number;lists:number[]}>{
+ const out=new Map<string,{contacts:number;lists:number[]}>()
+ for(const l of lists){
+  const web=findColumn(l.headers,DOMAIN_COLUMNS);if(web<0)continue
+  for(const r of l.rows){const d=normalizeDomain(text(r[web]));if(!d)continue;const e=out.get(d)||{contacts:0,lists:[]};e.contacts++;if(!e.lists.includes(l.listId))e.lists.push(l.listId);out.set(d,e)}
+ }
+ return out
+}
+/** The rows of a contact list that can go to each channel: a phone for calls, an email for mail. */
+export function channelRows(sheet:Sheet,excluded:ReadonlySet<number>,channel:'call'|'email'):Sheet{
+ const at=channel==='call'?sheet.headers.flatMap((h,i)=>/^contact phone \d+$/i.test(h)?[i]:[]):[findColumn(sheet.headers,EMAIL_COLUMNS)].filter(i=>i>=0)
+ return {name:channel==='call'?'CALL_DATA':'EMAIL_DATA',headers:sheet.headers,rows:sheet.rows.filter((r,i)=>!excluded.has(i)&&!blankRow(r)&&at.some(c=>channel==='email'?EMAIL.test(text(r[c])):text(r[c])))}
+}
+export function sheetsToXlsx(sheets:readonly Sheet[]):Uint8Array{
+ const wb=XLSX.utils.book_new()
+ for(const s of sheets)XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([s.headers,...s.rows]),s.name.slice(0,31)||'Sheet')
+ return new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}) as ArrayBuffer)
+}
+export function sheetToCsv(sheet:Sheet):string{
+ const cell=(v:Cell|undefined)=>{const t=String(v??'');return /[",\r\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t}
+ return '\ufeff'+[sheet.headers,...sheet.rows].map(r=>sheet.headers.map((_,i)=>cell(r[i])).join(',')).join('\r\n')
+}

@@ -1,17 +1,17 @@
 import {useEffect,useMemo,useState,type ReactNode} from 'react';
-import {createPortal} from 'react-dom';
-import {Building2,FileUp,History,ListPlus,X} from 'lucide-react';
-import {ACCEPTED_CLEANER_FILES,MAX_CONTACT_LIST_ROWS,acceptedCleanerFile,checkCompanies,coeMasterToRaw,COE_MASTER_EXPORT_FIELDS,CONTACT_RAW_HEADERS as H,parseCompanyPaste,readSheet,sheetNames,SOURCE_LABEL,type Cell,type CompanyCheck,type ContactList,type ContactListSummary,type Sheet,type SheetSummary} from '../operations/coe-cleaner-model';
+import {Building2,FileUp,History,ListPlus} from 'lucide-react';
+import {ACCEPTED_CLEANER_FILES,companyListName,MAX_CONTACT_LIST_ROWS,acceptedCleanerFile,checkCompanies,coeMasterToRaw,COE_MASTER_EXPORT_FIELDS,CONTACT_RAW_HEADERS as H,normalizeDomain,parseCompanyPaste,readSheet,sheetNames,SOURCE_LABEL,type Cell,type CompanyCheck,type ContactList,type ContactListSummary,type Sheet,type SheetSummary} from '../operations/coe-cleaner-model';
 import {checkEligibility,destinationKeys,detectMapping,mappedRows,rawDomains,REASON_LABEL,type Breakdown,type Checked} from '../operations/coe-add-contacts-model';
-import {listSheets} from './story-coe-sheets';
-import {getSavedSheet} from './story-coe-company-list';
+import {createSheet,getSavedSheet,listSheets} from './story-coe-lists';
+import {Dialog} from './story-coe-ui';
 import {getContactList,listContactLists} from './story-coe-contact-lists';
 import {SeamlessStage,type SeamlessOutcome} from './story-coe-add-contacts-seamless';
 
-const btn='inline-flex items-center gap-1 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold disabled:opacity-40';
-const field='rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground';
+const btn='cx-btn',field='cx-field';
 const text=(v:Cell|undefined)=>String(v??'').trim();
 type Source='company'|'previous'|'companies'|'file';
+const SENIORITIES=['C-Level','VP','Director','Manager','Senior','Mid-Level','Entry Level','Other'];
+export const DEPARTMENTS=['Sales','Marketing','Engineering','Human Resources','Finance','IT','Operations','Support','Legal','Project Management','Other'];
 type Stage='source'|'input'|'sourcing'|'seamless'|'review'|'done';
 export type AddResult={added:number;alreadyPresent:number};
 type Review={rows:Cell[][];checked:Checked[];totals:Breakdown;failed:number;note:string};
@@ -27,7 +27,7 @@ async function json<T>(url:string,init?:RequestInit):Promise<T>{
 const post=(body:unknown):RequestInit=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const col=(name:string)=>H.indexOf(name);
 
-async function domainFacts(domains:string[],onProgress:(s:string)=>void):Promise<Map<string,DomainResult>>{
+export async function domainFacts(domains:string[],onProgress:(s:string)=>void):Promise<Map<string,DomainResult>>{
  const out=new Map<string,DomainResult>();
  for(let i=0;i<domains.length;i+=100){
   onProgress('Checking companies with the Domain Engine… '+Math.min(domains.length,i+100)+' / '+domains.length);
@@ -37,7 +37,7 @@ async function domainFacts(domains:string[],onProgress:(s:string)=>void):Promise
  return out;
 }
 /** Review rows with the Cleaner's removal rules, DNP and the destination list applied. */
-async function review(clientId:number,rows:Cell[][],dest:Sheet,onProgress:(s:string)=>void,dnpKnown?:Set<string>):Promise<Omit<Review,'failed'|'note'>>{
+export async function review(clientId:number,rows:Cell[][],dest:Sheet,onProgress:(s:string)=>void,dnpKnown?:Set<string>):Promise<Omit<Review,'failed'|'note'>>{
  const emails=[...new Set(rows.map(r=>text(r[col('Email 1')]).toLowerCase()).filter(e=>e.includes('@')))];
  const qbo=new Set<string>(),wrongNumber=new Set<string>(),bounced=new Set<string>();
  for(let i=0;i<emails.length;i+=5000){
@@ -72,30 +72,39 @@ export async function ourContacts(companies:CompanyPick[],perCompany:number|null
 }
 
 function Choice({icon,title,text:body,onClick}:{icon:ReactNode;title:string;text:string;onClick:()=>void}){
- return <button type="button" onClick={onClick} className="flex items-start gap-3 rounded-2xl border border-border bg-card p-4 text-left hover:border-indigo-400 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/30"><span className="mt-0.5 text-indigo-600">{icon}</span><span><strong className="block text-sm">{title}</strong><span className="text-xs text-muted-foreground">{body}</span></span></button>;
+ return <button type="button" onClick={onClick}><span>{icon}</span>{title}<small>{body}</small></button>;
 }
+const Stats=({items,good,mark}:{items:readonly (readonly [string,ReactNode])[];good?:string;mark?:Record<`data-${string}`,string>})=><div className="cx-stats" {...mark}>{items.map(([k,v])=><div key={k} className={'cx-stat'+(k===good?' good':'')}><small>{k}</small><strong>{v}</strong></div>)}</div>;
 
 /** The Add Contacts modal: four sources into one review, then an idempotent add to the list. */
-export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sheet:Sheet;onAdd:(rows:Cell[][],linkCompanyLists:number[])=>AddResult;onClose:()=>void}){
+export type AddContactsStart={companyListId:number;websites?:string[]};
+export function AddContactsModal({list,sheet,onAdd,onClose,start,targeting}:{list:ContactList;sheet:Sheet;onAdd:(rows:Cell[][],linkCompanyLists:number[])=>AddResult;onClose:()=>void;
+ /** Open on a company list, with only these websites ticked. */
+ start?:AddContactsStart;
+ /** Designations and departments from the campaign brief, offered as the Seamless filters. */
+ targeting?:{titles:string[];departments:string[]}}){
  const [stage,setStage]=useState<Stage>('source'),[source,setSource]=useState<Source|null>(null),[busy,setBusy]=useState(false),[progress,setProgress]=useState(''),[error,setError]=useState('');
  const [companyLists,setCompanyLists]=useState<SheetSummary[]>([]),[companyListId,setCompanyListId]=useState(''),[companies,setCompanies]=useState<CompanyCheck[]>([]),[picked,setPicked]=useState<Set<string>>(new Set()),[paste,setPaste]=useState('');
  const [previous,setPrevious]=useState<ContactListSummary[]>([]),[previousId,setPreviousId]=useState(''),[campaignFilter,setCampaignFilter]=useState('');
  const [file,setFile]=useState<File|null>(null),[bytes,setBytes]=useState<ArrayBuffer|null>(null),[sheetsIn,setSheetsIn]=useState<string[]>([]),[sheetName,setSheetName]=useState(''),[fileSheet,setFileSheet]=useState<Sheet|null>(null),[mapping,setMapping]=useState<number[]>([]);
- const [mode,setMode]=useState<Mode>('ours-first'),[perCompany,setPerCompany]=useState(''),[titles,setTitles]=useState('');
+ const [mode,setMode]=useState<Mode>('ours-first'),[perCompany,setPerCompany]=useState(''),[titles,setTitles]=useState(()=>(targeting?.titles||[]).join(', ')),[departments,setDepartments]=useState<string[]>(()=>targeting?.departments||[]),[seniorities,setSeniorities]=useState<string[]>([]);
+ const [keepList,setKeepList]=useState(false),[keepName,setKeepName]=useState('');
  const [ours,setOurs]=useState<Awaited<ReturnType<typeof ourContacts>>|null>(null);
  const [result,setResult]=useState<Review|null>(null),[selected,setSelected]=useState<Set<number>>(new Set()),[added,setAdded]=useState<AddResult|null>(null);
- const [filterSource,setFilterSource]=useState(''),[filterState,setFilterState]=useState<'all'|'eligible'|'excluded'>('all'),[filterText,setFilterText]=useState('');
+ const [filterSource,setFilterSource]=useState(''),[filterState,setFilterState]=useState<'all'|'eligible'|'excluded'>('all'),[filterText,setFilterText]=useState(''),[filterTitle,setFilterTitle]=useState('');
  const [links,setLinks]=useState<number[]>([]);
 
- useEffect(()=>{const k=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};window.addEventListener('keydown',k);return()=>window.removeEventListener('keydown',k)},[busy,onClose]);
  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn()}catch(e){setError(e instanceof Error?e.message:'Something went wrong')}finally{setBusy(false);setProgress('')}};
  const choose=(s:Source)=>{setSource(s);setStage('input');setError('');
   if(s==='company')void run(async()=>setCompanyLists((await listSheets(false)).filter(x=>x.clientId===list.clientId)));
   if(s==='previous')void run(async()=>setPrevious((await listContactLists({clientId:list.clientId})).filter(x=>x.listId!==list.listId)));
  };
  const setCompanyRows=(rows:Sheet)=>{const c=checkCompanies(rows).filter(x=>x.state!=='blank');setCompanies(c);setPicked(new Set(c.filter(x=>x.state==='ready').map(x=>x.website)))};
- const loadCompanyList=(id:string)=>{setCompanyListId(id);if(!id){setCompanies([]);return}
-  void run(async()=>{const s=await getSavedSheet(Number(id));setCompanyRows({name:'COMPANIES',headers:['Company','Website'],rows:s.companies})})};
+ const loadCompanyList=(id:string,only?:string[])=>{setCompanyListId(id);if(!id){setCompanies([]);return}
+  void run(async()=>{const s=await getSavedSheet(Number(id));setCompanyRows({name:'COMPANIES',headers:['Company','Website'],rows:s.companies});
+   if(only){const want=new Set(only.map(normalizeDomain));setPicked(p=>new Set([...p].filter(w=>want.has(normalizeDomain(w)))))}})};
+ useEffect(()=>{if(!start)return;choose('company');loadCompanyList(String(start.companyListId),start.websites)},[]);// eslint-disable-line react-hooks/exhaustive-deps
+ const flip=(all:string[],v:string,max:number)=>all.includes(v)?all.filter(x=>x!==v):all.length<max?[...all,v]:all;
  const chosenCompanies=()=>companies.filter(c=>c.state==='ready'&&picked.has(c.website)).map(c=>({company:c.company,domain:c.domain}));
  const limit=()=>{const n=Number(perCompany);return perCompany.trim()&&Number.isInteger(n)&&n>0?Math.min(n,50):null};
 
@@ -105,6 +114,8 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
  };
  const findOurs=()=>void run(async()=>{
   const chosen=chosenCompanies();if(!chosen.length)throw Error('Choose at least one company with a website.');
+  if(source==='companies'&&keepList&&!companyListId){setProgress('Saving the company list…');
+   const s=await createSheet({clientId:list.clientId,name:keepName.trim()||companyListName(list.clientName,''),campaignId:list.campaignId||undefined,headers:['Company','Website'],companies:chosen.map(c=>[c.company,c.domain])});setCompanyListId(String(s.sheetId));setLinks([s.sheetId])}
   const o=await ourContacts(chosen,limit(),setProgress);setOurs(o);
   if(source==='company'&&companyListId)setLinks([Number(companyListId)]);
   if(mode==='ours-only'||!o.need.length)await toReview(o.rows,{dnp:o.dnp,note:o.need.length?o.need.length+' companies have no contacts in our data (Seamless not used: Ours only).':''});
@@ -131,19 +142,20 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
   return result.rows.flatMap((r,i)=>{const c=result.checked[i];
    if(filterSource&&text(r[col('Source')])!==filterSource)return [];
    if(filterState==='eligible'&&!c.eligible)return [];if(filterState==='excluded'&&c.eligible)return [];
+   if(filterTitle&&text(r[col('Title')]).toLowerCase()!==filterTitle)return [];
    if(q&&![r[col('Company Name')],r[col('Title')],r[col('First Name')],r[col('Last Name')],r[col('Email 1')]].some(v=>text(v).toLowerCase().includes(q)))return [];
-   return [i]})},[result,filterSource,filterState,filterText]);
+   return [i]})},[result,filterSource,filterState,filterText,filterTitle]);
+ const designations=useMemo(()=>{const m=new Map<string,[string,number]>();for(const r of result?.rows||[]){const t=text(r[col('Title')]);if(t){const e=m.get(t.toLowerCase());m.set(t.toLowerCase(),[e?.[0]||t,(e?.[1]||0)+1])}}return [...m].sort((a,b)=>b[1][1]-a[1][1]||a[1][0].localeCompare(b[1][0])).slice(0,200)},[result]);
  const sources=useMemo(()=>[...new Set((result?.rows||[]).map(r=>text(r[col('Source')])).filter(Boolean))],[result]);
  const add=()=>{if(!result||added)return;const rows=[...selected].sort((a,b)=>a-b).filter(i=>result.checked[i].eligible).map(i=>result.rows[i]);
   const r=onAdd(rows,links);setAdded(r);setStage('done')};
  const toggle=(i:number)=>setSelected(s=>{const n=new Set(s);if(n.has(i))n.delete(i);else n.add(i);return n});
  const t=result?.totals,room=Math.max(0,MAX_CONTACT_LIST_ROWS-sheet.rows.length),tooMany=selected.size>room;
- const body=<div className="fixed inset-0 z-[1000] flex items-start justify-center overflow-auto bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Add contacts" data-add-contacts>
-  <div className="w-full max-w-5xl space-y-4 rounded-2xl border border-border bg-background p-5 shadow-2xl">
-   <div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">Add contacts</h2><p className="text-xs text-muted-foreground" data-destination>Adding to <strong>{list.name}</strong> · {list.clientName} #{list.clientId}{list.campaignId?' · '+list.campaignId:''} · {sheet.rows.length} contacts now</p></div><button className={btn} type="button" aria-label="Close" disabled={busy} onClick={onClose}><X size={14}/></button></div>
-   {stage!=='source'&&stage!=='done'&&<button className={btn} type="button" disabled={busy} onClick={()=>{setStage('source');setResult(null);setOurs(null);setError('')}}>← Choose another source</button>}
-   {error&&<p role="alert" className="ss-error">{error}</p>}{progress&&<p role="status" className="text-xs">{progress}</p>}
-   {stage==='source'&&<div className="grid gap-3 sm:grid-cols-2">
+ return <Dialog label="Add contacts" title="Add contacts" wide busy={busy} onClose={onClose} mark={{'data-add-contacts':''}} subtitle={<span data-destination>Adding to <strong>{list.name}</strong> · {list.clientName} · {sheet.rows.length.toLocaleString('en-IN')} contacts now</span>}>
+  <div className="space-y-4">
+   {stage!=='source'&&stage!=='done'&&<button className={btn} type="button" disabled={busy} onClick={()=>{setStage('source');setResult(null);setOurs(null);setError('');setCompanies([]);setCompanyListId('');setLinks([])}}>← Choose another source</button>}
+   {error&&<p role="alert" className="cx-alert">{error}</p>}{progress&&<p role="status" className="text-xs">{progress}</p>}
+   {stage==='source'&&<div className="cx-choices">
     <Choice icon={<ListPlus size={18}/>} title="From a company list" text="Pick companies from a saved company list, then find contacts: ours first, then Seamless." onClick={()=>choose('company')}/>
     <Choice icon={<History size={18}/>} title="From a previous contact list" text="Reuse contacts from another list for this client, with QBO, DNP and duplicate checks." onClick={()=>choose('previous')}/>
     <Choice icon={<Building2 size={18}/>} title="From new companies" text="Paste company names and websites, optionally save them as a company list, then find contacts." onClick={()=>choose('companies')}/>
@@ -153,7 +165,7 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
     {source==='company'&&<label className="grid gap-1 text-xs max-w-md">Company list<select className={field} aria-label="Company list" value={companyListId} onChange={e=>loadCompanyList(e.target.value)}><option value="">Choose a company list</option>{companyLists.map(s=><option key={s.sheetId} value={s.sheetId}>{s.name} · {s.companyCount} companies</option>)}</select>{!busy&&!companyLists.length&&<small className="text-muted-foreground">No company lists for this client yet.</small>}</label>}
     {source==='companies'&&<div className="grid gap-2"><label className="grid gap-1 text-xs">Paste companies: one per line, company and website (tab or comma), or websites only<textarea className={field+' min-h-[110px] font-mono text-xs'} aria-label="Paste companies" value={paste} onChange={e=>setPaste(e.target.value)}/></label><div><button className={btn} type="button" disabled={!paste.trim()} onClick={()=>setCompanyRows(parseCompanyPaste(paste))}>Check companies</button></div></div>}
     {companies.length>0&&<><div className="flex flex-wrap items-center gap-2 text-xs"><strong>{picked.size} of {companies.filter(c=>c.state==='ready').length} companies chosen</strong><button className={btn} type="button" onClick={()=>setPicked(new Set(companies.filter(c=>c.state==='ready').map(c=>c.website)))}>Select all</button><button className={btn} type="button" onClick={()=>setPicked(new Set())}>Clear</button>{companies.some(c=>c.state!=='ready')&&<span className="text-muted-foreground">{companies.filter(c=>c.state!=='ready').length} skipped (no website, unrecognised website or duplicate)</span>}</div>
-     <div className="max-h-[260px] overflow-auto rounded-xl border border-border"><table className="min-w-full text-xs" aria-label="Companies"><thead className="sticky top-0 bg-card"><tr><th className="p-2 w-8"></th><th className="p-2 text-left">Company</th><th className="p-2 text-left">Website</th><th className="p-2 text-left">Check</th></tr></thead><tbody>{companies.map((c,i)=><tr key={i} className="border-t border-border"><td className="p-2"><input type="checkbox" aria-label={'Choose '+(c.company||c.website)} disabled={c.state!=='ready'} checked={picked.has(c.website)&&c.state==='ready'} onChange={()=>setPicked(p=>{const n=new Set(p);if(n.has(c.website))n.delete(c.website);else n.add(c.website);return n})}/></td><td className="p-2">{c.company||'—'}</td><td className="p-2">{c.domain||c.website||'—'}</td><td className="p-2">{c.state==='ready'?'Ready':c.state==='no-website'?'No website':c.state==='bad-website'?'Website not recognised':'Duplicate website'}</td></tr>)}</tbody></table></div>
+     <div className="cx-tablebox"><table className="cx-table" aria-label="Companies"><thead><tr><th></th><th>Company</th><th>Website</th><th>Check</th></tr></thead><tbody>{companies.map((c,i)=><tr key={i} ><td><input type="checkbox" aria-label={'Choose '+(c.company||c.website)} disabled={c.state!=='ready'} checked={picked.has(c.website)&&c.state==='ready'} onChange={()=>setPicked(p=>{const n=new Set(p);if(n.has(c.website))n.delete(c.website);else n.add(c.website);return n})}/></td><td>{c.company||'—'}</td><td>{c.domain||c.website||'—'}</td><td>{c.state==='ready'?'Ready':c.state==='no-website'?'No website':c.state==='bad-website'?'Website not recognised':'Duplicate website'}</td></tr>)}</tbody></table></div>
      <div><button className="ss-primary" type="button" disabled={busy||!picked.size} onClick={()=>setStage('sourcing')}>Next: how to find contacts →</button></div></>}
    </div>}
    {stage==='sourcing'&&<div className="space-y-3" data-sourcing>
@@ -165,10 +177,15 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
      <label className="grid gap-1 text-xs">Contacts per company<input className={field} inputMode="numeric" placeholder="No limit" value={perCompany} onChange={e=>setPerCompany(e.target.value.replace(/[^0-9]/g,'').slice(0,2))}/><small className="text-muted-foreground">Blank means everyone matching (Seamless returns up to 50 per company).</small></label>
      {mode==='ours-first'&&<label className="grid gap-1 text-xs">Job titles for Seamless (comma separated)<input className={field} value={titles} placeholder="Procurement, Sourcing, Purchasing" onChange={e=>setTitles(e.target.value)}/></label>}
     </div>
+    {mode==='ours-first'&&<div className="grid gap-3 sm:grid-cols-2 text-xs">
+     <fieldset><legend className="font-semibold">Seniority for Seamless (up to 5, optional)</legend><div className="cx-chips mt-1">{SENIORITIES.map(x=><label key={x} className="cx-chip flex items-center gap-1"><input type="checkbox" checked={seniorities.includes(x)} onChange={()=>setSeniorities(l=>flip(l,x,5))}/>{x}</label>)}</div></fieldset>
+     <fieldset><legend className="font-semibold">Department for Seamless (optional)</legend><div className="cx-chips mt-1">{DEPARTMENTS.map(x=><label key={x} className="cx-chip flex items-center gap-1"><input type="checkbox" checked={departments.includes(x)} onChange={()=>setDepartments(l=>flip(l,x,11))}/>{x}</label>)}</div></fieldset>
+    </div>}
+    {source==='companies'&&<div className="cx-aside"><label className="flex items-center gap-2"><input type="checkbox" checked={keepList} onChange={e=>setKeepList(e.target.checked)}/>Save these companies as a company list too</label>{keepList&&<label className="mt-2 grid gap-1">Company list name<input className={field} maxLength={120} value={keepName} placeholder={companyListName(list.clientName,'')} onChange={e=>setKeepName(e.target.value)}/></label>}</div>}
     <p className="text-xs text-muted-foreground">Checking our data is free. {mode==='ours-first'?'Nothing is spent in Seamless until you see the credit preview and confirm it.':'Seamless is not used.'}</p>
     <button className="ss-primary" type="button" disabled={busy} onClick={findOurs}>{busy?'Checking…':'Check our contacts →'}</button>
    </div>}
-   {stage==='seamless'&&ours&&<SeamlessStage clientId={list.clientId} companyListId={source==='company'&&companyListId?Number(companyListId):null} ours={{rows:ours.rows.length,companies:ours.withOurs.length,dnp:ours.dnp.size}} need={ours.need} perCompany={limit()} titles={titles.split(',').map(s=>s.trim()).filter(Boolean)} destination={list.name} onDone={afterSeamless} onSkip={()=>afterSeamless({rows:[],failed:0,note:ours.need.length+' companies with none of ours were not sent to Seamless.'})}/>}
+   {stage==='seamless'&&ours&&<SeamlessStage clientId={list.clientId} companyListId={companyListId?Number(companyListId):null} ours={{rows:ours.rows.length,companies:ours.withOurs.length,dnp:ours.dnp.size}} need={ours.need} perCompany={limit()} titles={titles.split(',').map(s=>s.trim()).filter(Boolean)} departments={departments} seniorities={seniorities} destination={list.name} onDone={afterSeamless} onSkip={()=>afterSeamless({rows:[],failed:0,note:ours.need.length+' companies with none of ours were not sent to Seamless.'})}/>}
    {stage==='input'&&source==='previous'&&<div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
     <label className="grid gap-1 text-xs">Campaign<select className={field} value={campaignFilter} onChange={e=>{setCampaignFilter(e.target.value);setPreviousId('')}}><option value="">All campaigns</option>{[...new Set(previous.map(p=>p.campaignId).filter(Boolean))].map(c=><option key={c!} value={c!}>{c}</option>)}</select></label>
     <label className="grid gap-1 text-xs">Previous contact list<select className={field} aria-label="Previous contact list" value={previousId} onChange={e=>setPreviousId(e.target.value)}><option value="">Choose a list</option>{previous.filter(p=>!campaignFilter||p.campaignId===campaignFilter).map(p=><option key={p.listId} value={p.listId}>{p.name} · {p.contactCount} contacts</option>)}</select></label>
@@ -183,31 +200,31 @@ export function AddContactsModal({list,sheet,onAdd,onClose}:{list:ContactList;sh
      <button className="ss-primary" type="button" disabled={busy} onClick={importFile}>{busy?'Checking…':'Check contacts →'}</button></>}
    </div>}
    {stage==='review'&&result&&t&&<div className="space-y-3" data-review>
-    <div className="grid gap-2 text-xs sm:grid-cols-7" data-breakdown>{([['Found',t.original],['QBO',t.qbo],['Do not prospect',t.dnp],['Already in list',t.duplicate],['Repeated',t.repeat],['Unreachable',t.unreachable],['Eligible',t.eligible]] as const).map(([k,v])=><div key={k} className={'rounded-xl border p-2 '+(k==='Eligible'?'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40':'border-border')}><div className="text-muted-foreground">{k}</div><strong className="text-base">{v}</strong></div>)}</div>
+    <Stats mark={{'data-breakdown':''}} good="Eligible" items={[['Found',t.original],['QBO',t.qbo],['Do not prospect',t.dnp],['Already in list',t.duplicate],['Repeated',t.repeat],['Unreachable',t.unreachable],['Eligible',t.eligible]]}/>
     <p className="text-[11px] text-muted-foreground">Each contact is counted once, under its first reason. All reasons show on the row. QBO, wrong number and bounce use the Cleaner's own removal rules{result.failed?' · '+result.failed+' Seamless lookups failed':''}.{result.note?' '+result.note:''}</p>
     <div className="flex flex-wrap items-end gap-2">
      <input className={field+' py-1 text-xs'} aria-label="Filter contacts" placeholder="Company, name, title or email" value={filterText} onChange={e=>setFilterText(e.target.value)}/>
      <select className={field+' py-1 text-xs'} aria-label="Filter by source" value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All sources</option>{sources.map(s=><option key={s} value={s}>{SOURCE_LABEL[s]||s}</option>)}</select>
+     <select className={field+' py-1 text-xs'} aria-label="Filter by designation" value={filterTitle} onChange={e=>setFilterTitle(e.target.value)}><option value="">All designations</option>{designations.map(([k,[label,n]])=><option key={k} value={k}>{label} ({n})</option>)}</select>
      <select className={field+' py-1 text-xs'} aria-label="Filter by eligibility" value={filterState} onChange={e=>setFilterState(e.target.value as 'all')}><option value="all">All</option><option value="eligible">Eligible</option><option value="excluded">Excluded</option></select>
      <button className={btn} type="button" onClick={()=>setSelected(new Set(result.checked.flatMap((c,i)=>c.eligible?[i]:[])))}>Select all eligible</button>
      <button className={btn} type="button" onClick={()=>setSelected(s=>new Set([...s,...shown.filter(i=>result.checked[i].eligible)]))}>Select visible eligible</button>
      <button className={btn} type="button" onClick={()=>setSelected(new Set())}>Deselect all</button>
     </div>
-    <div className="max-h-[340px] overflow-auto rounded-xl border border-border"><table className="min-w-full text-xs" aria-label="Contacts to add"><thead className="sticky top-0 bg-card"><tr>{['','Company','Name','Title','Email','Phone','Source','Eligibility'].map(h=><th key={h} className="p-2 text-left whitespace-nowrap">{h}</th>)}</tr></thead>
-     <tbody>{shown.slice(0,1000).map(i=>{const r=result.rows[i],c=result.checked[i];return <tr key={i} className={'border-t border-border '+(c.eligible?'':'text-muted-foreground')}>
-      <td className="p-2"><input type="checkbox" aria-label={'Select '+text(r[col('Email 1')])} disabled={!c.eligible} checked={selected.has(i)&&c.eligible} onChange={()=>toggle(i)}/></td>
-      <td className="p-2">{text(r[col('Company Name')])}</td><td className="p-2 whitespace-nowrap">{text(r[col('First Name')])} {text(r[col('Last Name')])}</td><td className="p-2">{text(r[col('Title')])}</td><td className="p-2">{text(r[col('Email 1')])}</td><td className="p-2 whitespace-nowrap">{text(r[col('Contact Phone 1')])}</td>
-      <td className="p-2 whitespace-nowrap">{SOURCE_LABEL[text(r[col('Source')])]||text(r[col('Source')])}</td>
-      <td className="p-2">{c.eligible?'Eligible':'Excluded'}{c.reasons.length>0&&<span className="block text-[11px]">{c.reasons.map(x=>REASON_LABEL[x]).join(' · ')}</span>}</td></tr>})}</tbody></table>{shown.length>1000&&<p className="p-2 text-xs">Showing the first 1,000 of {shown.length}. Use the filters to narrow.</p>}</div>
-    {tooMany&&<p role="alert" className="ss-error" data-row-limit>A contact list holds up to {MAX_CONTACT_LIST_ROWS.toLocaleString()} rows. This list has {sheet.rows.length.toLocaleString()}, so select at most {room.toLocaleString()}, or start another list for the rest.</p>}
+    <div className="cx-tablebox"><table className="cx-table" aria-label="Contacts to add"><thead><tr>{['','Company','Name','Title','Email','Phone','Source','Eligibility'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+     <tbody>{shown.slice(0,1000).map(i=>{const r=result.rows[i],c=result.checked[i];return <tr key={i} className={c.eligible?undefined:'text-muted-foreground'}>
+      <td><input type="checkbox" aria-label={'Select '+text(r[col('Email 1')])} disabled={!c.eligible} checked={selected.has(i)&&c.eligible} onChange={()=>toggle(i)}/></td>
+      <td>{text(r[col('Company Name')])}</td><td className="whitespace-nowrap">{text(r[col('First Name')])} {text(r[col('Last Name')])}</td><td>{text(r[col('Title')])}</td><td>{text(r[col('Email 1')])}</td><td className="whitespace-nowrap">{text(r[col('Contact Phone 1')])}</td>
+      <td className="whitespace-nowrap">{SOURCE_LABEL[text(r[col('Source')])]||text(r[col('Source')])}</td>
+      <td>{c.eligible?'Eligible':'Excluded'}{c.reasons.length>0&&<span className="block text-[11px]">{c.reasons.map(x=>REASON_LABEL[x]).join(' · ')}</span>}</td></tr>})}</tbody></table>{shown.length>1000&&<p className="p-2 text-xs">Showing the first 1,000 of {shown.length}. Use the filters to narrow.</p>}</div>
+    {tooMany&&<p role="alert" className="cx-alert" data-row-limit>A contact list holds up to {MAX_CONTACT_LIST_ROWS.toLocaleString()} rows. This list has {sheet.rows.length.toLocaleString()}, so select at most {room.toLocaleString()}, or start another list for the rest.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs">{selected.size} selected · {shown.length} shown</span><button className="ss-primary" type="button" disabled={!selected.size||!!added||tooMany} onClick={add}>Add {selected.size} to "{list.name}"</button></div>
    </div>}
    {stage==='done'&&added&&result&&<div className="space-y-3" data-add-result>
-    <div className="grid gap-2 text-xs sm:grid-cols-5">{([['Added',added.added],['Already present',added.alreadyPresent],['Excluded',result.totals.original-result.totals.eligible],['Failed',result.failed],['Remaining eligible',Math.max(0,result.totals.eligible-added.added-added.alreadyPresent)]] as const).map(([k,v])=><div key={k} className="rounded-xl border border-border p-2"><div className="text-muted-foreground">{k}</div><strong className="text-base">{v}</strong></div>)}</div>
+    <Stats good="Added" items={[['Added',added.added],['Already present',added.alreadyPresent],['Excluded',result.totals.original-result.totals.eligible],['Failed',result.failed],['Remaining eligible',Math.max(0,result.totals.eligible-added.added-added.alreadyPresent)]]}/>
     <p className="text-xs">The list saves automatically. Check the new rows in the grid, then clean when it's ready.</p>
     <button className="ss-primary" type="button" onClick={onClose}>Done</button>
    </div>}
   </div>
- </div>;
- return createPortal(body,document.querySelector('.og-shell')||document.body);
+ </Dialog>;
 }

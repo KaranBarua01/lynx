@@ -19,9 +19,9 @@ export async function listContactLists(f:ContactListFilter={}):Promise<ContactLi
  return (await call<{lists:ContactListSummary[]}>('list'+(q.size?'?'+q:''))).lists;
 }
 export const getContactList=async(id:number)=>(await call<{list:ContactList}>('get?id='+id)).list;
-export type NewContactList={clientId:number;name?:string;campaignId?:string;campaignTitle?:string;headers:string[];rows:Cell[][];excluded?:number[];sourceCompanyListIds?:number[]}
+export type NewContactList={clientId:number;name?:string;campaignId?:string;campaignTitle?:string;deliveryId?:string;headers:string[];rows:Cell[][];excluded?:number[];sourceCompanyListIds?:number[]}
 export const createContactList=async(input:NewContactList)=>(await post<{list:ContactList}>('create',input)).list;
-export type ContactListPatch={cleanerJobId?:string;name?:string;campaignId?:string|null;headers?:string[];rows?:Cell[][];excluded?:number[];sourceCompanyListIds?:number[]}
+export type ContactListPatch={cleanerJobId?:string;name?:string;campaignId?:string|null;deliveryId?:string|null;headers?:string[];rows?:Cell[][];excluded?:number[];sourceCompanyListIds?:number[]}
 export const saveContactList=async(list:Pick<ContactList,'listId'|'version'>,patch:ContactListPatch)=>(await post<{list:ContactList}>('save',{listId:list.listId,expectedVersion:list.version,patch})).list;
 export const setContactListArchived=async(list:Pick<ContactList,'listId'|'version'>,archived:boolean)=>(await post<{list:ContactList}>(archived?'archive':'restore',{listId:list.listId,expectedVersion:list.version})).list;
 export const submitContactList=async(list:Pick<ContactList,'listId'|'version'>,deliveryId:string|null)=>(await post<{list:ContactList}>('submit',{listId:list.listId,expectedVersion:list.version,...(deliveryId?{deliveryId}:{})})).list;
