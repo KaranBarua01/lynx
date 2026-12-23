@@ -6,15 +6,15 @@ import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls} from '../../features/prototype/sagi-own-phone-calls.ts'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,sdrSelfScope,dispositionSql,contactsBySdrSql,contactsTotalSql,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,sdrSelfScope,busiestDispositionSql,dispositionSql,contactsBySdrSql,contactsTotalSql,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
-import {buildCallInsights,teamAverage,teamCallerNames,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,busiestWindows,withBusiestDispositions,teamAverage,teamCallerNames,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
 const PRIVATE=['contact_number','contact_email','contact_name','call_notes','call_recording_url','superagi_number','provider_user_id','cost_incurred']
 const callLogs="CREATE TABLE sagi_call_logs(workspace_label TEXT NOT NULL,sagi_call_id TEXT NOT NULL,client_account TEXT,sdr_name TEXT,started_at_utc TEXT NOT NULL,call_date_local TEXT NOT NULL,call_hour_local INTEGER NOT NULL,call_timezone TEXT NOT NULL,direction TEXT NOT NULL,disposition TEXT NOT NULL DEFAULT 'Unknown',call_status TEXT,duration_seconds INTEGER,source_updated_at_utc TEXT,ingested_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,last_seen_at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,provider_user_id TEXT,provider_workspace_id TEXT,superagi_number TEXT,superagi_number_name TEXT,cost_incurred REAL,contact_number TEXT,contact_email TEXT,contact_name TEXT,call_notes TEXT,call_recording_url TEXT,PRIMARY KEY(workspace_label,sagi_call_id))"
 
 test('every SAGI query names explicit non-private columns',()=>{
- for(const sql of [minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql]){
+ for(const sql of [minuteSql,inboundSql,busiestDispositionSql,freshnessSql,workspaceSql,employeeSql]){
   assert.doesNotMatch(sql,/SELECT\s+(\w+\.)?\*/i,'No SELECT * on SAGI tables')
   for(const column of PRIVATE)assert.ok(!sql.includes(column),column+' must never be read by call insights')
  }
@@ -74,13 +74,13 @@ test('SQL aggregates the Central day and the model attributes, reconciles and fl
   assert.equal(result.team.calls,12);assert.equal(result.team.connected,3);assert.equal(result.team.conversations,0);assert.equal(result.team.talkSeconds,45+60+120)
   assert.equal(result.team.answered,4);assert.equal(result.team.blank,12);assert.equal(result.team.wrongNumbers,0);assert.equal(result.team.unclassified,0)
   const asha=result.sdrs.find(s=>s.id===1)
-  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.equal(asha.peakMinuteCalls,7);assert.deepEqual(asha.peakMinute,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
+  assert.equal(asha.calls,11);assert.equal(asha.inbound,1);assert.deepEqual([asha.busiestMinute.calls,asha.busiestMinute.ist,asha.busiestMinute.ct,asha.busiestMinute.day],[7,'7:41 PM','8:11 AM','2026-12-17']);assert.deepEqual([asha.busiestHour.calls,asha.busiestHour.ist],[7,'7 PM – 8 PM']);assert.equal(asha.burstMinutes,1);assert.ok(7>BURST_CALLS_PER_MINUTE)
   assert.deepEqual(asha.firstCall,{ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17'});assert.deepEqual(asha.lastCall,{ist:'10:40 PM',ct:'11:10 AM',day:'2026-12-17'});assert.equal(asha.activeHours,4);assert.equal(asha.callsPerActiveHour,2.8)
   assert.deepEqual(asha.clients.map(c=>[c.name,c.calls]),[['Alpha',11]])
-  const missing=result.sdrs.find(s=>s.id===6);assert.equal(missing.matched,false);assert.equal(missing.callsPerActiveHour,null);assert.equal(missing.peakMinuteCalls,null)
+  const missing=result.sdrs.find(s=>s.id===6);assert.equal(missing.matched,false);assert.equal(missing.callsPerActiveHour,null);assert.equal(missing.busiestMinute,null);assert.equal(missing.busiestHour,null)
   assert.deepEqual(result.team.peakMinute,{key:'2026-12-17T14:11',ist:'7:41 PM',ct:'8:11 AM',day:'2026-12-17',calls:7,sdrId:1,sdrName:'Asha Rao'})
   assert.equal(result.minutes.find(m=>m.key==='2026-12-17T14:11').calls,8,'the minute chart still totals every SDR')
-  assert.equal(result.team.peakHour.label,'7 PM');assert.equal(result.team.burstMinutes,1)
+  assert.deepEqual([result.team.peakHour.ist,result.team.peakHour.calls,result.team.peakHour.sdrName],['7 PM – 8 PM',7,'Asha Rao']);assert.equal(result.team.burstMinutes,1)
   assert.deepEqual(result.hours.map(h=>[h.label,h.calls]),[['7 PM',8],['8 PM',2],['9 PM',1],['10 PM',1]])
   assert.deepEqual(result.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM'])
   assert.deepEqual(result.grid.sdrs.find(r=>r.id===1).cells,[[7,0],[2,1],[1,0],[1,1]])
@@ -336,7 +336,7 @@ test('a date range totals each US Central day and IST hour of day, with days act
  assert.deepEqual(r.hours.map(h=>[h.label,h.calls]),[['7 PM',14],['8 PM',1],['8 AM',2]])
  assert.equal(hourOfDayLabel(istHourOfDayKey('2026-12-19T03:05')),'8 AM');assert.ok(istHourOfDayKey('2026-12-19T03:05')>istHourOfDayKey('2026-12-17T18:35'),'after-midnight IST hours sort after evening hours')
  const sunil=r.sdrs.find(s=>s.id===1026)
- assert.equal(sunil.activeDays,2);assert.equal(sunil.firstCall,null);assert.equal(sunil.lastCall,null);assert.equal(sunil.ownPhoneCalls,100);assert.deepEqual(sunil.peakMinute,{ist:'7:40 PM',ct:'8:10 AM',day:'2026-12-18'})
+ assert.equal(sunil.activeDays,2);assert.equal(sunil.firstCall,null);assert.equal(sunil.lastCall,null);assert.equal(sunil.ownPhoneCalls,100);assert.deepEqual([sunil.busiestMinute.ist,sunil.busiestMinute.ct,sunil.busiestMinute.day],['7:40 PM','8:10 AM','2026-12-18'])
  assert.equal(r.team.firstCall,null);assert.deepEqual({calls:r.team.peakMinute.calls,day:r.team.peakMinute.day},{calls:7,day:'2026-12-18'})
  assert.deepEqual(r.grid.hours.map(h=>h.label),['7 PM','8 PM','9 PM','10 PM','11 PM','12 AM','1 AM','2 AM','3 AM','4 AM','5 AM','6 AM','7 AM','8 AM'])
  assert.deepEqual(r.grid.sdrs.find(g=>g.id===1026).cells.filter(c=>c[0]),[[11,3],[2,0]])
@@ -456,11 +456,53 @@ test('peak calls per minute is the most calls one SDR started in a minute, never
  const r=view(rows)
  assert.equal(r.minutes.find(m=>m.key==='2026-12-17T14:00').calls,8,'chart minute totals both SDRs')
  assert.deepEqual({calls:r.team.peakMinute.calls,sdr:r.team.peakMinute.sdrName,ist:r.team.peakMinute.ist},{calls:6,sdr:'Chen Li',ist:'9:00 PM'},'one SDR\'s 6 beats two SDRs\' 4 + 4; other teams never count')
- assert.deepEqual(r.sdrs.map(s=>[s.name,s.peakMinuteCalls]),[['Chen Li',6],['Asha Rao',4],['Bilal Khan',4]])
+ assert.deepEqual(r.sdrs.map(s=>[s.name,s.busiestMinute.calls]),[['Chen Li',6],['Asha Rao',4],['Bilal Khan',4]])
  const tie=view(rows.slice(0,2))
  assert.deepEqual([tie.team.peakMinute.calls,tie.team.peakMinute.sdrName],[4,'Asha Rao'],'ties go to the earliest minute, then name')
  const client=buildCallInsights({day:'2026-12-17',level:'CLIENT',rows,inbound:[],workspaces,employees,team,teamAtls:[20],workspaceFilter:new Set(['W1'])})
  assert.deepEqual([client.team.peakMinute.calls,client.team.peakMinute.sdrName],[4,'Asha Rao'],'a client view counts only that client\'s calls')
  assert.equal(view([]).team.peakMinute,null)
- assert.equal(teamAverage(r).peakMinuteCalls,4.7,'team average of each SDR\'s own peak')
+ assert.equal(teamAverage(r).busiestMinuteCalls,4.7,'team average of each SDR\'s own peak')
+ assert.equal(teamAverage(r).busiestHourCalls,5.3)
+})
+
+test('busiest minute and hour belong to one SDR on one date, with the dispositions used inside them',()=>{
+ const sql=new DatabaseSync(':memory:');try{
+  sql.exec(callLogs)
+  const ins=sql.prepare("INSERT INTO sagi_call_logs(workspace_label,sagi_call_id,sdr_name,started_at_utc,call_date_local,call_hour_local,call_timezone,direction,disposition,call_status,duration_seconds,contact_number) VALUES(?,?,?,?,?,?,'UTC','outbound',?,'completed',?,'+15550001')")
+  let n=0;const call=(name,at,disposition,seconds,workspace='W1')=>ins.run(workspace,'b'+n++,name,at+'.000Z',at.slice(0,10),Number(at.slice(11,13)),disposition,seconds)
+  // Asha, 17 Dec, 8-9 PM IST (14:30-15:30 UTC): 5 calls. The same clock hour on 18 Dec has 4 and must not be added to it.
+  call('Asha Rao','2026-12-17T14:29:59','Busy',0)
+  call('Asha Rao','2026-12-17T14:30:00','No Answer',0);call('Asha Rao','2026-12-17T14:50:01','Not interested',60);call('ASHA RAO','2026-12-17T14:50:30','Not intrested',30);call('Asha Rao','2026-12-17T14:50:59','Unmarked',10,'W2');call('Asha Rao','2026-12-17T15:29:59','Meeting',400)
+  call('Asha Rao','2026-12-17T15:30:00','Voicemail',0)
+  for(const m of ['31','32','33','34'])call('Asha Rao','2026-12-18T14:'+m+':00','Voicemail',0)
+  // Ben's hour (5-6 AM IST) crosses the UTC date.
+  call('Ben Ode','2026-12-17T23:45:00','Busy',0);call('Ben Ode','2026-12-18T00:15:00','Wrong Number',20);call('Ben Ode','2026-12-17T14:50:10','Interested',90)
+  call('Outside Team','2026-12-17T14:50:05','Meeting',300)
+  const from=chicagoDayWindow('2026-12-17'),to=chicagoDayWindow('2026-12-18'),dates=JSON.stringify([...new Set([...from.utcDates,...to.utcDates])])
+  const rows=sql.prepare(minuteSql).all(dates,from.fromUtc,to.toUtc)
+  const employees=[{user_id:1,names:['Asha Rao']},{user_id:4,names:['Ben Ode']},{user_id:9,names:['Outside Team']}],team=[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'},{id:4,name:'Ben Ode',atlId:2,atlName:'Ana'}]
+  const workspaces=[{workspace_label:'W1',client_id:31,client_name:'Alpha',atl_id:2},{workspace_label:'W2',client_id:32,client_name:'Beta',atl_id:2}]
+  const run=(level,filter=null)=>{
+   const base=buildCallInsights({day:'2026-12-17',to:'2026-12-18',level,rows,inbound:[],workspaces,employees,team,teamAtls:[2],workspaceFilter:filter}),ws=filter?JSON.stringify([...filter]):null
+   assert.ok(base.sdrs.every(s=>s.busiestHour.dispositions===null),'null until the lookup is attached')
+   return withBusiestDispositions(base,sql.prepare(busiestDispositionSql).all(JSON.stringify(busiestWindows(base,teamCallerNames(rows,employees,team,filter))),ws,ws??'[]'))
+  }
+  const r=run('TL'),asha=r.sdrs.find(s=>s.id===1),ben=r.sdrs.find(s=>s.id===4),used=p=>p.dispositions.map(x=>[x.label,x.calls])
+  assert.deepEqual([asha.busiestHour.calls,asha.busiestHour.ist,asha.busiestHour.day,asha.busiestHour.activeMinutes],[5,'8 PM – 9 PM','2026-12-17',3])
+  assert.deepEqual(used(asha.busiestHour),[['Not Interested',2],['Meeting',1],['No Answer',1],['Unmarked, under 45 s',1]])
+  assert.deepEqual([asha.busiestHour.connected,asha.busiestHour.conversations,asha.busiestHour.talkSeconds,asha.busiestHour.blank],[3,1,490,1])
+  assert.deepEqual(asha.busiestHour.clients,[{name:'Alpha',calls:4},{name:'Beta',calls:1}])
+  assert.deepEqual([asha.busiestMinute.calls,asha.busiestMinute.ist],[3,'8:20 PM']);assert.deepEqual(used(asha.busiestMinute),[['Not Interested',2],['Unmarked, under 45 s',1]])
+  assert.deepEqual([ben.busiestHour.calls,ben.busiestHour.ist],[2,'5 AM – 6 AM']);assert.deepEqual(used(ben.busiestHour),[['Busy',1],['Wrong Number',1]])
+  for(const s of r.sdrs)for(const p of [s.busiestMinute,s.busiestHour])assert.equal(p.dispositions.reduce((a,x)=>a+x.calls,0),p.calls,'dispositions add up to the calls')
+  assert.deepEqual([r.team.peakHour.sdrName,r.team.peakHour.calls,r.team.peakHour.day],['Asha Rao',5,'2026-12-17'],'one SDR on one date, not the team or several days added up')
+  const beta=run('CLIENT',new Set(['W2']));assert.deepEqual(beta.sdrs.map(s=>[s.id,s.busiestHour.calls,used(s.busiestHour)]),[[1,1,[['Unmarked, under 45 s',1]]]])
+  assert.ok(!JSON.stringify(r).includes('+1555'))
+ }finally{sql.close()}
+})
+test('a busiest hour that crosses US Central midnight counts only the selected day',()=>{
+ const row=(minute,calls)=>({sdr_name:'Asha Rao',minute_utc:minute,direction:'outbound',workspace_label:'W1',calls,connected:0,conversations:0,talk_seconds:0,talk_unknown:0,status_unknown:0})
+ const r=buildCallInsights({day:'2026-12-17',level:'SDR',rows:[row('2026-12-17T06:10',3)],inbound:[],workspaces:[],employees:[{user_id:1,names:['Asha Rao']}],team:[{id:1,name:'Asha Rao',atlId:2,atlName:'Ana'}],teamAtls:[]})
+ assert.deepEqual([r.sdrs[0].busiestHour.ist,r.sdrs[0].busiestHour.fromUtc,r.sdrs[0].busiestHour.toUtc],['11 AM – 12 PM','2026-12-17T06:00:00.000Z','2026-12-17T06:30:00.000Z'])
 })

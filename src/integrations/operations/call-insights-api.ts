@@ -6,7 +6,7 @@ import {datedDirectorySql,datedHierarchySql,datedRolesSql,datedLinesSql,periodBi
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {ctToday} from './prototype.ts'
 import {BLANK_DISPOSITION_SQL,CONNECTED_SQL,CONVERSATION_OVER_SECONDS,DISPOSITION_KEY_SQL,NOT_CONNECTED_SQL,WRONG_NUMBER_SQL} from '../../features/prototype/sagi-disposition-outcomes.ts'
-import {buildCallInsights,teamAverage,teamCallerNames,chicagoDayWindow,dayRange,shiftDay,validDay,type DispositionRow,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
+import {buildCallInsights,busiestWindows,withBusiestDispositions,teamAverage,teamCallerNames,chicagoDayWindow,dayRange,shiftDay,validDay,type BusiestDispositionRow,type CallInsights,type DispositionRow,type Employee,type InboundRow,type MinuteRow,type WorkspaceClient} from '../../features/prototype/call-insights-model.ts'
 
 export const CALL_INSIGHTS_PATH='/api/lynx-call-insights'
 export const MINUTE_ROW_LIMIT=150000
@@ -51,6 +51,13 @@ const contactsFrom="FROM sagi_call_logs WHERE "+windowSql+" AND direction='outbo
 const contactsCols="COUNT(*) dials,COUNT(DISTINCT contact_number) contacts,COUNT(DISTINCT CASE WHEN "+CONNECTED_SQL+" THEN contact_number END) reached "
 export const contactsBySdrSql="SELECT sdr_name,"+contactsCols+contactsFrom+" GROUP BY sdr_name"
 export const contactsTotalSql="SELECT "+contactsCols+contactsFrom
+/** Dispositions inside given `[id, caller name, from, to)` windows only (each SDR's
+ * busiest minute and hour), read through the (sdr_name, call_date_local) index. */
+export const busiestDispositionSql="SELECT json_extract(w.value,'$[0]') win,"+DISPOSITION_KEY_SQL+" dkey,COUNT(*) calls,SUM(coalesce(duration_seconds,0)) seconds "+
+ "FROM json_each(?) w CROSS JOIN sagi_call_logs WHERE sdr_name=json_extract(w.value,'$[1]') "+
+ "AND call_date_local IN (substr(json_extract(w.value,'$[2]'),1,10),substr(json_extract(w.value,'$[3]'),1,10)) "+
+ "AND started_at_utc>=json_extract(w.value,'$[2]') AND started_at_utc<json_extract(w.value,'$[3]') "+
+ "AND (? IS NULL OR workspace_label IN (SELECT value FROM json_each(?))) GROUP BY 1,2"
 export const inboundSql="SELECT workspace_label,COUNT(*) calls,SUM(CASE WHEN call_status='completed' THEN 0 ELSE 1 END) missed "+
  "FROM sagi_call_logs WHERE call_date_local IN (SELECT value FROM json_each(?)) AND started_at_utc>=? AND started_at_utc<? AND direction='inbound' GROUP BY workspace_label"
 export const freshnessSql="SELECT max(started_at_utc) last_call_utc,max(last_seen_at_utc) last_sync_utc FROM sagi_call_logs WHERE call_date_local>=?"
@@ -130,6 +137,16 @@ async function readContacts(db:D1Database,dates:string,window:{fromUtc:string;to
  const sdrs:Record<string,ContactCounts>={}
  for(const r of bySdr.results as Row[]){const id=callers.get(String(r.sdr_name));if(id===undefined)continue;const c=counts(r),prev=sdrs[id];sdrs[id]=prev?{dials:prev.dials+c.dials,contacts:prev.contacts+c.contacts,reached:prev.reached+c.reached}:c}
  return {team:counts((total.results as Row[])[0]??{}),sdrs}
+}
+
+/** The rest of the view stays usable without this lookup, so a failure leaves the dispositions null. */
+async function readBusiestDispositions(db:D1Database,insights:CallInsights,callers:Map<string,number>,workspaceFilter:Set<string>|null):Promise<CallInsights>{
+ const windows=busiestWindows(insights,callers),ws=workspaceFilter?JSON.stringify([...workspaceFilter]):null
+ if(!windows.length)return insights
+ try{
+  const r=await db.prepare(busiestDispositionSql).bind(JSON.stringify(windows),ws,ws??'[]').all()
+  return r.success?withBusiestDispositions(insights,r.results as unknown as BusiestDispositionRow[]):insights
+ }catch{return insights}
 }
 
 /** An SDR's own view: the SDR alone, plus their ATL cluster on each selected day
@@ -212,8 +229,8 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   const rows=minuteResult.results as unknown as MinuteRow[]
   const employees:Employee[]=(employeeResult.results as Row[]).map(r=>({user_id:Number(r.user_id),names:[r.display_name,r.full_name,r.sagi_caller_name].filter((n):n is string=>typeof n==='string')}))
   const dispositionRows=dispositionResult.results as unknown as DispositionRow[]
-  const insights=buildCallInsights({day,to,level:selection.level,rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
-  const callers=teamCallerNames(rows,employees,selection.team,selection.workspaceFilter),contacts=await readContacts(db,dates,window,callers,selection.workspaceFilter)
+  const summary=buildCallInsights({day,to,level:selection.level,rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:selection.team,teamAtls:selection.teamAtls,workspaceFilter:selection.workspaceFilter,truncated:rows.length>=MINUTE_ROW_LIMIT})
+  const callers=teamCallerNames(rows,employees,selection.team,selection.workspaceFilter),[contacts,insights]=await Promise.all([readContacts(db,dates,window,callers,selection.workspaceFilter),readBusiestDispositions(db,summary,callers,selection.workspaceFilter)])
   // Team average for an SDR: computed here from their own cluster; only averages leave the server.
   const comparison=sdrSelf&&cluster?(()=>{const avg=teamAverage(buildCallInsights({day,to,level:'ATL',rows,dispositionRows,inbound:inboundResult.results as unknown as InboundRow[],workspaces,employees,team:cluster.sdrs.map(id=>({id,name:'',atlId:null,atlName:null})),teamAtls:cluster.atls}));return avg?{atlName:selfAtl===null?null:name(selfAtl),...avg}:null})():null
   const fresh=(freshResult.results as Row[])[0]??{}
