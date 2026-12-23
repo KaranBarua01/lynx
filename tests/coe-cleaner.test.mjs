@@ -314,3 +314,12 @@ test('contact list routes: strict parameters, same-origin JSON writes, COE or Su
  assert.equal((await handleCoeCleaner(new Request(url('contact-lists/list'),{headers:{Cookie:COOKIE}}),roleEnv('pm',false))).status,403)
  assert.equal((await handleCoeCleaner(new Request(url('contact-lists/list'),{headers:{Cookie:COOKIE}}),roleEnv('pm',true))).status,200)
 })
+
+import {linkedContactLists} from '../src/features/operations/coe-cleaner-model.ts'
+test('linkedContactLists groups contact lists under every company list they came from',()=>{
+ const l=(listId,ids)=>({listId,sourceCompanyListIds:ids})
+ const m=linkedContactLists([l(1,[10]),l(2,[10,11]),l(3,[])])
+ assert.deepEqual(m.get(10).map(x=>x.listId),[1,2])
+ assert.deepEqual(m.get(11).map(x=>x.listId),[2])
+ assert.equal(m.has(12),false)
+})

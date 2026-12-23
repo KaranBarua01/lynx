@@ -269,3 +269,14 @@ export function contactsKey(headers:readonly string[],rows:readonly Cell[][],exc
  const cell=(v:Cell|undefined)=>String(v??'').trim().slice(0,500)
  return JSON.stringify([headers.slice(0,40).map(h=>String(h??'').trim().slice(0,60)),rows.map(r=>r.slice(0,40).map(cell)),[...excluded].sort((a,b)=>a-b)])
 }
+
+export type ContactListStatus='draft'|'cleaned'|'submitted'|'archived'
+export type ContactListSummary={listId:number;name:string;clientId:number;clientName:string;campaignId:string|null;deliveryId:string|null;status:ContactListStatus;contactCount:number;companyCount:number;sourceCompanyListIds:number[];prospectedBy:string;version:number;cleanedWorkbookId:number|null;createdAt:string;updatedAt:string}
+export type ContactList={listId:number;version:number;name:string;clientId:number;clientName:string;campaignId:string|null;deliveryId:string|null;status:'DRAFT'|'CLEANED'|'SUBMITTED';archived:boolean;headers:string[];rows:Cell[][];excluded:number[];sourceCompanyListIds:number[];companyIds:number[];companyCount:number;cleanedWorkbookId:number|null;creditsUsed?:number|null;splitFromSheetId?:number;createdBy:{name:string};updatedBy:{name:string};createdAt:string;updatedAt:string;history:{at:string;by:string;action:string;fields?:string[]}[];canEdit:boolean}
+export const CONTACT_LIST_STATUS_LABEL:Record<ContactListStatus,string>={draft:'Draft',cleaned:'Cleaned',submitted:'Submitted',archived:'Archived'}
+/** Company list id → the contact lists made from it, from one contact-list listing. */
+export function linkedContactLists(lists:readonly ContactListSummary[]):Map<number,ContactListSummary[]>{
+ const out=new Map<number,ContactListSummary[]>()
+ for(const l of lists)for(const id of l.sourceCompanyListIds){const a=out.get(id)||[];a.push(l);out.set(id,a)}
+ return out
+}
