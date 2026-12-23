@@ -1,64 +1,56 @@
-import {useEffect,useMemo,useState} from 'react';
-import {listSheets} from './story-coe-sheets';
-import {StoryCoeData} from './story-coe-data';
-import {listContactLists,contactListsOff} from './story-coe-contact-lists';
-import {SHEET_STATUS_LABEL,CONTACT_LIST_STATUS_LABEL,companyIdLine,type SheetSummary,type ContactListSummary} from '../operations/coe-cleaner-model';
+import {useMemo,useState} from 'react';
+import {CONTACT_LIST_STATUS_LABEL,SHEET_STATUS_LABEL,type ContactListSummary,type SheetSummary} from '../operations/coe-cleaner-model';
+import type {CoeTaskCard} from './coe-linear-canvas-model';
+import {shortDate} from './story-coe-brief';
+import {StoryCoeData,type DataTool} from './story-coe-data';
+import type {ListRef} from './story-coe-lists';
+import {Dialog} from './story-coe-ui';
+import {listsForTask,queueOrder,share,taskAmount,taskLabel,taskState} from './story-coe-work';
+import type {Library} from './story-coe-workbooks';
 
-const panel='rounded-2xl border border-border bg-card p-4 min-w-0 space-y-3';
-const field='rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground';
-type Kind='companies'|'contacts';
-type Stage=`companies:${SheetSummary['status']}`|`contacts:${ContactListSummary['status']}`;
-const STAGES:{key:Stage;kind:Kind;label:string}[]=[
- {key:'companies:draft',kind:'companies',label:'Company lists · '+SHEET_STATUS_LABEL.draft},
- {key:'companies:contacts_found',kind:'companies',label:'Company lists · '+SHEET_STATUS_LABEL.contacts_found},
- {key:'contacts:draft',kind:'contacts',label:'Contact lists · '+CONTACT_LIST_STATUS_LABEL.draft},
- {key:'contacts:cleaned',kind:'contacts',label:'Contact lists · '+CONTACT_LIST_STATUS_LABEL.cleaned},
- {key:'contacts:submitted',kind:'contacts',label:'Contact lists · '+CONTACT_LIST_STATUS_LABEL.submitted}
-];
-const CHIP:Record<string,string>={draft:'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200',contacts_found:'bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-200',cleaned:'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100',submitted:'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200',archived:'bg-muted text-muted-foreground'};
-type Item={kind:'companies';s:SheetSummary}|{kind:'contacts';l:ContactListSummary};
-const person=(i:Item)=>(i.kind==='companies'?i.s.prospectedBy:i.l.prospectedBy)||'Unknown';
-const stageOf=(i:Item):Stage=>i.kind==='companies'?`companies:${i.s.status}`:`contacts:${i.l.status}`;
-const text=(i:Item)=>i.kind==='companies'?i.s.name+' '+i.s.clientName+' '+i.s.prospectedBy+' '+(i.s.campaignId||''):i.l.name+' '+i.l.clientName+' '+i.l.prospectedBy+' '+(i.l.campaignId||'');
+const fmt=(n:number)=>n.toLocaleString('en-IN'),many=(n:number,one:string)=>fmt(n)+' '+one+(n===1?'':'s');
+type Item={key:string;ref:ListRef;name:string;client:string;clientId:number;campaignId:string|null;by:string;stage:string;label:string;count:number};
+const company=(s:SheetSummary):Item=>({key:'s'+s.sheetId,ref:{kind:'companies',id:s.sheetId},name:s.name,client:s.clientName,clientId:s.clientId,campaignId:s.campaignId,by:s.prospectedBy||'Unknown',stage:'companies:'+s.status,label:SHEET_STATUS_LABEL[s.status],count:s.companyCount});
+const contact=(l:ContactListSummary):Item=>({key:'c'+l.listId,ref:{kind:'contacts',id:l.listId},name:l.name,client:l.clientName,clientId:l.clientId,campaignId:l.campaignId,by:l.prospectedBy||'Unknown',stage:'contacts:'+l.status,label:CONTACT_LIST_STATUS_LABEL[l.status],count:l.contactCount});
+const STAGES:[string,string][]=[['companies:draft','Company lists · '+SHEET_STATUS_LABEL.draft],['companies:contacts_found','Company lists · '+SHEET_STATUS_LABEL.contacts_found],['contacts:draft','Contact lists · '+CONTACT_LIST_STATUS_LABEL.draft],['contacts:cleaned','Contact lists · '+CONTACT_LIST_STATUS_LABEL.cleaned],['contacts:submitted','Contact lists · '+CONTACT_LIST_STATUS_LABEL.submitted]];
+const STATES=[['','All statuses'],['open','Open'],['overdue','Overdue'],['upcoming','Upcoming'],['blocked','Blocked / paused'],['submitted','Submitted']] as const;
+const fits=(c:CoeTaskCard,f:string)=>!f||f==='open'&&!c.completed||f==='overdue'&&c.overdue||f==='upcoming'&&!c.completed&&!c.overdue||f==='blocked'&&['blocked','paused'].includes(c.state)||f==='submitted'&&c.completed;
+type Person={name:string;tasks:CoeTaskCard[];lists:Item[]};
+const TOOLS:Record<DataTool,string>={bridge:'Bridge to Master',outreach:'Outreach update',reuse:'COE Reuse'};
 
-/** COE ATL/TL view of the team's research lists, both kinds: who is on which client and list,
- * and at which stage. Work in progress only: no scores or rankings. */
-export function StoryCoeTeam({showDataActions,onOpenSheet,onOpenContactList}:{showDataActions:boolean;onOpenSheet:(s:SheetSummary)=>void;onOpenContactList?:(listId:number)=>void}){
- const [sheets,setSheets]=useState<SheetSummary[]|null>(null),[lists,setLists]=useState<ContactListSummary[]|null>(null),[off,setOff]=useState(false),[error,setError]=useState('');
- const [kind,setKind]=useState<Kind|''>(''),[stage,setStage]=useState<Stage|''>(''),[q,setQ]=useState('');
- useEffect(()=>{let live=true;
-  listSheets(false).then(l=>{if(live)setSheets(l)}).catch(e=>{if(live){setSheets([]);setError(e instanceof Error?e.message:'Sheets unavailable')}});
-  listContactLists({}).then(l=>{if(live)setLists(l)}).catch(e=>{if(live){setLists([]);if(contactListsOff(e))setOff(true);else setError(e instanceof Error?e.message:'Contact lists unavailable')}});
-  return()=>{live=false}},[]);
- const items=useMemo<Item[]>(()=>[...(sheets||[]).map(s=>({kind:'companies' as const,s})),...(lists||[]).map(l=>({kind:'contacts' as const,l}))],[sheets,lists]);
- const counts=useMemo(()=>{const m=new Map<Stage,number>();for(const i of items)m.set(stageOf(i),(m.get(stageOf(i))||0)+1);return m},[items]);
+/** Delivery workload by person: recorded deliveries and saved lists only, no scores or rankings. */
+export function StoryCoeTeam({cards,library,ready,error,dataTools,onOpenList,onOpenTask,onOpenCampaign}:{cards:readonly CoeTaskCard[];library:Library;ready:boolean;error:string;dataTools:boolean;onOpenList:(ref:ListRef,clientId:number,campaignId:string|null)=>void;onOpenTask:(card:CoeTaskCard)=>void;onOpenCampaign:(campaignId:string)=>void}){
+ const [q,setQ]=useState(''),[status,setStatus]=useState(''),[stage,setStage]=useState(''),[client,setClient]=useState(''),[tool,setTool]=useState<DataTool|''>(''),[all,setAll]=useState<ReadonlySet<string>>(new Set());
+ const lists=useMemo(()=>[...library.sheets.map(company),...library.contacts.map(contact)],[library]);
+ const clients=useMemo(()=>[...new Map([...cards.map(c=>[c.clientId,c.clientName] as const),...lists.map(l=>[l.clientId,l.client] as const)])].sort((a,b)=>a[1].localeCompare(b[1])),[cards,lists]);
  const people=useMemo(()=>{
-  const want=q.trim().toLowerCase();
-  const shown=items.filter(i=>(!kind||i.kind===kind)&&(!stage||stageOf(i)===stage)&&(!want||text(i).toLowerCase().includes(want)));
-  const by=new Map<string,Item[]>();for(const i of shown){const k=person(i);by.set(k,[...(by.get(k)||[]),i])}
-  return [...by.entries()].sort((a,b)=>a[0].localeCompare(b[0]));
- },[items,kind,stage,q]);
- const loading=sheets===null||lists===null;
- return <section className="space-y-4" data-story-section="coe-team">
-  <div className={panel}>
-   <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-lg font-semibold">Team</h2><p className="text-xs text-muted-foreground">Who is working on which client and list, and where each list is. Company lists and contact lists together. Work in progress only: no scores or rankings.</p></div>
-    <div className="flex flex-wrap items-end gap-2">
-     <label className="grid gap-1 text-xs">Lists<select className={field} aria-label="List type" value={kind} onChange={e=>{setKind(e.target.value as Kind|'');setStage('')}}><option value="">Both kinds</option><option value="companies">Company lists</option><option value="contacts">Contact lists</option></select></label>
-     <label className="grid gap-1 text-xs">Search person, client or campaign<input className={field} value={q} onChange={e=>setQ(e.target.value)} placeholder="e.g. Equimin"/></label>
-    </div></div>
-   <div className="grid grid-cols-2 gap-2 sm:grid-cols-6" role="group" aria-label="Lists by stage">
-    <button type="button" aria-pressed={stage===''} onClick={()=>setStage('')} className={'rounded-xl border p-3 text-left '+(stage===''?'border-indigo-500':'border-border')}><span className="text-xs text-muted-foreground">All open lists</span><strong className="block text-2xl">{loading?'—':items.filter(i=>!kind||i.kind===kind).length}</strong></button>
-    {STAGES.filter(s=>!kind||s.kind===kind).map(s=><button key={s.key} type="button" aria-pressed={stage===s.key} onClick={()=>setStage(stage===s.key?'':s.key)} className={'rounded-xl border p-3 text-left '+(stage===s.key?'border-indigo-500':'border-border')}><span className="text-xs text-muted-foreground">{s.label}</span><strong className="block text-2xl">{loading?'—':counts.get(s.key)||0}</strong></button>)}
-   </div>
-   {error&&<p role="alert" className="ss-error">{error}</p>}
-   {off&&<p role="status" className="text-xs text-muted-foreground">Contact lists are not switched on yet; only company lists are shown.</p>}
-   {loading?<p role="status" className="text-xs">Loading the team's lists…</p>:!people.length?<p className="text-xs text-muted-foreground">{items.length?'No lists match.':'No research lists yet. They appear here as soon as someone starts one.'}</p>:
-   <ul className="space-y-2" data-team-people>{people.map(([who,list])=>{const clients=new Set(list.map(i=>i.kind==='companies'?i.s.clientId:i.l.clientId)).size,c=list.filter(i=>i.kind==='companies').length,p=list.length-c;
-    return <li key={who} className="rounded-xl border border-border p-3"><div className="flex flex-wrap items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-full bg-indigo-50 text-xs font-bold text-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200" aria-hidden="true">{who.slice(0,1)}</span><strong>{who}</strong><span className="text-xs text-muted-foreground">{c} company list{c===1?'':'s'} · {p} contact list{p===1?'':'s'} · {clients} client{clients===1?'':'s'}</span></div>
-    <div className="mt-2 flex flex-wrap gap-2">{list.map(i=>i.kind==='companies'
-     ?<button key={'s'+i.s.sheetId} type="button" className={'rounded-xl px-3 py-1.5 text-xs font-semibold '+CHIP[i.s.status]} title={companyIdLine(i.s.name,i.s.companyIds)} aria-label={'Open company list '+i.s.name+', '+i.s.clientName+', '+SHEET_STATUS_LABEL[i.s.status]+', by '+who} onClick={()=>onOpenSheet(i.s)}>Companies · {i.s.clientName} · {SHEET_STATUS_LABEL[i.s.status]} · {i.s.companyCount}</button>
-     :<button key={'c'+i.l.listId} type="button" className={'rounded-xl px-3 py-1.5 text-xs font-semibold '+CHIP[i.l.status]} title={i.l.name} disabled={!onOpenContactList} aria-label={'Open contact list '+i.l.name+', '+i.l.clientName+', '+CONTACT_LIST_STATUS_LABEL[i.l.status]+', by '+who} onClick={()=>onOpenContactList?.(i.l.listId)}>Contacts · {i.l.clientName} · {CONTACT_LIST_STATUS_LABEL[i.l.status]} · {i.l.contactCount}</button>)}</div></li>})}</ul>}
-  </div>
-  {showDataActions?<StoryCoeData/>:<p className="text-xs text-muted-foreground">Bridge, Outreach update and Reuse are COE team actions.</p>}
+  const by=new Map<string,Person>(),of=(name:string)=>{const k=name.trim().toLowerCase();if(!by.has(k))by.set(k,{name:name.trim(),tasks:[],lists:[]});return by.get(k)!},want=q.trim().toLowerCase(),hit=(...v:(string|null)[])=>!want||v.join(' ').toLowerCase().includes(want);
+  if(!stage)for(const c of cards)if(fits(c,status)&&(!client||String(c.clientId)===client)&&hit(c.ownerName||'Unassigned',c.clientName,c.title,c.campaignId))of(c.ownerName||'Unassigned').tasks.push(c);
+  if(!status)for(const l of lists)if((!stage||l.stage===stage)&&(!client||String(l.clientId)===client)&&hit(l.by,l.client,l.name,l.campaignId))of(l.by).lists.push(l);
+  for(const p of by.values())p.tasks.sort(queueOrder);
+  return [...by.values()].sort((a,b)=>b.tasks.filter(c=>c.overdue).length-a.tasks.filter(c=>c.overdue).length||a.name.localeCompare(b.name));
+ },[cards,lists,q,status,stage,client]);
+ const next=(c:CoeTaskCard)=>{const draft=listsForTask(c,library.contacts)[0];
+  if(c.completed)return {label:'Review evidence ↗',run:()=>onOpenTask(c)};if(c.overdue)return {label:'Check delay ↗',run:()=>onOpenTask(c)};
+  if(draft)return {label:'Inspect draft ↗',run:()=>onOpenList({kind:'contacts',id:draft.listId},c.clientId,c.campaignId)};return {label:'View brief ↗',run:()=>onOpenCampaign(c.campaignId)}};
+ return <section className="cx-panel" data-story-section="coe-team" aria-label="Team delivery workload">
+  <div className="cx-work-head"><div><span className="cx-eyebrow">COE / Team</span><h2>Delivery workload</h2><p className="cx-sub">Recorded deliveries and saved lists. No scores or rankings.</p></div>
+   <div className="cx-controls"><input className="cx-field" type="search" aria-label="Find person or campaign" placeholder="Find person or campaign" value={q} maxLength={100} onChange={e=>setQ(e.target.value)}/>
+    <select className="cx-field" aria-label="Client" value={client} onChange={e=>setClient(e.target.value)}><option value="">All clients</option>{clients.map(([id,n])=><option key={id} value={id}>{n}</option>)}</select>
+    <select className="cx-field" aria-label="Delivery status" value={status} onChange={e=>{setStatus(e.target.value);setStage('')}}>{STATES.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>
+    <select className="cx-field" aria-label="List stage" value={stage} onChange={e=>{setStage(e.target.value);setStatus('')}}><option value="">All list stages</option>{STAGES.map(([v,l])=><option key={v} value={v}>{l} ({lists.filter(x=>x.stage===v).length})</option>)}</select>
+    {dataTools&&(Object.keys(TOOLS) as DataTool[]).map(t=><button key={t} type="button" className="cx-btn" onClick={()=>setTool(t)}>{TOOLS[t]}</button>)}</div></div>
+  {error&&<p role="alert" className="cx-alert" style={{marginTop:12}}>{error}</p>}{!ready&&!error&&<p role="status" className="cx-note" style={{marginTop:12}}>Loading the team's lists…</p>}
+  {!people.length&&ready&&<p className="cx-empty">{cards.length||lists.length?'Nothing matches these filters.':'No deliveries or lists yet.'}</p>}
+  <div data-team-people>{people.map(p=>{
+   const rows=p.tasks.reduce((n,c)=>n+(c.rows||0),0),target=p.tasks.reduce((n,c)=>n+(c.benchmark||0),0),open=p.tasks.filter(c=>!c.completed),sum=(k:ListRef['kind'])=>p.lists.filter(l=>l.ref.kind===k).reduce((n,l)=>n+l.count,0),full=all.has(p.name),short=full?p.tasks:p.tasks.slice(0,8),chips=full?p.lists:p.lists.slice(0,8);
+   const facts=[many(new Set([...p.tasks.map(c=>c.clientId),...p.lists.map(l=>l.clientId)]).size,'client'),p.tasks.length?fmt(p.tasks.filter(c=>c.overdue).length)+' overdue':'',p.tasks.length?fmt(open.filter(c=>!c.overdue).length)+' upcoming':'',p.tasks.some(c=>['blocked','paused'].includes(c.state))?fmt(p.tasks.filter(c=>['blocked','paused'].includes(c.state)).length)+' blocked':'',p.tasks.length?fmt(p.tasks.length-open.length)+' submitted':'',p.lists.length?many(sum('companies'),'company row')+' and '+many(sum('contacts'),'contact row')+' in '+many(p.lists.length,'list'):''].filter(Boolean);
+   return <article key={p.name} className="cx-person" data-person={p.name}><header><div><h3>{p.name}</h3><p className="cx-note">{facts.join(' · ')}</p></div><span className="cx-note">{many(p.tasks.length,'assignment')}{p.tasks.length?' · '+fmt(rows)+(target?' / '+fmt(target):'')+' prepared rows':''}</span></header>
+    {short.length>0&&<div className="cx-scroll-x"><table className="cx-table" style={{minWidth:760}}><thead><tr><th>Client / Campaign</th><th>Due</th><th style={{width:'21%'}}>Prepared</th><th>Status</th><th>Next action</th></tr></thead><tbody>{short.map(c=>{const s=taskState(c),n=next(c);return <tr key={c.key}><td><strong>{c.clientName}</strong><small>{c.title} · {taskLabel(c)}</small></td><td style={{whiteSpace:'nowrap'}}>{shortDate(c.date)}</td><td>{taskAmount(c)}{c.benchmark!==null&&<div className="cx-meter"><i style={{width:share(c)+'%'}}/></div>}</td><td><span className={'cx-pill '+s.tone}>{s.label}</span></td><td><button type="button" className="cx-link" onClick={n.run} aria-label={n.label.replace(' ↗','')+': '+c.clientName+', '+taskLabel(c)}>{n.label}</button></td></tr>})}</tbody></table></div>}
+    {chips.length>0&&<div className="cx-chips" style={{marginTop:11}} aria-label={'Lists by '+p.name} role="group">{chips.map(l=><button key={l.key} type="button" className="cx-chip" title={l.client+' · '+l.label} aria-label={'Open '+(l.ref.kind==='companies'?'company':'contact')+' list '+l.name+', '+l.client+', '+l.label} onClick={()=>onOpenList(l.ref,l.clientId,l.campaignId)}>{l.ref.kind==='companies'?'Companies':'Contacts'} · {l.name} · {l.label} · {fmt(l.count)} ↗</button>)}</div>}
+    {(p.tasks.length>8||p.lists.length>8)&&<button type="button" className="cx-link" style={{marginTop:10}} onClick={()=>setAll(s=>{const n=new Set(s);if(!n.delete(p.name))n.add(p.name);return n})}>{full?'Show less':'Show all '+many(p.tasks.length,'delivery').replace('deliverys','deliveries')+' and '+many(p.lists.length,'list')}</button>}
+   </article>})}</div>
+  {!dataTools&&<p className="cx-note" style={{marginTop:12}}>Bridge, Outreach update and Reuse are COE team actions.</p>}
+  {tool&&<Dialog label={TOOLS[tool]} title={TOOLS[tool]} wide onClose={()=>setTool('')}><StoryCoeData only={tool}/></Dialog>}
  </section>;
 }

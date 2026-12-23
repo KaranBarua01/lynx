@@ -68,12 +68,12 @@ async function saveList(record:StoredList,draft:ListDraft,saved:ListDraft):Promi
  }
 }
 
-export type OpenList<R extends StoredList>={record:R;draft:ListDraft;status:SaveStatus;edit:(next:SheetState)=>void;change:(next:Partial<ListDraft>)=>void;flush:()=>Promise<boolean>;write:(fn:(r:R)=>Promise<R>,draft?:ListDraft)=>Promise<R>;reload:()=>void;current:()=>ListDraft};
+export type OpenList<R extends StoredList>={record:R;draft:ListDraft;status:SaveStatus;edit:(next:SheetState)=>void;change:(next:Partial<ListDraft>)=>void;flush:()=>Promise<boolean>;write(fn:(r:R)=>Promise<R>,draft?:ListDraft):Promise<R>;reload:()=>void;current:()=>ListDraft};
 /** One list open for editing. Leaving it, hiding the tab or closing the browser sends the last edits. */
-export function useOpenList<R extends StoredList>(kind:ListKind,id:number):{list:OpenList<R>|null;error:string;reload:()=>void}{
+export function useOpenList<R extends StoredList>(kind:ListKind,id:number|null):{list:OpenList<R>|null;error:string;reload:()=>void}{
  const [record,setRecord]=useState<R|null>(null),[draft,setDraft]=useState<ListDraft|null>(null),[status,setStatus]=useState<SaveStatus>({state:'saved',at:'',error:''}),[error,setError]=useState(''),[round,setRound]=useState(0);
  const saver=useRef<AutoSaver<StoredList,ListDraft>|null>(null),latest=useRef<ListDraft|null>(null);
- useEffect(()=>{let live=true;setRecord(null);setDraft(null);setError('');
+ useEffect(()=>{let live=true;setRecord(null);setDraft(null);setError('');if(!id)return;
   void (async()=>{
    await pendingSave(kind+':'+id);
    const r=kind==='contacts'?await getContactList(id):await getSavedSheet(id);if(!live)return;

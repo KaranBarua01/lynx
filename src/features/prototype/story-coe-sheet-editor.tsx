@@ -29,6 +29,7 @@ export function CoeSheetEditor({kind,state,onChange,maxRows,readOnly=false,prefs
  const [sort,setSort]=useState<{col:number;dir:1|-1}|null>(null),[focus,setFocus]=useState<Pos>({r:0,c:0}),[rect,setRect]=useState<Rect>({r0:0,c0:0,r1:0,c1:0}),[checked,setChecked]=useState<Set<number>>(new Set());
  const [panel,setPanel]=useState<''|'find'|'dupes'|'paste'>(''),[find,setFind]=useState(''),[replace,setReplace]=useState(''),[findCol,setFindCol]=useState(-1),[dupCols,setDupCols]=useState<number[]>([]),[marked,setMarked]=useState<Set<number>|null>(null),[pasted,setPasted]=useState('');
  const [note,setNote]=useState(''),[dialog,setDialog]=useState<''|'lookup'|'filters'>(''),[menu,setMenu]=useState<{x:number;y:number;col?:number}|null>(null),[compact,setCompact]=useState(false),[bar,setBar]=useState('');
+ const last=useRef(state);
  const file=useRef<HTMLInputElement>(null),findInput=useRef<HTMLInputElement>(null),grid=useRef<GridHandle>(null),pageScroll=useRef(0);
 
  const savePrefs=(next:ColumnPrefs)=>{setPrefs(next);try{localStorage.setItem(prefsKey,JSON.stringify(next))}catch{/* private mode: the layout lasts for this visit */}};
@@ -45,9 +46,12 @@ export function CoeSheetEditor({kind,state,onChange,maxRows,readOnly=false,prefs
  const value=rows[focus.r]!=null&&cols[focus.c]!=null?String(sheet.rows[rows[focus.r]]?.[cols[focus.c]]??''):'';
  useEffect(()=>setBar(value),[value,focus.r,focus.c]);
 
- const apply=(next:SheetState,message='',moved=false)=>{setPast(p=>[...p.slice(-59),state]);setFuture([]);if(moved){setChecked(new Set());setMarked(null)}onChange(next);setNote(message)};
- const undo=()=>{const last=past.at(-1);if(!last)return;setFuture(f=>[state,...f]);setPast(p=>p.slice(0,-1));setChecked(new Set());setMarked(null);onChange(last);setNote('Undone.')};
- const redo=()=>{const next=future[0];if(!next)return;setPast(p=>[...p,state]);setFuture(f=>f.slice(1));setChecked(new Set());setMarked(null);onChange(next);setNote('Redone.')};
+ /** Rows added from outside the editor (Add contacts) are one undo step too. */
+ useEffect(()=>{const before=last.current;if(before.sheet===sheet&&before.excluded===excluded)return;last.current={sheet,excluded};setPast(p=>[...p.slice(-59),before]);setFuture([]);setChecked(new Set());setMarked(null)},[sheet,excluded]);
+ const send=(next:SheetState)=>{last.current=next;onChange(next)};
+ const apply=(next:SheetState,message='',moved=false)=>{setPast(p=>[...p.slice(-59),state]);setFuture([]);if(moved){setChecked(new Set());setMarked(null)}send(next);setNote(message)};
+ const undo=()=>{const to=past.at(-1);if(!to)return;setFuture(f=>[state,...f]);setPast(p=>p.slice(0,-1));setChecked(new Set());setMarked(null);send(to);setNote('Undone.')};
+ const redo=()=>{const next=future[0];if(!next)return;setPast(p=>[...p,state]);setFuture(f=>f.slice(1));setChecked(new Set());setMarked(null);send(next);setNote('Redone.')};
  /** Columns set by LYNX keep their values whatever a bulk edit tried to write. */
  const guard=(next:Sheet):Sheet=>protectedCols.size?{...next,rows:next.rows.map((r,i)=>sheet.rows[i]&&r!==sheet.rows[i]?r.map((v,c)=>protectedCols.has(c)?sheet.rows[i][c]:v):r)}:next;
  const area=():Rect|null=>rows.length&&rect.r0<rows.length?{...rect,r1:Math.min(rect.r1,rows.length-1)}:null;

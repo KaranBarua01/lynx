@@ -79,6 +79,7 @@
 .cx-card b{display:block;color:var(--cx-ink);font-size:14px;margin:4px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
 .cx-card .cx-eyebrow{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .cx-card .cx-card-foot{display:flex;align-items:center;gap:7px;white-space:nowrap;overflow:hidden}
+.cx-card .cx-card-owner{margin-left:auto;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .cx-card[aria-pressed=true],.cx-card:hover{border-color:var(--cx-accent);background:var(--cx-accent-soft)}
 .cx-timeline{margin-top:10px}
 .cx-work-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--cx-line)}
@@ -98,6 +99,7 @@
 .cx-chips{display:flex;gap:5px;flex-wrap:wrap}.cx-chip{padding:4px 8px;background:var(--cx-soft);border-radius:8px;font-size:10px;overflow-wrap:anywhere}
 .cx-deliverybox{background:var(--cx-soft);padding:11px;border-radius:12px;margin-top:13px}
 .cx-deliverybox strong{font-size:17px;letter-spacing:-.03em;font-variant-numeric:tabular-nums}.cx-deliverybox .cx-meter{background:var(--cx-edge)}
+.cx-delivery{display:grid;gap:3px;width:100%;text-align:left;border:1px solid transparent;border-radius:9px;background:transparent;padding:8px;font-size:11px}.cx-delivery:hover{background:var(--cx-soft)}.cx-delivery[aria-current=true]{border-color:var(--cx-accent);background:var(--cx-accent-soft)}
 .cx-toolrow{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:9px}
 .cx-tool{display:flex;align-items:center;gap:8px;padding:6px 11px 6px 8px;border-radius:9px;background:var(--cx-soft);border:1px solid transparent;font-size:11px;font-weight:700;color:var(--cx-ink);text-decoration:none}
 .cx-tool span{display:grid;place-items:center;width:21px;height:21px;border-radius:7px;background:var(--cx-paper);color:var(--cx-accent)}
@@ -212,6 +214,15 @@
 /* Embedded in My Work */
 .cx-book.embedded .cx-grid{min-height:200px;height:clamp(230px,44vh,520px);flex:none}
 .cx-filemark{width:30px;height:30px;border-radius:9px;background:var(--og-success-wash);color:var(--og-success-text);display:grid;place-items:center;font-weight:800;flex:none}
+
+/* Forms on a page (Cleaner, COE data, notes) */
+.cx-cleanform{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;max-width:980px}
+.cx-cleanform label,.cx-inline label{display:grid;gap:5px;font-size:11px;font-weight:600;color:var(--cx-muted);min-width:0}
+.cx-cleanform :is(input,select,textarea),.cx-inline :is(input,select,textarea){border:1px solid var(--cx-edge);background:var(--cx-paper);color:var(--cx-ink);border-radius:9px;padding:8px 10px;font-size:12px;min-width:0;max-width:100%;width:100%}
+.cx-inline{display:flex;flex-wrap:wrap;align-items:flex-end;gap:9px}
+
+.cx-datacard{display:grid;gap:11px;padding:16px 18px;background:var(--cx-paper);border:1px solid var(--cx-edge);border-radius:14px;min-width:0}
+.cx-datacard h3{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:680;margin:0}.cx-datacard>:is(div,p){min-width:0}
 
 /* Full workspace mode: the same mounted editor, resized. The LYNX header steps aside until Esc. */
 .og-shell:has(.cx-focus) :is(.og-shell-header,.story-simple-dock){display:none}
