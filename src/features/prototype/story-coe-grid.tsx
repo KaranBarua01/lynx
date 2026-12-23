@@ -39,9 +39,11 @@ export const CoeGrid=forwardRef<GridHandle,Props>(function CoeGrid(p,ref){
   // A narrow list fills the sheet; a column the person sized keeps its size.
   const spare=view.width-EDGE-base.reduce((n,b)=>n+b.w,0),free=base.filter(b=>!b.own).length;
   const cols=base.map(b=>spare>0&&free&&!b.own?b.w+Math.floor(spare/free):b.w),lefts:number[]=[];let x=EDGE;
-  for(const w of cols){lefts.push(x);x+=w}
+  // The added columns stand right after Source where a list has one, otherwise at the end.
+  const source=order.findIndex(c=>sheet.headers[c]==='Source'),at=source<0?order.length:Math.max(source+1,frozen),seq=[...order.keys()];seq.splice(at,0,...extras.map((_,i)=>order.length+i));
+  for(const i of seq){lefts[i]=x;x+=cols[i]}
   return {cols,lefts,total:x};
- },[order,widths,sheet.headers,extras,view.width]);
+ },[order,widths,sheet.headers,extras,view.width,frozen]);
 
  useLayoutEffect(()=>{const el=box.current;if(!el)return;const measure=()=>setView(v=>({...v,height:el.clientHeight,width:el.clientWidth}));measure();const ro=new ResizeObserver(measure);ro.observe(el);return()=>ro.disconnect()},[]);
  useEffect(()=>{p.onSelection(focus,rect)},[rect]);// eslint-disable-line react-hooks/exhaustive-deps
@@ -121,7 +123,7 @@ export const CoeGrid=forwardRef<GridHandle,Props>(function CoeGrid(p,ref){
    onMouseEnter={()=>{if(selecting.current)setFocus({r,c})}} onDoubleClick={()=>{if(editing===null)startEdit()}}>
    {isFocus&&editing!==null?<input ref={input} className="cx-celledit" aria-label={'Edit '+cellName({r,c})} value={editing} maxLength={500} onFocus={e=>{const n=e.currentTarget.value.length;e.currentTarget.setSelectionRange(n,n)}} onChange={e=>setEditing(e.target.value)}
      onKeyDown={e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();commit({r:r+(e.shiftKey?-1:1),c})}else if(e.key==='Tab'){e.preventDefault();commit({r,c:c+(e.shiftKey?-1:1)})}else if(e.key==='Escape'){e.preventDefault();setEditing(null);refocus()}}} onBlur={()=>{if(editing!==null){const v=editing;setEditing(null);if(v!==value(focus))p.onEdit(focus,v)}}}/>
-   :h==='Source'&&v?<span className={'cx-badge'+(v==='COE Master'?' ours':v==='Seamless API'?' warn':'')}>{SOURCE_LABEL[v]??v}</span>:v}
+   :h==='Source'&&v?<span className={'cx-badge'+(v==='COE Master'?' ours':'')}>{SOURCE_LABEL[v]??v}</span>:v}
   </span>};
 
  return <div ref={box} className="cx-grid" tabIndex={0} role="grid" aria-label="Spreadsheet" aria-rowcount={rows.length+1} aria-colcount={order.length+extras.length} aria-multiselectable="true" aria-readonly={p.readOnly} data-coe-grid

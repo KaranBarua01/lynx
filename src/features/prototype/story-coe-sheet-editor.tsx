@@ -150,7 +150,7 @@ export function CoeSheetEditor({kind,state,onChange,maxRows,readOnly=false,prefs
    <input type="search" aria-label="Search this list" placeholder="Search" value={query} onChange={e=>setQuery(e.target.value)}/>
   </div>
   <div className="cx-ranges" role="group" aria-label="Selected range">
-   <strong>{range}</strong>
+   <strong>{rect.r0===rect.r1&&rect.c0===rect.c1?'Range':range}</strong>
    <button type="button" disabled={!a} onClick={()=>writeClip(false)}>Copy</button><button type="button" disabled={readOnly||!a} onClick={()=>clear()}>Clear cells</button><button type="button" disabled={readOnly||!a} onClick={()=>fill('down')}>Fill selection ↓</button><button type="button" disabled={readOnly||!sheet.rows.length} onClick={tidy}>Clean text</button>
    <span className="cx-hint">Drag or Shift+click to select · right-click for more</span>
   </div>

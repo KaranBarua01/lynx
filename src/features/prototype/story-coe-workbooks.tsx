@@ -97,7 +97,7 @@ export function ContactWorkbook({open,common,start,onStarted}:{open:OpenList<Con
  const state=clean.phase==='working'?['progress','Cleaning…']:clean.stale?['warn','Clean again']:record.status==='SUBMITTED'?['submitted','Submitted']:record.status==='CLEANED'?['cleaned','Cleaned']:['draft',CONTACT_LIST_STATUS_LABEL.draft],hasResult=clean.phase==='ready'||clean.phase==='saved';
  const mark=(d:WorkbookDialog,tools:EditorTools)=>()=>{picked.current=tools.picked;setDialog(d)};
  const head=(tools:EditorTools)=><><div className="cx-book-head" data-contact-list={record.listId}>
-   <div className="cx-book-title"><h3 title={draft.name}>{draft.name}</h3><p>{subtitle(library,record.campaignId)} / {fmt(count)} contacts{facts.qbo?' · '+fmt(facts.qbo)+' QBO matches':''}{facts.failed?' · QBO check unavailable':''}{readOnly?' · view only':''}</p></div>{common.status}
+   {common.embedded&&<span className="cx-filemark" aria-hidden="true">X</span>}<div className="cx-book-title"><h3 title={draft.name}>{draft.name}</h3><p>{subtitle(library,record.campaignId)} / {fmt(count)} contacts{facts.qbo?' · '+fmt(facts.qbo)+' QBO matches':''}{facts.failed?' · QBO check unavailable':''}{readOnly?' · view only':''}</p></div>{common.status}
    <button type="button" className={'cx-pill '+state[0]} title={hasResult?'Open the cleaned result':'Clean this list to prepare the delivery'} onClick={()=>setDialog('clean')}>{state[1]}</button>
    <button type="button" className="cx-btn" aria-expanded={dialog==='brief'} onClick={()=>setDialog(dialog==='brief'?'':'brief')}>Brief &amp; links</button>
    <button type="button" className="cx-btn" onClick={mark('export',tools)}>↓ Export</button>
