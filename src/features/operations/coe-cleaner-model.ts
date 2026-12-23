@@ -143,6 +143,8 @@ export function mergePending(list:PendingClean[],item:PendingClean,now=Date.now(
 /** RAW layout shared with CHUCK's contact fill (lynxContacts.js RAW_HEADERS). */
 export const CONTACT_RAW_HEADERS=['First Name','Last Name','Title','Company Name','Website','Email 1','Email 1 Validation','Email 1 Total AI','Email 2','Email 2 Validation','Email 2 Total AI','Contact Phone 1','Contact Phone 1 Type','Contact Phone 1 Do Not Call','Contact Phone 2','Contact Phone 2 Type','Contact Phone 2 Do Not Call','Company Phone 1','Contact City','Contact State','Contact Country','LinkedIn URL','Source']
 export const COMPANY_HEADERS=['Company','Website']
+/** Columns of a new company list. CHUCK needs Company and Website first; the rest are the researcher's. */
+export const NEW_COMPANY_HEADERS=['Company','Website','Industry','Product']
 export const COE_MASTER_EXPORT_FIELDS=['first_name','last_name','job_title','company_name','company_domain_name','email_id','contact_phone','contact_e164','company_phone','company_e164','state','country','linkedin_url']
 
 /** Domain Engine permanent domain v1 normalization (same as CHUCK normalizeDomain). */
@@ -224,15 +226,20 @@ export function storedSeamlessRows(sheet:Pick<SavedSheet,'seamless'>,domains:Rea
 export const waitingSeamlessJobs=(sheet:Pick<SavedSheet,'seamless'>)=>sheet.seamless.jobs.filter(j=>!sheet.seamless.results?.[j.jobId])
 
 /** Export: a SUMMARY tab with the sheet line and a COMPANIES tab with each row's company ID. */
-export function companySheetXlsx(sheet:Pick<SavedSheet,'name'|'companies'|'rowCompanyIds'|'companyIds'>):Uint8Array{
+export function companySheetXlsx(sheet:Pick<SavedSheet,'name'|'companies'|'rowCompanyIds'|'companyIds'>&{headers?:string[]}):Uint8Array{
  const wb=XLSX.utils.book_new()
  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Sheet | Company IDs'],[companyIdLine(sheet.name,sheet.companyIds)]]),'SUMMARY')
- const rows=sheet.companies.map((r,i)=>[sheet.rowCompanyIds?.[i]??'',r[0]??'',r[1]??''])
- XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Company ID','Company','Website'],...rows]),'COMPANIES')
+ const extra=(sheet.headers||[]).slice(2),rows=sheet.companies.map((r,i)=>[sheet.rowCompanyIds?.[i]??'',r[0]??'',r[1]??'',...extra.map((_,c)=>r[c+2]??'')])
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Company ID','Company','Website',...extra],...rows]),'COMPANIES')
  return new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}) as ArrayBuffer)
 }
 export const SHEET_STATUS_LABEL:Record<SheetSummary['status'],string>={draft:'Draft',contacts_found:'Contacts found',cleaned:'Cleaned',archived:'Archived'}
 
+/** Default company list name: CLIENT_CAMPAIGN_DATE (IST date), in the Cleaner's file-name style. */
+export function companyListName(client:string,campaign:string,now=new Date()):string{
+ const part=(v:string)=>v.trim().replace(/[^A-Za-z0-9&]+/g,'_').replace(/^_+|_+$/g,'')
+ return [part(client),part(campaign),new Date(now.getTime()+5.5*3600e3).toISOString().slice(0,10)].filter(Boolean).join('_').slice(0,120)
+}
 export const SOURCE_LABEL:Record<string,string>={'COE Master':'Ours','Seamless API':'Seamless'}
 /** "177 contacts: 168 from our data, 9 from Seamless · 57 credits" */
 export function contactSourceLine(sheet:Sheet,creditsUsed:number|null):string{
@@ -240,8 +247,9 @@ export function contactSourceLine(sheet:Sheet,creditsUsed:number|null):string{
  const ours=count('COE Master'),seamless=count('Seamless API'),other=sheet.rows.length-ours-seamless
  return sheet.rows.length+' contacts: '+ours+' from our data, '+seamless+' from Seamless'+(other>0?', '+other+' other':'')+(creditsUsed!=null?' · '+creditsUsed+' credits':'')
 }
-/** Grid display order: Source first when present. The RAW file keeps its own order. */
-export const displayColumns=(headers:readonly string[])=>{const i=headers.indexOf('Source');const all=headers.map((_,n)=>n);return i<0?all:[i,...all.filter(n=>n!==i)]}
+/** Grid display order: the columns researchers work in first. The RAW file keeps its own order. */
+const FIRST_COLUMNS=['Company Name','Website','First Name','Last Name','Title','Email 1','Contact Phone 1','Source']
+export const displayColumns=(headers:readonly string[])=>{const first=FIRST_COLUMNS.map(h=>headers.indexOf(h)).filter(i=>i>=0);return [...first,...headers.map((_,n)=>n).filter(n=>!first.includes(n))]}
 
 /* Spreadsheet tools for the combined contact sheet. Each returns a new sheet and the
  * excluded rows remapped to their new positions. */
@@ -266,6 +274,28 @@ export function appendSheet(sheet:Sheet,other:Sheet):{sheet:Sheet;count:number;u
  const rows=other.rows.filter(r=>r.some(v=>text(v))).map(r=>matched?map.map(i=>i>=0?r[i]??'':''):sheet.headers.map((_,i)=>r[i]??''))
  const unmatched=matched?other.headers.filter(h=>h&&!sheet.headers.some(s=>norm(s)===norm(h))):[]
  return {sheet:{...sheet,rows:[...sheet.rows,...rows]},count:rows.length,unmatched}
+}
+const blankRow=(r:readonly Cell[])=>r.every(v=>!text(v))
+export const filledRows=(sheet:Pick<Sheet,'rows'>)=>sheet.rows.reduce((n,r)=>n+(blankRow(r)?0:1),0)
+/** What is saved: rows with something in them. Excluded rows keep pointing at the same contact. */
+export function savedRows(sheet:Sheet,excluded:ReadonlySet<number>=new Set()):{rows:Cell[][];excluded:number[]}{
+ if(!sheet.rows.some(blankRow))return {rows:sheet.rows,excluded:[...excluded].sort((a,b)=>a-b)}
+ const rows:Cell[][]=[],out:number[]=[]
+ sheet.rows.forEach((r,i)=>{if(blankRow(r))return;if(excluded.has(i))out.push(rows.length);rows.push(r)})
+ return {rows,excluded:out}
+}
+/** Why a row needs a look, by row. Blank rows and excluded rows are never flagged. */
+export function rowFlags(sheet:Sheet,excluded:ReadonlySet<number>=new Set()):Map<number,string[]>{
+ const out=new Map<number,string[]>(),add=(rows:number[],why:string)=>{for(const i of rows)if(!blankRow(sheet.rows[i]))out.set(i,[...(out.get(i)||[]),why])}
+ if(sheet.headers[0]==='Company'&&sheet.headers[1]==='Website'){
+  const why={'no-website':'No website','bad-website':'Website not recognised',duplicate:'Duplicate website'} as Record<string,string>
+  for(const c of checkCompanies(sheet))if(why[c.state])add([c.row],why[c.state])
+  sheet.rows.forEach((r,i)=>{if(!text(r[0]))add([i],'No company name')})
+  return out
+ }
+ const f=qualityFlags(sheet,excluded)
+ add(f.missingCompany,'No company');add(f.missingDomain,'No website');add(f.missingEmail,'No email');add(f.invalidEmail,'Email not valid');add(f.duplicateEmail,'Duplicate email');add(f.doNotCall,'Do not call')
+ return out
 }
 /** A comparable fingerprint of a combined sheet, normalized the way CHUCK stores it
  * (trimmed text, at most 40 columns and 500 characters a cell). */

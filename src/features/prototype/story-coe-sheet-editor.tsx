@@ -1,138 +1,211 @@
-import {useMemo,useRef,useState,type ReactNode} from 'react';
-import {Download,Redo2,Undo2} from 'lucide-react';
-import {qualityFlags,flaggedRows,laterDuplicates,findReplace,cleanText,sortSheet,appendSheet,readSheet,sheetToXlsx,displayColumns,acceptedCleanerFile,SOURCE_LABEL,ACCEPTED_CLEANER_FILES,type SheetState} from '../operations/coe-cleaner-model';
-import {pasteBlock,clearRect,fillDownRect,fillRightRect,rectStats,insertRows,duplicateRows,filteredRows,colLetter,type Rect,type ColumnFilter} from '../operations/coe-grid-model';
-import {CoeGrid,type GridAction} from './story-coe-grid';
+import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
+import {rowFlags,filledRows,findReplace,cleanText,sortSheet,appendSheet,readSheet,displayColumns,acceptedCleanerFile,normalizeDomain,SOURCE_LABEL,ACCEPTED_CLEANER_FILES,type Sheet,type SheetState} from '../operations/coe-cleaner-model';
+import {blockWithHeaders,cellName,clearRect,colLetter,deleteRows,duplicateRows,duplicatesOn,fillDownRect,fillRightRect,filteredRows,insertRows,orderFromPrefs,parseClipboard,pasteBlock,readColumnPrefs,rectStats,rectToTsv,transformRect,type ColumnFilter,type ColumnPrefs,type Pos,type Rect,type TextOp} from '../operations/coe-grid-model';
+import {CoeGrid,type ExtraColumn,type GridHandle} from './story-coe-grid';
 import {LookupModal} from './story-coe-lookup';
+import {Dialog,FloatingMenu,type MenuItem} from './story-coe-ui';
 
-const btn='inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold disabled:opacity-40';
-const ghost='inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-muted-foreground hover:bg-muted disabled:opacity-40';
-const field='rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground';
-const menu='absolute left-0 top-9 z-40 grid min-w-56 rounded-xl border border-border bg-card p-1 shadow-lg';
-const item=ghost+' justify-start';
 const PROTECTED=new Set(['Source']);
+const NO_PREFS:ColumnPrefs={order:[],hidden:[],widths:{},frozen:1};
+const RULES:[ColumnFilter['kind'],string][]=[['contains','contains'],['equals','equals'],['blank','is blank'],['notblank','is not blank'],['duplicate','is a duplicate']];
+/** What the workbook header can ask the editor for. `picked` is the ticked rows, or null for the whole list. */
+export type EditorTools={importRows:()=>void;picked:number[]|null};
+type Props={
+ kind:'companies'|'contacts';state:SheetState;onChange:(s:SheetState)=>void;maxRows:number;readOnly?:boolean;
+ /** Where this person's column layout is remembered. */
+ prefsKey:string;lookup?:{clientId:number;listId?:number};extras?:readonly ExtraColumn[];
+ head:(tools:EditorTools)=>ReactNode;tabs?:ReactNode;foot?:ReactNode;panel?:ReactNode;empty?:ReactNode;
+ expanded:boolean;onExpand:(on:boolean)=>void;onSave:()=>void;embedded?:boolean;
+};
+const plural=(n:number,one:string,many=one+'s')=>n.toLocaleString('en-IN')+' '+(n===1?one:many);
 
-/** The combined contact sheet as a spreadsheet: ours and Seamless rows together, edited before
- * the Cleaner runs. Every change goes through onChange so the caller can save it. */
-export function CoeSheetEditor({state,onChange,fileLabel,status,credits,lookup}:{state:SheetState;onChange:(s:SheetState)=>void;fileLabel:string;status?:ReactNode;credits?:number|null;lookup?:{clientId:number;listId?:number}}){
- const {sheet,excluded}=state;
+/** The research workbook: one spreadsheet editor for company lists and contact lists. Every
+ * change goes through onChange as a new state, so the caller saves it and undo restores it. */
+export function CoeSheetEditor({kind,state,onChange,maxRows,readOnly=false,prefsKey,lookup,extras,head,tabs,foot,panel:side,empty,expanded,onExpand,onSave,embedded}:Props){
+ const {sheet,excluded}=state,contacts=kind==='contacts';
  const [past,setPast]=useState<SheetState[]>([]),[future,setFuture]=useState<SheetState[]>([]);
- const [order,setOrder]=useState<number[]>(()=>displayColumns(sheet.headers)),[hidden,setHidden]=useState<Set<number>>(new Set()),[widths,setWidths]=useState<Record<number,number>>({});
- const [query,setQuery]=useState(''),[filters,setFilters]=useState<ColumnFilter[]>([]),[onlyFlagged,setOnlyFlagged]=useState(false);
- const [sort,setSort]=useState<{col:number;dir:1|-1}|null>(null),[selection,setSelection]=useState<Rect|null>(null);
- const [panel,setPanel]=useState<''|'find'|'dupes'|'rows'|'cols'|'tools'|'filters'>(''),[find,setFind]=useState(''),[replace,setReplace]=useState(''),[findCol,setFindCol]=useState('-1'),[dupCols,setDupCols]=useState<number[]>([]);
- const [note,setNote]=useState(''),[lookupOpen,setLookupOpen]=useState(false);
- const fileRef=useRef<HTMLInputElement>(null),findRef=useRef<HTMLInputElement>(null);
- if(order.length!==sheet.headers.length)setOrder(displayColumns(sheet.headers));
- const flags=useMemo(()=>qualityFlags(sheet,excluded),[sheet,excluded]);
- const flagged=useMemo(()=>flaggedRows(flags),[flags]);
- const protectedCols=useMemo(()=>new Set(sheet.headers.map((h,i)=>PROTECTED.has(h)?i:-1).filter(i=>i>=0)),[sheet.headers]);
- const cols=useMemo(()=>order.filter(c=>!hidden.has(c)),[order,hidden]);
- const rows=useMemo(()=>filteredRows(sheet,filters,query,SOURCE_LABEL).filter(i=>!onlyFlagged||flagged.has(i)),[sheet,filters,query,onlyFlagged,flagged]);
- const headerName=(i:number)=>sheet.headers[i]||'Column '+(i+1);
- const apply=(next:SheetState,message=''):void=>{setPast(p=>[...p.slice(-49),state]);setFuture([]);onChange(next);setNote(message)};
- const undo=()=>{const last=past.at(-1);if(!last)return;setFuture(f=>[state,...f]);setPast(p=>p.slice(0,-1));onChange(last);setNote('Undone.')};
- const redo=()=>{const next=future[0];if(!next)return;setPast(p=>[...p,state]);setFuture(f=>f.slice(1));onChange(next);setNote('Redone.')};
- const selRows=()=>selection?rows.slice(selection.r0,selection.r1+1):[];
- const selCols=()=>selection?cols.slice(selection.c0,selection.c1+1):[];
- const editable=(c:number)=>!protectedCols.has(c);
- /** System-set columns (Source) keep their values whatever a bulk edit tried to write. */
- const guard=(next:SheetState['sheet'])=>protectedCols.size?{...next,rows:next.rows.map((r,i)=>sheet.rows[i]?r.map((v,c)=>protectedCols.has(c)?sheet.rows[i][c]:v):r)}:next;
- const onAction=(a:GridAction,label:string)=>{
-  if(a.kind==='edit'){if(!editable(a.col))return;const r=sheet.rows.slice();r[a.row]=r[a.row].slice();r[a.row][a.col]=a.value;apply({sheet:{...sheet,rows:r},excluded},label+'.');return}
-  if(a.kind==='toggleKeep'){const n=new Set(excluded);for(const r of a.rows){if(a.keep)n.delete(r);else n.add(r)}apply({sheet,excluded:n});return}
-  if(a.kind==='paste'){const r=pasteBlock(sheet,rows,cols,a.at,a.block);apply({sheet:guard(r.sheet),excluded},'Pasted '+r.written+' cell(s)'+(r.added?', '+r.added+' new row(s)':'')+'. Ctrl+Z undoes the whole paste.');return}
-  if(a.kind==='clear'){apply({sheet:guard(clearRect(sheet,rows,cols,a.rect)),excluded},label+'.');return}
-  if(a.kind==='fillDown'){apply({sheet:guard(fillDownRect(sheet,rows,cols,a.rect)),excluded},'Filled down.');return}
-  if(a.kind==='fillRight'){apply({sheet:guard(fillRightRect(sheet,rows,cols,a.rect)),excluded},'Filled right.');return}
+ const [prefs,setPrefs]=useState<ColumnPrefs>(()=>{try{return readColumnPrefs(JSON.parse(localStorage.getItem(prefsKey)||'null'))||NO_PREFS}catch{return NO_PREFS}});
+ const [query,setQuery]=useState(''),[queryCol,setQueryCol]=useState(-1),[filters,setFilters]=useState<ColumnFilter[]>([]),[onlyFlagged,setOnlyFlagged]=useState(false);
+ const [sort,setSort]=useState<{col:number;dir:1|-1}|null>(null),[focus,setFocus]=useState<Pos>({r:0,c:0}),[rect,setRect]=useState<Rect>({r0:0,c0:0,r1:0,c1:0}),[checked,setChecked]=useState<Set<number>>(new Set());
+ const [panel,setPanel]=useState<''|'find'|'dupes'|'paste'>(''),[find,setFind]=useState(''),[replace,setReplace]=useState(''),[findCol,setFindCol]=useState(-1),[dupCols,setDupCols]=useState<number[]>([]),[marked,setMarked]=useState<Set<number>|null>(null),[pasted,setPasted]=useState('');
+ const [note,setNote]=useState(''),[dialog,setDialog]=useState<''|'lookup'|'filters'>(''),[menu,setMenu]=useState<{x:number;y:number;col?:number}|null>(null),[compact,setCompact]=useState(false),[bar,setBar]=useState('');
+ const file=useRef<HTMLInputElement>(null),findInput=useRef<HTMLInputElement>(null),grid=useRef<GridHandle>(null),pageScroll=useRef(0);
+
+ const savePrefs=(next:ColumnPrefs)=>{setPrefs(next);try{localStorage.setItem(prefsKey,JSON.stringify(next))}catch{/* private mode: the layout lasts for this visit */}};
+ const order=useMemo(()=>orderFromPrefs(sheet.headers,contacts?displayColumns(sheet.headers):sheet.headers.map((_,i)=>i),prefs),[sheet.headers,prefs,contacts]);
+ const hidden=useMemo(()=>new Set(prefs.hidden),[prefs]);
+ const cols=useMemo(()=>{const shown=order.filter(c=>!hidden.has(sheet.headers[c]));return shown.length?shown:order},[order,hidden,sheet.headers]);
+ const widths=useMemo(()=>Object.fromEntries(sheet.headers.flatMap((h,i)=>prefs.widths[h]?[[i,prefs.widths[h]]]:[])) as Record<number,number>,[sheet.headers,prefs]);
+ const protectedCols=useMemo(()=>new Set(sheet.headers.flatMap((h,i)=>PROTECTED.has(h)?[i]:[])),[sheet.headers]);
+ const flags=useMemo(()=>rowFlags(sheet,excluded),[sheet,excluded]);
+ const active=useMemo(()=>[...filters,...(queryCol>=0&&query.trim()?[{col:queryCol,kind:'contains' as const,value:query}]:[])],[filters,query,queryCol]);
+ const filtering=active.length>0||!!query.trim()||onlyFlagged;
+ const rows=useMemo(()=>filtering?filteredRows(sheet,active,queryCol<0?query:'',SOURCE_LABEL).filter(i=>!onlyFlagged||flags.has(i)):sheet.rows.map((_,i)=>i),[sheet,active,filtering,query,queryCol,onlyFlagged,flags]);
+ const name=(c:number)=>sheet.headers[c]||'Column '+colLetter(c);
+ const value=rows[focus.r]!=null&&cols[focus.c]!=null?String(sheet.rows[rows[focus.r]]?.[cols[focus.c]]??''):'';
+ useEffect(()=>setBar(value),[value,focus.r,focus.c]);
+
+ const apply=(next:SheetState,message='',moved=false)=>{setPast(p=>[...p.slice(-59),state]);setFuture([]);if(moved){setChecked(new Set());setMarked(null)}onChange(next);setNote(message)};
+ const undo=()=>{const last=past.at(-1);if(!last)return;setFuture(f=>[state,...f]);setPast(p=>p.slice(0,-1));setChecked(new Set());setMarked(null);onChange(last);setNote('Undone.')};
+ const redo=()=>{const next=future[0];if(!next)return;setPast(p=>[...p,state]);setFuture(f=>f.slice(1));setChecked(new Set());setMarked(null);onChange(next);setNote('Redone.')};
+ /** Columns set by LYNX keep their values whatever a bulk edit tried to write. */
+ const guard=(next:Sheet):Sheet=>protectedCols.size?{...next,rows:next.rows.map((r,i)=>sheet.rows[i]&&r!==sheet.rows[i]?r.map((v,c)=>protectedCols.has(c)?sheet.rows[i][c]:v):r)}:next;
+ const area=():Rect|null=>rows.length&&rect.r0<rows.length?{...rect,r1:Math.min(rect.r1,rows.length-1)}:null;
+ const selected=()=>{const a=area();return a?rows.slice(a.r0,a.r1+1):[]};
+ const targets=()=>checked.size?rows.filter(r=>checked.has(r)):selected();
+ const editAt=(at:Pos,v:string)=>{const col=cols[at.c];if(readOnly||col==null||protectedCols.has(col))return;
+  const data=sheet.rows.slice();let d=rows[at.r];
+  if(d==null){const extra=at.r-rows.length+1;if(data.length+extra>maxRows){setNote('A list holds up to '+maxRows.toLocaleString('en-IN')+' rows.');return}for(let i=0;i<extra;i++)data.push(sheet.headers.map(()=>''));d=data.length-1}
+  data[d]=data[d].slice();data[d][col]=v;apply({sheet:{...sheet,rows:data},excluded})};
+ const pasteAt=(raw:string,at:Pos|null)=>{if(readOnly){setNote('This list is read only.');return}
+  const block=parseClipboard(raw);if(!block.length)return;
+  const named=blockWithHeaders(sheet.headers,block);
+  if(named||!at){
+   if(sheet.rows.length+block.length>maxRows){setNote('That paste would go past '+maxRows.toLocaleString('en-IN')+' rows. Nothing was pasted.');return}
+   const base:Sheet={...sheet,rows:sheet.rows.filter(r=>r.some(v=>String(v??'').trim()))},ex=new Set<number>();let n=0;sheet.rows.forEach((r,i)=>{if(r.some(v=>String(v??'').trim())){if(excluded.has(i))ex.add(n);n++}});
+   const from=named||{name:'',headers:cols.filter(c=>!protectedCols.has(c)).slice(0,Math.max(...block.map(l=>l.length))).map(c=>sheet.headers[c]),rows:block};
+   const r=appendSheet(base,from);
+   apply({sheet:r.sheet,excluded:ex},plural(r.count,'row')+' added'+(named?' by column name':'')+(r.unmatched.length?'. Not in this list, left out: '+r.unmatched.slice(0,4).join(', '):'')+'. Ctrl+Z undoes it.',true);
+   grid.current?.select({r0:base.rows.length,c0:0,r1:base.rows.length+r.count-1,c1:cols.length-1});return;
+  }
+  const width=Math.max(...block.map(l=>l.length)),lead=Math.max(0,at.r-rows.length);
+  if(sheet.rows.length+lead+Math.max(0,at.r+block.length-rows.length-lead)>maxRows){setNote('That paste would go past '+maxRows.toLocaleString('en-IN')+' rows. Nothing was pasted.');return}
+  // One copied cell pasted over a selection fills the selection, as in Excel.
+  const a=area(),fill=block.length===1&&width===1&&a&&(a.r1>a.r0||a.c1>a.c0)?Array.from({length:a.r1-a.r0+1},()=>Array.from({length:a.c1-a.c0+1},()=>block[0][0])):block;
+  const padded=lead?insertRows(state,sheet.rows.length,lead):state,view=lead?[...rows,...Array.from({length:lead},(_,i)=>sheet.rows.length+i)]:rows;
+  const r=pasteBlock(padded.sheet,view,cols,at,fill),skipped=at.c+width>cols.length,locked=fill.some(l=>l.some((_,j)=>protectedCols.has(cols[at.c+j])));
+  apply({sheet:guard(r.sheet),excluded},'Pasted '+plural(r.written,'cell')+(r.added?', '+plural(r.added,'new row'):'')+'.'+(skipped?' Columns past the last one were left out.':'')+(locked?' Source is set by LYNX and was kept.':'')+' Ctrl+Z undoes it.');
+  grid.current?.select({r0:at.r,c0:at.c,r1:at.r+fill.length-1,c1:Math.min(cols.length-1,at.c+Math.max(...fill.map(l=>l.length))-1)});
  };
- const sortBy=(col:number)=>{const dir:1|-1=sort?.col===col&&sort.dir===1?-1:1;setSort({col,dir});apply(sortSheet(state,col,dir),'Sorted by '+headerName(col)+(dir===1?' (A→Z)':' (Z→A)')+'. Whole rows move together.')};
+ const copyText=()=>{const a=area();return a?rectToTsv(sheet,rows,cols,a):''};
+ const clear=(label='Cleared')=>{const a=area();if(!a||readOnly)return;apply({sheet:guard(clearRect(sheet,rows,cols,a)),excluded},label+' '+plural((a.r1-a.r0+1)*(a.c1-a.c0+1),'cell')+'.')};
+ const fill=(dir:'down'|'right')=>{const a=area();if(!a||readOnly)return;const next=(dir==='down'?fillDownRect:fillRightRect)(sheet,rows,cols,a);if(next!==sheet)apply({sheet:guard(next),excluded},dir==='down'?'Filled down.':'Filled right.')};
+ const transform=(op:TextOp,label:string)=>{const a=area();if(!a||readOnly)return;const r=transformRect(sheet,rows,cols,a,op);if(r.count)apply({sheet:guard(r.sheet),excluded},label+': '+plural(r.count,'cell')+' changed.');else setNote(label+': nothing to change.')};
+ const tidy=()=>{if(rect.r0!==rect.r1||rect.c0!==rect.c1){transform('trim','Clean text');return}const r=cleanText(sheet);if(r.count)apply({sheet:guard(r.sheet),excluded},'Clean text: '+plural(r.count,'cell')+' tidied in the whole list.');else setNote('Text is already tidy.')};
+ const insert=(where:'above'|'below'|'end')=>{if(readOnly)return;const a=area(),n=where==='end'||!a?1:a.r1-a.r0+1;
+  if(sheet.rows.length+n>maxRows){setNote('A list holds up to '+maxRows.toLocaleString('en-IN')+' rows.');return}
+  const at=where==='end'||!a?sheet.rows.length:where==='above'?rows[a.r0]:rows[a.r1]+1,view=where==='end'||!a?rows.length:where==='above'?a.r0:a.r1+1;
+  apply(insertRows(state,at,n),plural(n,'row')+' added.',true);if(!filtering)grid.current?.select({r0:view,c0:0,r1:view+n-1,c1:0});grid.current?.focus()};
+ const duplicate=()=>{const t=targets();if(!t.length||readOnly)return;if(sheet.rows.length+t.length>maxRows){setNote('A list holds up to '+maxRows.toLocaleString('en-IN')+' rows.');return}apply(duplicateRows(state,t),plural(t.length,'row')+' duplicated.',true)};
+ const remove=()=>{const t=targets();if(!t.length||readOnly)return;apply(deleteRows(state,new Set(t)),plural(t.length,'row')+' removed from this list. The saved company and contact records are not touched. Ctrl+Z undoes it.',true)};
+ const exclude=(on:boolean)=>{const t=targets();if(!t.length||readOnly)return;const n=new Set(excluded);for(const r of t)if(on)n.add(r);else n.delete(r);apply({sheet,excluded:n},plural(t.length,'row')+(on?' excluded from cleaning and export. Restore brings them back.':' restored.'))};
+ const sortBy=(col:number,dir:1|-1)=>{if(readOnly){setNote('This list is read only.');return}setSort({col,dir});apply(sortSheet(state,col,dir),'Sorted by '+name(col)+(dir===1?' (A→Z)':' (Z→A)')+'. Whole rows move together.',true)};
+ const openFind=()=>{setPanel('find');setTimeout(()=>findInput.current?.focus(),0)};
+ const toggle=(p:typeof panel)=>{setPanel(panel===p?'':p);if(p!=='dupes')setMarked(null)};
+ const clearFilters=()=>{setFilters([]);setQuery('');setQueryCol(-1);setOnlyFlagged(false)};
+ const readClip=async(at:Pos|null)=>{try{const t=await navigator.clipboard.readText();if(t.trim()){pasteAt(t,at);grid.current?.focus();return}}catch{/* the browser needs a real paste */}setPanel('paste')};
+ const writeClip=(cut:boolean)=>{const t=copyText();void navigator.clipboard?.writeText(t).then(()=>{if(cut)clear('Cut');else setNote('Copied '+plural((rect.r1-rect.r0+1)*(rect.c1-rect.c0+1),'cell')+'.')},()=>setNote('Your browser blocked the clipboard. Use Ctrl+C.'))};
  const importFile=async(f:File|undefined)=>{if(!f)return;const bad=acceptedCleanerFile(f.name,f.size);if(bad){setNote(bad);return}
-  try{const r=appendSheet(sheet,readSheet(await f.arrayBuffer(),f.name));apply({sheet:r.sheet,excluded},r.count+' row(s) added from '+f.name+(r.unmatched.length?'. Columns not in this sheet were left out: '+r.unmatched.slice(0,5).join(', ')+(r.unmatched.length>5?'…':''):'.'))}
-  catch(e){setNote(e instanceof Error?e.message:'Could not read the file.')}finally{if(fileRef.current)fileRef.current.value=''}};
- const exportFile=()=>{const blob=new Blob([sheetToXlsx(sheet,excluded)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fileLabel.replace(/\.[^.]+$/,'')+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
- const stats=useMemo(()=>{
-  const email=sheet.headers.findIndex(h=>/^email\s*1$|^email$/i.test(h)),company=sheet.headers.findIndex(h=>/^company( name)?$/i.test(h)),site=sheet.headers.findIndex(h=>/^website$/i.test(h));
-  const kept=sheet.rows.map((_,i)=>i).filter(i=>!excluded.has(i));
-  const uniq=(c:number)=>c<0?null:new Set(kept.map(i=>String(sheet.rows[i][c]??'').trim().toLowerCase()).filter(Boolean)).size;
-  return {companies:uniq(site>=0?site:company),contacts:uniq(email),kept:kept.length};
- },[sheet,excluded]);
- const sel=selection&&rows.length?rectStats(sheet,rows,cols,selection):null;
- const toggle=(p:typeof panel)=>setPanel(panel===p?'':p);
- const addFilter=()=>setFilters(f=>[...f,{col:cols[selection?.c0??0]??0,kind:'contains',value:''}]);
- const src=sheet.headers.indexOf('Source');
- return <div className="space-y-3" data-sheet-editor>
-  <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold">{fileLabel}</h3><p className="text-xs text-muted-foreground">{stats.kept} of {sheet.rows.length} rows kept · {flagged.size} flagged{status?<> · {status}</>:null}</p></div></div>
-  {lookupOpen&&lookup&&<LookupModal sheet={sheet} clientId={lookup.clientId} listId={lookup.listId} onClose={()=>setLookupOpen(false)} onApply={(next,message)=>apply({sheet:guard(next),excluded},message)}/>}
-  <div className="relative flex flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1" role="toolbar" aria-label="Sheet tools">
-   <button className={ghost} type="button" onClick={undo} disabled={!past.length} title="Ctrl+Z"><Undo2 size={13}/>Undo</button>
-   <button className={ghost} type="button" onClick={redo} disabled={!future.length} title="Ctrl+Y"><Redo2 size={13}/>Redo</button>
-   <div className="relative"><button className={ghost} type="button" aria-haspopup="menu" aria-expanded={panel==='rows'} onClick={()=>toggle('rows')}>Rows ▾</button>
-    {panel==='rows'&&<div role="menu" aria-label="Row actions" className={menu}>
-     <button role="menuitem" className={item} type="button" onClick={()=>{setPanel('');const at=selection?rows[selection.r0]??sheet.rows.length:sheet.rows.length;apply(insertRows(state,at,1),'Row inserted above.')}}>Insert row above</button>
-     <button role="menuitem" className={item} type="button" onClick={()=>{setPanel('');const at=selection&&rows[selection.r1]!=null?rows[selection.r1]+1:sheet.rows.length;apply(insertRows(state,at,1),'Row inserted below.')}}>Insert row below</button>
-     <button role="menuitem" className={item} type="button" onClick={()=>{setPanel('');apply(insertRows(state,sheet.rows.length,10),'10 rows added at the bottom.')}}>Add 10 rows at the bottom</button>
-     <button role="menuitem" className={item} type="button" disabled={!selRows().length} onClick={()=>{setPanel('');apply(duplicateRows(state,selRows()),selRows().length+' row(s) duplicated.')}}>Duplicate selected rows</button>
-     <button role="menuitem" className={item} type="button" disabled={!selRows().length} onClick={()=>{setPanel('');const n=new Set(excluded);selRows().forEach(r=>n.add(r));apply({sheet,excluded:n},selRows().length+' row(s) excluded from cleaning.')}}>Exclude selected rows</button>
-     <button role="menuitem" className={item} type="button" disabled={!selRows().some(r=>excluded.has(r))} onClick={()=>{setPanel('');const n=new Set(excluded);selRows().forEach(r=>n.delete(r));apply({sheet,excluded:n},'Selected rows restored.')}}>Restore selected rows</button>
-     <button role="menuitem" className={item} type="button" disabled={!selRows().length} onClick={()=>{setPanel('');const gone=new Set(selRows());const keep=sheet.rows.map((_,i)=>i).filter(i=>!gone.has(i));const map=new Map(keep.map((d,i)=>[d,i]));apply({sheet:{...sheet,rows:keep.map(i=>sheet.rows[i])},excluded:new Set([...excluded].filter(i=>map.has(i)).map(i=>map.get(i)!))},gone.size+' row(s) deleted from this sheet. Nothing in COE Master changes.')}}>Delete selected rows</button>
-    </div>}</div>
-   <div className="relative"><button className={ghost} type="button" aria-haspopup="menu" aria-expanded={panel==='cols'} onClick={()=>toggle('cols')}>Columns ▾</button>
-    {panel==='cols'&&<div role="menu" aria-label="Column actions" className={menu}>
-     <button role="menuitem" className={item} type="button" disabled={!selCols().length||selCols().length>=cols.length} onClick={()=>{setPanel('');setHidden(h=>new Set([...h,...selCols()]))}}>Hide selected columns</button>
-     <button role="menuitem" className={item} type="button" disabled={!hidden.size} onClick={()=>{setPanel('');setHidden(new Set())}}>Show all columns ({hidden.size} hidden)</button>
-     <button role="menuitem" className={item} type="button" onClick={()=>{setPanel('');setOrder(displayColumns(sheet.headers));setHidden(new Set());setWidths({})}}>Reset column arrangement</button>
-     <p className="px-2.5 py-1 text-[11px] text-muted-foreground">Drag a column header to move it. Drag its right edge to resize; double-click the edge to fit.</p>
-    </div>}</div>
-   <button className={ghost} type="button" aria-expanded={panel==='find'} onClick={()=>{toggle('find');setTimeout(()=>findRef.current?.focus(),0)}} title="Ctrl+F, Ctrl+H">Find &amp; replace</button>
-   <button className={ghost} type="button" aria-expanded={panel==='dupes'} onClick={()=>toggle('dupes')}>Remove duplicates</button>
-   {lookup&&<button className={ghost} type="button" data-lookup-open onClick={()=>{setPanel('');setLookupOpen(true)}}>Lookup…</button>}
-   <div className="relative"><button className={ghost} type="button" aria-haspopup="menu" aria-expanded={panel==='tools'} onClick={()=>toggle('tools')}>More ▾</button>
-    {panel==='tools'&&<div role="menu" aria-label="More sheet tools" className={menu}>
-     <button role="menuitem" className={item} type="button" onClick={()=>{const r=cleanText(sheet);setPanel('');if(r.count)apply({sheet:guard(r.sheet),excluded},r.count+' cell(s) tidied.');else setNote('Text is already tidy.')}}>Aa Clean text (trim spaces)</button>
-     <button role="menuitem" className={item} type="button" onClick={()=>{setPanel('');fileRef.current?.click()}}>⇪ Import XLSX or CSV (add rows)</button>
-     <button role="menuitem" className={item} type="button" onClick={()=>{setPanel('');exportFile()}}><Download size={13}/>Export XLSX</button>
-    </div>}</div>
-   <span className="ml-auto flex flex-wrap items-center gap-1">
-    <label className="sr-only" htmlFor="sheet-search">Search all columns</label><input id="sheet-search" className={field+' w-44 py-1.5'} placeholder="Search…" value={query} onChange={e=>setQuery(e.target.value)}/>
-    <button className={ghost} type="button" aria-expanded={panel==='filters'} onClick={()=>toggle('filters')}>Filters{filters.length?' ('+filters.length+')':''}</button>
-    {src>=0&&[['Ours','COE Master'],['Seamless','Seamless API']].map(([l,v])=>{const on=filters.some(f=>f.col===src&&f.kind==='contains'&&f.value===v);return <button key={l} type="button" aria-pressed={on} className={ghost+(on?' bg-muted text-foreground':'')} onClick={()=>setFilters(f=>on?f.filter(x=>!(x.col===src&&x.value===v)):[...f.filter(x=>x.col!==src),{col:src,kind:'contains',value:v}])}>{l}</button>})}
-    <label className="flex items-center gap-1 px-1 text-xs"><input type="checkbox" checked={onlyFlagged} onChange={e=>setOnlyFlagged(e.target.checked)}/>Flagged</label>
-    {(filters.length||query||onlyFlagged)?<button className={ghost} type="button" onClick={()=>{setFilters([]);setQuery('');setOnlyFlagged(false)}}>Clear filters</button>:null}
-   </span>
+  try{const got=readSheet(await f.arrayBuffer(),f.name),named=blockWithHeaders(sheet.headers,[got.headers,...(got.rows.length?got.rows.map(r=>r.map(v=>String(v??''))):[got.headers.map(()=>'')])]);
+   const r=appendSheet(sheet,named||got);if(r.sheet.rows.length>maxRows){setNote('That file would take this list past '+maxRows.toLocaleString('en-IN')+' rows. Nothing was added.');return}
+   if(!r.count){setNote('No rows found in '+f.name+'.');return}
+   apply({sheet:r.sheet,excluded},plural(r.count,'row')+' added from '+f.name+(r.unmatched.length?'. Columns not in this list were left out: '+r.unmatched.slice(0,5).join(', ')+(r.unmatched.length>5?'…':''):'')+'.',true)}
+  catch(e){setNote(e instanceof Error?e.message:'Could not read the file.')}finally{if(file.current)file.current.value=''}};
+ const expand=(on:boolean)=>{if(on)pageScroll.current=window.scrollY;onExpand(on);if(!on)requestAnimationFrame(()=>window.scrollTo({top:pageScroll.current}))};
+ useEffect(()=>{if(!expanded)return;const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.defaultPrevented)expand(false)};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[expanded]);// eslint-disable-line react-hooks/exhaustive-deps
+
+ const stats=useMemo(()=>{const kept=sheet.rows.filter((_,i)=>!excluded.has(i)),email=sheet.headers.findIndex(h=>/^email\s*1$|^email$/i.test(h)),site=sheet.headers.findIndex(h=>/^website$/i.test(h));
+  const uniq=(c:number,key:(v:string)=>string)=>c<0?null:new Set(kept.map(r=>key(String(r[c]??'').trim().toLowerCase())).filter(Boolean)).size;
+  return {total:filledRows(sheet),emails:uniq(email,v=>v),domains:uniq(site,v=>normalizeDomain(v))}},[sheet,excluded]);
+ const a=area(),sum=a&&(a.r1>a.r0||a.c1>a.c0)&&(a.r1-a.r0+1)*(a.c1-a.c0+1)<=20000?rectStats(sheet,rows,cols,a):null,rowTotal=rect.r1-rect.r0+1;
+ const dupes=useMemo(()=>panel==='dupes'?duplicatesOn(sheet,dupCols,excluded):null,[panel,sheet,dupCols,excluded]);
+ const nRows=targets().length;
+ const menuItems=():MenuItem[]=>{
+  if(menu?.col!==undefined){const c=menu.col,at=cols.indexOf(c),only=(f:ColumnFilter)=>setFilters(l=>[...l.filter(x=>x.col!==c),f]);
+   return [{title:name(c)},{label:'Sort A → Z',disabled:readOnly,run:()=>sortBy(c,1)},{label:'Sort Z → A',disabled:readOnly,run:()=>sortBy(c,-1)},'-',{label:'Filter…',run:()=>{setFilters(l=>l.some(f=>f.col===c)?l:[...l,{col:c,kind:'contains',value:''}]);setDialog('filters')}},{label:'Only blank',run:()=>only({col:c,kind:'blank'})},{label:'Only not blank',run:()=>only({col:c,kind:'notblank'})},{label:'Only duplicates',run:()=>only({col:c,kind:'duplicate'})},...(filters.some(f=>f.col===c)?[{label:'Clear this filter',run:()=>setFilters(l=>l.filter(f=>f.col!==c))}]:[]),'-',
+    {label:prefs.frozen===at+1?'Unfreeze columns':'Freeze up to here',disabled:at>2,run:()=>savePrefs({...prefs,frozen:prefs.frozen===at+1?0:at+1})},{label:'Hide column',disabled:cols.length<2,run:()=>savePrefs({...prefs,hidden:[...prefs.hidden,sheet.headers[c]]})},{label:'Reset layout',run:()=>savePrefs(NO_PREFS)}];
+  }
+  const off=readOnly,none=!a,multi=(targetsNow:number)=>targetsNow>1?' '+targetsNow+' rows':' row';
+  return [{label:'Copy',hint:'Ctrl C',disabled:none,run:()=>writeClip(false)},{label:'Cut',hint:'Ctrl X',disabled:off||none,run:()=>writeClip(true)},{label:'Paste values',hint:'Ctrl V',disabled:off,run:()=>void readClip({r:rect.r0,c:rect.c0})},'-',
+   {label:'Insert '+(rowTotal>1&&a?a.r1-a.r0+1+' rows':'row')+' above',disabled:off||none,run:()=>insert('above')},{label:'Insert '+(rowTotal>1&&a?a.r1-a.r0+1+' rows':'row')+' below',disabled:off||none,run:()=>insert('below')},{label:'Duplicate'+multi(nRows),hint:undefined,disabled:off||!nRows,run:duplicate},{label:'Delete'+multi(nRows),disabled:off||!nRows,run:remove},'-',
+   {label:'Clear cells',hint:'Del',disabled:off||none,run:()=>clear()},{label:'Fill down',hint:'Ctrl D',disabled:off||none,run:()=>fill('down')},{label:'Fill right',hint:'Ctrl R',disabled:off||none,run:()=>fill('right')},'-',
+   {label:'Trim spaces',disabled:off||none,run:()=>transform('trim','Trim')},{label:'UPPERCASE',disabled:off||none,run:()=>transform('upper','UPPERCASE')},{label:'lowercase',disabled:off||none,run:()=>transform('lower','lowercase')},{label:'Proper Case',disabled:off||none,run:()=>transform('proper','Proper Case')},{label:'Website to domain',disabled:off||none,run:()=>transform('domain','Website to domain')},
+   ...(contacts?['-' as const,{label:'Exclude'+multi(nRows),disabled:off||!targets().some(r=>!excluded.has(r)),run:()=>exclude(true)},{label:'Restore'+multi(nRows),disabled:off||!targets().some(r=>excluded.has(r)),run:()=>exclude(false)}]:[]),'-',{label:'Import rows from a file…',disabled:off,run:()=>file.current?.click()}];
+ };
+ const range=cellName({r:rect.r0,c:rect.c0})+(rect.r0===rect.r1&&rect.c0===rect.c1?'':' : '+cellName({r:rect.r1,c:rect.c1}));
+ const ruleCount=filters.length+(onlyFlagged?1:0);
+
+ return <section className={'cx-book'+(compact?' compact':'')+(embedded?' embedded':'')} aria-label={contacts?'Contact workbook':'Company workbook'} data-sheet-editor={kind}>
+  {head({importRows:()=>file.current?.click(),picked:checked.size?rows.filter(r=>checked.has(r)):null})}
+  <div className="cx-tools" role="toolbar" aria-label="Sheet tools">
+   <button type="button" aria-label="Collapse the toolbar" title="Collapse the toolbar" onClick={()=>setCompact(true)}>⌃</button>
+   <button type="button" disabled={readOnly} onClick={()=>insert(a&&rect.r0<rows.length-1?'below':'end')}>＋ Row</button>
+   <button type="button" disabled={readOnly} aria-expanded={panel==='paste'} onClick={()=>void readClip(null)}>Paste rows</button>
+   <button type="button" disabled={!past.length} title="Ctrl+Z" onClick={undo}>↶ Undo</button>
+   <button type="button" disabled={!future.length} title="Ctrl+Y" onClick={redo}>↷ Redo</button>
+   {lookup&&<button type="button" disabled={readOnly} data-lookup-open onClick={()=>setDialog('lookup')}>Lookup</button>}
+   <button type="button" aria-expanded={panel==='find'} title="Ctrl+F or Ctrl+H" onClick={()=>panel==='find'?setPanel(''):openFind()}>Find &amp; replace</button>
+   <button type="button" aria-expanded={panel==='dupes'} onClick={()=>{if(!dupCols.length){const at=sheet.headers.indexOf(contacts?'Email 1':'Website');if(at>=0)setDupCols([at])}toggle('dupes')}}>Duplicates</button>
+   <button type="button" disabled={readOnly||!nRows} title={checked.size?'Remove the ticked rows from this list':'Remove the selected rows from this list'} onClick={remove}>− {nRows>1?nRows+' rows':'Rows'}</button>
+   <button type="button" aria-haspopup="menu" aria-expanded={!!menu&&menu.col===undefined} onClick={e=>{const r=e.currentTarget.getBoundingClientRect();setMenu({x:r.left,y:r.bottom+4})}}>Edit ▾</button>
+   <button type="button" aria-haspopup="dialog" aria-pressed={ruleCount>0} onClick={()=>setDialog('filters')}>Filter{ruleCount?' · '+ruleCount:''} ▾</button>
+   {filtering&&<button type="button" onClick={clearFilters}>Clear filters</button>}
+   <button type="button" disabled={readOnly} title="Ctrl+S" onClick={onSave}>Save</button>
+   <button type="button" aria-pressed={onlyFlagged} title="Show only the rows that need a look" onClick={()=>setOnlyFlagged(f=>!f)}>Flags · {flags.size}</button>
+   <label className="sr-only" htmlFor={'cx-col-'+kind}>Search in</label><select id={'cx-col-'+kind} className="cx-push" value={queryCol} onChange={e=>setQueryCol(Number(e.target.value))}><option value={-1}>All columns</option>{order.map(c=><option key={c} value={c}>{name(c)}</option>)}</select>
+   <input type="search" aria-label="Search this list" placeholder="Search" value={query} onChange={e=>setQuery(e.target.value)}/>
   </div>
-  <input ref={fileRef} type="file" accept={ACCEPTED_CLEANER_FILES} className="hidden" aria-label="Import rows from XLSX or CSV" onChange={e=>void importFile(e.target.files?.[0])}/>
-  {panel==='filters'&&<div className="grid gap-2 rounded-xl border border-border p-2" aria-label="Column filters">
-   {filters.map((f,i)=><div key={i} className="flex flex-wrap items-end gap-2">
-    <label className="grid gap-1 text-xs">Column<select className={field} value={f.col} onChange={e=>setFilters(l=>l.map((x,j)=>j===i?{...x,col:Number(e.target.value)}:x))}>{order.map(c=><option key={c} value={c}>{headerName(c)}</option>)}</select></label>
-    <label className="grid gap-1 text-xs">Rule<select className={field} value={f.kind} onChange={e=>setFilters(l=>l.map((x,j)=>j===i?{...x,kind:e.target.value as ColumnFilter['kind']}:x))}><option value="contains">contains</option><option value="blank">is blank</option><option value="notblank">is not blank</option><option value="duplicate">is a duplicate</option></select></label>
-    {f.kind==='contains'&&<label className="grid gap-1 text-xs">Text<input className={field} value={f.value||''} onChange={e=>setFilters(l=>l.map((x,j)=>j===i?{...x,value:e.target.value}:x))}/></label>}
-    <button className={btn} type="button" onClick={()=>setFilters(l=>l.filter((_,j)=>j!==i))}>Remove</button>
-   </div>)}
-   <div className="flex gap-2"><button className={btn} type="button" onClick={addFilter}>＋ Add filter</button><span className="self-center text-[11px] text-muted-foreground">All filters apply together. Filtering never removes rows from the list.</span></div>
-  </div>}
-  {panel==='find'&&<div className="flex flex-wrap items-end gap-2 rounded-xl border border-border p-2">
-   <label className="grid gap-1 text-xs">Find<input ref={findRef} className={field+' w-40'} value={find} onChange={e=>{setFind(e.target.value);setQuery(e.target.value)}}/></label>
-   <label className="grid gap-1 text-xs">Replace with<input className={field+' w-40'} value={replace} onChange={e=>setReplace(e.target.value)}/></label>
-   <label className="grid gap-1 text-xs">In<select className={field} value={findCol} onChange={e=>setFindCol(e.target.value)}><option value="-1">All editable columns</option>{order.filter(editable).map(c=><option key={c} value={c}>{headerName(c)}</option>)}</select></label>
-   <button className={btn} type="button" disabled={!find} onClick={()=>{const r=findReplace(sheet,find,replace,Number(findCol));if(r.count)apply({sheet:guard(r.sheet),excluded},r.count+' match(es) replaced.');else setNote('No matches.')}}>Replace all</button>
-   <button className={btn} type="button" onClick={()=>{setPanel('');setQuery('')}}>Close</button>
-  </div>}
-  {panel==='dupes'&&<div className="flex flex-wrap items-end gap-2 rounded-xl border border-border p-2">
-   <button className={btn} type="button" disabled={!flags.duplicateEmail.length} onClick={()=>apply({sheet,excluded:new Set([...excluded,...flags.duplicateEmail])},flags.duplicateEmail.length+' duplicate email row(s) excluded.')}>Exclude duplicate emails ({flags.duplicateEmail.length})</button>
-   <label className="grid gap-1 text-xs">Or duplicates on these columns<select multiple className={field+' h-20'} value={dupCols.map(String)} onChange={e=>setDupCols([...e.target.selectedOptions].map(o=>Number(o.value)))}>{order.map(c=><option key={c} value={c}>{headerName(c)}</option>)}</select></label>
-   <button className={btn} type="button" disabled={!dupCols.length} onClick={()=>{const later=laterDuplicates(sheet,dupCols,excluded);if(later.length)apply({sheet,excluded:new Set([...excluded,...later])},later.length+' later duplicate row(s) excluded.');else setNote('No duplicates on those columns.')}}>Exclude later duplicates</button>
-  </div>}
-  {note&&<p role="status" className="text-xs">{note}</p>}
-  <CoeGrid sheet={sheet} excluded={excluded} rows={rows} order={cols} widths={widths} protectedCols={protectedCols} flagged={flagged}
-   onAction={onAction} onOrder={o=>setOrder([...o,...order.filter(c=>hidden.has(c))])} onWidth={(c,w)=>setWidths(x=>({...x,[c]:w}))}
-   onUndo={undo} onRedo={redo} onFind={()=>{setPanel('find');setTimeout(()=>findRef.current?.focus(),0)}} onSelection={setSelection} onSort={sortBy} sort={sort}/>
-  <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-xl border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground" role="status" aria-label="Sheet status">
-   <span>Rows <b className="text-foreground">{sheet.rows.length}</b></span><span>Visible <b className="text-foreground">{rows.length}</b></span><span>Kept <b className="text-foreground">{stats.kept}</b></span>
-   {stats.companies!=null&&<span>Companies <b className="text-foreground">{stats.companies}</b></span>}{stats.contacts!=null&&<span>Unique emails <b className="text-foreground">{stats.contacts}</b></span>}
-   <span>Duplicate emails <b className="text-foreground">{flags.duplicateEmail.length}</b></span><span>Flagged <b className="text-foreground">{flagged.size}</b></span>
-   {credits!=null&&<span>Seamless credits <b className="text-foreground">{credits}</b></span>}
-   {sel&&<span className="ml-auto">Selection {colLetter(selection!.c0)}{selection!.r0+1}:{colLetter(selection!.c1)}{selection!.r1+1} · {sel.cells} cell(s) · {sel.filled} filled{sel.numbers?' · sum '+sel.sum.toLocaleString():''}</span>}
+  <div className="cx-ranges" role="group" aria-label="Selected range">
+   <strong>{range}</strong>
+   <button type="button" disabled={!a} onClick={()=>writeClip(false)}>Copy</button><button type="button" disabled={readOnly||!a} onClick={()=>clear()}>Clear cells</button><button type="button" disabled={readOnly||!a} onClick={()=>fill('down')}>Fill selection ↓</button><button type="button" disabled={readOnly||!sheet.rows.length} onClick={tidy}>Clean text</button>
+   <span className="cx-hint">Drag or Shift+click to select · right-click for more</span>
   </div>
- </div>;
+  <div className="cx-ranges cx-fx">
+   <button type="button" aria-label={compact?'Show the toolbar':'Hide the toolbar'} aria-pressed={compact} title={compact?'Show the toolbar':'Hide the toolbar'} onClick={()=>setCompact(!compact)}>☰</button><strong aria-label="Active cell">{cellName(focus)}</strong><i aria-hidden="true">fx</i>
+   <input aria-label={'Value of '+cellName(focus)} value={bar} maxLength={500} disabled={readOnly||protectedCols.has(cols[focus.c])} onChange={e=>setBar(e.target.value)}
+    onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(bar!==value)editAt(focus,bar);grid.current?.select({r0:focus.r+1,c0:focus.c,r1:focus.r+1,c1:focus.c});grid.current?.focus()}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setBar(value);grid.current?.focus()}}} onBlur={()=>{if(bar!==value)editAt(focus,bar)}}/>
+   <button type="button" data-expand aria-pressed={expanded} title={expanded?'Back to the workspace (Esc)':'Use the whole window'} onClick={()=>expand(!expanded)}>{expanded?'↙ Exit':'⤢ Expand'}</button>
+  </div>
+  {panel==='find'&&<form className="cx-panelrow" aria-label="Find and replace" onSubmit={e=>{e.preventDefault();if(!find||readOnly)return;const r=findReplace(sheet,find,replace,findCol);if(r.count)apply({sheet:guard(r.sheet),excluded},plural(r.count,'match','matches')+' replaced.');else setNote('No matches.')}}>
+   <label>Find<input ref={findInput} className="cx-field" value={find} onChange={e=>{setFind(e.target.value);setQueryCol(findCol);setQuery(e.target.value)}}/></label><label>Replace with<input className="cx-field" value={replace} onChange={e=>setReplace(e.target.value)}/></label>
+   <label>In<select className="cx-field" value={findCol} onChange={e=>{setFindCol(Number(e.target.value));setQueryCol(Number(e.target.value))}}><option value={-1}>All columns</option>{order.filter(c=>!protectedCols.has(c)).map(c=><option key={c} value={c}>{name(c)}</option>)}</select></label>
+   <span className="cx-note">{find?plural(rows.length,'matching row'):''}</span><button className="cx-btn" type="submit" disabled={readOnly||!find}>Replace all</button><button className="cx-btn" type="button" onClick={()=>{setPanel('');setQuery('');setQueryCol(-1)}}>Close</button>
+  </form>}
+  {panel==='dupes'&&dupes&&<div className="cx-panelrow" role="group" aria-label="Duplicates">
+   <label>Same<select multiple size={3} className="cx-field" value={dupCols.map(String)} onChange={e=>{setMarked(null);setDupCols([...e.target.selectedOptions].map(o=>Number(o.value)))}}>{order.map(c=><option key={c} value={c}>{name(c)}</option>)}</select></label>
+   <span className="cx-note">{dupes.later.length?plural(dupes.later.length,'row')+' repeat an earlier row':'No duplicates on '+(dupCols.map(name).join(' + ')||'these columns')}</span>
+   <button className="cx-btn" type="button" aria-pressed={!!marked} disabled={!dupes.all.size} onClick={()=>setMarked(marked?null:dupes.all)}>{marked?'Stop highlighting':'Highlight'}</button>
+   {contacts&&<button className="cx-btn" type="button" disabled={readOnly||!dupes.later.length} onClick={()=>apply({sheet,excluded:new Set([...excluded,...dupes.later])},plural(dupes.later.length,'later duplicate')+' excluded.')}>Exclude later ones</button>}
+   <button className="cx-btn" type="button" disabled={readOnly||!dupes.later.length} onClick={()=>apply(deleteRows(state,new Set(dupes.later)),plural(dupes.later.length,'later duplicate')+' removed from this list. Ctrl+Z undoes it.',true)}>Remove later ones</button>
+   <button className="cx-btn" type="button" onClick={()=>toggle('dupes')}>Close</button>
+  </div>}
+  {panel==='paste'&&<form className="cx-panelrow" aria-label="Paste rows" onSubmit={e=>{e.preventDefault();pasteAt(pasted,null);setPasted('');setPanel('')}}>
+   <label style={{flex:1,minWidth:240}}>Paste rows from Excel, Google Sheets or ChatGPT. With a header row, columns are matched by name.<textarea className="cx-field" aria-label="Rows to paste" autoFocus rows={3} value={pasted} onChange={e=>setPasted(e.target.value)}/></label>
+   <button className="cx-btn primary" type="submit" disabled={!pasted.trim()}>Add rows</button><button className="cx-btn" type="button" onClick={()=>setPanel('')}>Close</button>
+  </form>}
+  {note&&<div className="cx-toast" role="status"><span>{note}</span><button type="button" className="cx-link" aria-label="Dismiss message" onClick={()=>setNote('')}>✕</button></div>}
+  <input ref={file} type="file" accept={ACCEPTED_CLEANER_FILES} hidden aria-label="Import rows from XLSX or CSV" onChange={e=>void importFile(e.target.files?.[0])}/>
+  <CoeGrid ref={grid} sheet={sheet} rows={rows} order={cols} widths={widths} frozen={prefs.frozen} extras={extras} excluded={excluded} flags={flags} duplicates={marked??undefined} checked={checked} protectedCols={protectedCols} readOnly={readOnly} ghost={!readOnly&&!filtering} sort={sort}
+   empty={filtering&&sheet.rows.length?<><span>No rows match. Filters never remove rows from the list.</span><button type="button" className="cx-btn" onClick={clearFilters}>Clear filters</button></>:empty}
+   onEdit={editAt} onClear={()=>clear()} onFill={fill} onCopy={copyText} onPaste={pasteAt} onCut={()=>clear('Cut')} onUndo={undo} onRedo={redo} onFind={openFind} onSave={onSave}
+   onSelection={(f,r)=>{setFocus(f);setRect(r)}} onMenu={(x,y)=>setMenu({x,y})} onColumnMenu={(col,x,y)=>setMenu({x,y,col})} onNote={setNote}
+   onOrder={o=>savePrefs({...prefs,order:[...o,...order.filter(c=>!o.includes(c))].map(c=>sheet.headers[c])})} onWidth={(c,w)=>savePrefs({...prefs,widths:{...prefs.widths,[sheet.headers[c]]:w}})}
+   onCheck={(list,on)=>setChecked(s=>{const n=new Set(s);for(const r of list)if(on)n.add(r);else n.delete(r);return n})}/>
+  <div className="cx-bottom">{tabs||<span/>}
+   <div className="cx-status" role="status" aria-label="Sheet status"><span><b>{filtering?rows.length.toLocaleString('en-IN')+' / ':''}{stats.total.toLocaleString('en-IN')}</b> rows</span>{checked.size>0&&<span><b>{checked.size}</b> selected</span>}{excluded.size>0&&<span><b>{excluded.size}</b> excluded</span>}{stats.domains!=null&&<span><b>{stats.domains}</b> domains</span>}{contacts&&stats.emails!=null&&<span><b>{stats.emails}</b> emails</span>}{sum&&sum.numbers>1&&<span>Sum <b>{sum.sum.toLocaleString('en-IN')}</b></span>}</div></div>
+  {foot}{side}
+  {menu&&<FloatingMenu x={menu.x} y={menu.y} items={menuItems()} label={menu.col===undefined?'Edit cells and rows':'Column '+name(menu.col)} onClose={()=>{setMenu(null);grid.current?.focus()}}/>}
+  {dialog==='lookup'&&lookup&&<LookupModal sheet={sheet} clientId={lookup.clientId} listId={lookup.listId} onClose={()=>setDialog('')} onApply={(next,message)=>apply({sheet:guard(next),excluded},message)}/>}
+  {dialog==='filters'&&<FiltersDialog order={order} name={name} filters={filters} hidden={hidden} headers={sheet.headers} frozen={prefs.frozen} onClose={()=>setDialog('')}
+   onApply={(f,h,z)=>{setFilters(f);savePrefs({...prefs,hidden:h,frozen:z});setDialog('')}} onReset={()=>{clearFilters();savePrefs(NO_PREFS);setDialog('')}}/>}
+ </section>;
+}
+
+function FiltersDialog({order,name,filters,hidden,headers,frozen,onApply,onReset,onClose}:{order:readonly number[];name:(c:number)=>string;filters:ColumnFilter[];hidden:ReadonlySet<string>;headers:readonly string[];frozen:number;onApply:(f:ColumnFilter[],hidden:string[],frozen:number)=>void;onReset:()=>void;onClose:()=>void}){
+ const [rules,setRules]=useState<ColumnFilter[]>(()=>filters.length?filters:[{col:order[0]??0,kind:'contains',value:''}]),[hide,setHide]=useState(()=>new Set(hidden)),[keep,setKeep]=useState(frozen);
+ const set=(i:number,x:Partial<ColumnFilter>)=>setRules(l=>l.map((r,n)=>n===i?{...r,...x}:r)),needs=(k:ColumnFilter['kind'])=>k==='contains'||k==='equals';
+ return <Dialog label="Filters and columns" title="Filters & columns" subtitle="Every filter must match. Filtering never removes rows from the list." onClose={onClose}>
+  <form onSubmit={e=>{e.preventDefault();onApply(rules.filter(r=>!needs(r.kind)||r.value?.trim()),[...hide],keep)}}>
+   <div style={{display:'grid',gap:7}}>{rules.map((r,i)=><div key={i} style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+    <select className="cx-field" aria-label={'Filter '+(i+1)+' column'} style={{flex:'1 1 150px'}} value={r.col} onChange={e=>set(i,{col:Number(e.target.value)})}>{order.map(c=><option key={c} value={c}>{name(c)}</option>)}</select>
+    <select className="cx-field" aria-label={'Filter '+(i+1)+' rule'} value={r.kind} onChange={e=>set(i,{kind:e.target.value as ColumnFilter['kind']})}>{RULES.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select>
+    {needs(r.kind)&&<input className="cx-field" aria-label={'Filter '+(i+1)+' value'} data-autofocus={i===rules.length-1?'':undefined} style={{flex:'1 1 120px'}} placeholder="Value" value={r.value||''} onChange={e=>set(i,{value:e.target.value})}/>}
+    <button type="button" className="cx-btn" aria-label={'Remove filter '+(i+1)} onClick={()=>setRules(l=>l.filter((_,n)=>n!==i))}>✕</button></div>)}</div>
+   <div style={{marginTop:8}}><button type="button" className="cx-btn" onClick={()=>setRules(l=>[...l,{col:order[0]??0,kind:'contains',value:''}])}>＋ Add filter</button></div>
+   <div className="cx-aside"><strong>Visible columns</strong><div style={{display:'flex',flexWrap:'wrap',gap:'7px 14px',marginTop:8}}>{order.map(c=><label key={c} style={{display:'flex',gap:6,alignItems:'center'}}><input type="checkbox" checked={!hide.has(headers[c])} onChange={e=>setHide(h=>{const n=new Set(h);if(e.target.checked)n.delete(headers[c]);else n.add(headers[c]);return n})}/>{name(c)}</label>)}</div>
+    <label style={{display:'flex',gap:7,alignItems:'center',marginTop:12}}>Keep in place while scrolling<select className="cx-field" value={keep} onChange={e=>setKeep(Number(e.target.value))}><option value={0}>Row numbers only</option><option value={1}>First column</option><option value={2}>First 2 columns</option><option value={3}>First 3 columns</option></select></label>
+    <p style={{marginTop:8,color:'var(--cx-muted)'}}>Drag a column header to move it. Drag its right edge to resize, or double-click the edge to fit. Your layout is remembered for you.</p></div>
+   <div className="cx-actions"><button type="button" className="cx-btn" onClick={onReset}>Reset filters &amp; layout</button><button type="submit" className="cx-btn primary" disabled={order.every(c=>hide.has(headers[c]))}>Apply</button></div>
+  </form>
+ </Dialog>;
 }
