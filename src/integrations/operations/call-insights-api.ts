@@ -76,6 +76,24 @@ export function focusOptions(role:ManagementRole,scope:Scope,name:(id:number)=>s
  }
 }
 
+type Person={user_id:number;display_name:string;role:string}
+/** The verified team for each day, unioned over the selection. Each day resolves on
+ * its own reporting lines, so an SDR who changed ATL inside the range stays in it,
+ * under their latest ATL. The viewer stays the root on days before they held the role. */
+export function rangeScope(membership:ReturnType<typeof datedMembership>,days:string[],role:ManagementRole,root:number,currentRoot?:Person){
+ const atls=new Set<number>(),sdrs=new Set<number>(),sdrAtl:Record<string,number>={},people=new Map<number,Person>()
+ let any=false
+ for(const day of days){
+  const d=membership.on(day),dayPeople=d.people.filter(p=>['SDR','ATL','TL'].includes(p.role)).map(p=>({user_id:p.user_id,display_name:p.display_name,role:p.role}))
+  if(currentRoot&&!dayPeople.some(p=>p.user_id===root))dayPeople.push(currentRoot)
+  for(const p of dayPeople)people.set(p.user_id,p)
+  const s=managementScope(dayPeople,d.lines as Line[],role,root)
+  if(!s)continue
+  any=true;s.atls.forEach(a=>atls.add(a));s.sdrs.forEach(x=>sdrs.add(x));Object.assign(sdrAtl,s.sdrAtl)
+ }
+ return {scope:any?{atls:[...atls],sdrs:[...sdrs],ids:[...new Set([root,...atls,...sdrs])],sdrAtl}:null,directory:[...people.values()]}
+}
+
 async function rateLimit(env:Pick<OtpEnv,'LYNX_ALLOCATION_RATE_LIMITER'|'LYNX_OTP_RATE_LIMITER'>,hash:string):Promise<Response|null>{
  const limiter=env.LYNX_ALLOCATION_RATE_LIMITER??env.LYNX_OTP_RATE_LIMITER
  if(!limiter)return fail('Call insights rate protection unavailable',503)
@@ -114,15 +132,10 @@ export async function handleCallInsights(request:Request,env:OtpEnv):Promise<Res
   if(actorRows.length!==1||!validId(actorRows[0].user_id))return fail('Verified employee required',403)
   const root=actorRows[0].user_id
   const person=(r:Row)=>({user_id:Number(r.user_id),display_name:String(r.display_name),role:String(r.role)})
-  // One day: the team on that day. A range: everyone on the team on any of its days.
   const membership=datedMembership(toDatedRoles(peopleResult.results as Row[]),toDatedLines(linesResult.results as Row[]),['SDR'])
-  const dated=days.length===1?membership.on(day):{people:membership.peopleForDays(days),lines:membership.linesForDays(days)}
-  const directory=dated.people.filter(p=>['SDR','ATL','TL'].includes(p.role)).map(p=>({user_id:p.user_id,display_name:p.display_name,role:p.role}))
   // The viewer is verified as of today; keep them as the root even on days before they held the role.
   const currentRoot=(currentResult.results as Row[]).map(person).find(p=>p.user_id===root)
-  if(currentRoot&&!directory.some(p=>p.user_id===root))directory.push(currentRoot)
-  const lines=dated.lines as Line[]
-  const scope=managementScope(directory,lines,verifiedRole,root)
+  const {scope,directory}=rangeScope(membership,days,verifiedRole,root,currentRoot)
   if(!scope)return fail('Verified SDR management scope unavailable',403)
   const name=(id:number)=>directory.find(p=>p.user_id===id)?.display_name??null
   const workspaces=(workspaceResult.results as Row[]).map(r=>({workspace_label:String(r.workspace_label),client_id:Number(r.client_id),client_name:String(r.client_name),atl_id:r.atl_id===null?null:Number(r.atl_id)})) as WorkspaceClient[]

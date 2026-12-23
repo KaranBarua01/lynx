@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
+import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
+import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {OWN_PHONE_CALL_CREDITS,ownPhoneCalls} from '../../features/prototype/sagi-own-phone-calls.ts'
 import {readFileSync} from 'node:fs'
-import {handleCallInsights,MAX_RANGE_DAYS,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
+import {handleCallInsights,MAX_RANGE_DAYS,rangeScope,resolveFocus,focusOptions,utcStamp,minuteSql,inboundSql,freshnessSql,workspaceSql,employeeSql,datedDirectorySql,datedHierarchySql,CALL_INSIGHTS_PATH} from './call-insights-api.ts'
 import {managementScope} from '../../features/prototype/story-sdr-management-model.ts'
 import {buildCallInsights,dayRange,ctDayOf,hourOfDayLabel,istHourOfDayKey,chicagoDayWindow,istClock,ctClock,istHourKey,istHourLabel,normalizeCallerName,employeeNameIndex,BURST_CALLS_PER_MINUTE} from '../../features/prototype/call-insights-model.ts'
 
@@ -342,4 +344,18 @@ test('a date range totals each US Central day and IST hour of day, with days act
 test('range queries need both from and to and never mix them with day',async()=>{
  for(const q of ['?from=2026-12-01','?to=2026-12-02','?day=2026-12-17&from=2026-12-01&to=2026-12-02','?from=2026-12-01&to=2026-12-02&from=2026-12-03'])assert.equal((await handleCallInsights(get(q),{})).status,400,q)
  assert.equal((await handleCallInsights(get('?from=2026-12-01&to=2026-12-07'),{})).status,401)
+})
+
+test('a range keeps an SDR who changed ATL inside it, under their latest ATL; single days are unchanged',()=>{
+ const sql=datedTeamDb();try{
+  const membershipFor=(from,to)=>datedMembership(toDatedRoles(sql.prepare(datedRolesSql).all(...periodBinds(from,to))),toDatedLines(sql.prepare(datedLinesSql).all(...periodBinds(from,to))),['SDR'])
+  const range=(from,to,role,root)=>rangeScope(membershipFor(from,to),dayRange(from,to),role,root).scope
+  const tl=range('2026-12-05','2026-12-15','TL',10)
+  assert.ok(tl.sdrs.includes(32),'mover stays in the TL range');assert.equal(tl.sdrAtl['32'],20,'latest ATL wins')
+  assert.ok(range('2026-12-05','2026-12-15','ATL',20).sdrs.includes(32),'new ATL sees the mover')
+  assert.ok(range('2026-12-05','2026-12-15','ATL',21).sdrs.includes(32),'old ATL keeps the mover for their days')
+  assert.ok(!range('2026-12-11','2026-12-15','ATL',21).sdrs.includes(32),'after the move only the new ATL has the mover')
+  for(const [day,root] of [['2026-12-09',21],['2026-12-09',20],['2026-12-17',20],['2026-12-21',20]])assert.deepEqual(range(day,day,'ATL',root).sdrs.sort(),teamOn(sql,day,'ATL',root).sdrs.sort(),day+' '+root)
+  assert.equal(range('2026-12-05','2026-12-15','ATL',99),null)
+ }finally{sql.close()}
 })
