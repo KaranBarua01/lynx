@@ -18,6 +18,8 @@ type Props={
 };
 const text=(v:Cell|undefined)=>String(v??'');
 const WIDE:Record<string,number>={Company:230,'Company Name':230,Website:170,Title:190,'Email 1':230,'Email 2':200,'LinkedIn URL':220,Source:104,Notes:260};
+/** On a narrower screen the columns up to the added ones shrink to stay in view, but not below this. */
+const SNUG=.62,LEAST:Record<string,number>={Source:92,'Contact Phone 1':116};
 
 /** The COE spreadsheet, shared by company lists and contact lists. It draws only the rows in
  * view, keeps headers and identification columns in place, and changes nothing itself: every
@@ -36,11 +38,14 @@ export const CoeGrid=forwardRef<GridHandle,Props>(function CoeGrid(p,ref){
 
  const {cols,lefts,total}=useMemo(()=>{
   const base=[...order.map(c=>({w:widths[c]??WIDE[sheet.headers[c]]??145,own:widths[c]!==undefined})),...extras.map(e=>({w:e.width,own:true}))];
+  // The added columns stand right after Source where a list has one, otherwise at the end.
+  const source=order.findIndex(c=>sheet.headers[c]==='Source'),at=source<0?order.length:Math.max(source+1,frozen),room=view.width-EDGE-1;
+  if(view.width&&extras.length&&source>=0){const lead=base.slice(0,at),fixed=[...lead.filter(b=>b.own),...base.slice(order.length)].reduce((n,b)=>n+b.w,0),wish=lead.reduce((n,b)=>n+(b.own?0:b.w),0),k=wish?Math.max(SNUG,(room-fixed)/wish):1;
+   if(k<1)lead.forEach((b,i)=>{if(!b.own)b.w=Math.max(LEAST[sheet.headers[order[i]]]||0,Math.floor(b.w*k))})}
   // A narrow list fills the sheet; a column the person sized keeps its size.
   const spare=view.width-EDGE-base.reduce((n,b)=>n+b.w,0),free=base.filter(b=>!b.own).length;
   const cols=base.map(b=>spare>0&&free&&!b.own?b.w+Math.floor(spare/free):b.w),lefts:number[]=[];let x=EDGE;
-  // The added columns stand right after Source where a list has one, otherwise at the end.
-  const source=order.findIndex(c=>sheet.headers[c]==='Source'),at=source<0?order.length:Math.max(source+1,frozen),seq=[...order.keys()];seq.splice(at,0,...extras.map((_,i)=>order.length+i));
+  const seq=[...order.keys()];seq.splice(at,0,...extras.map((_,i)=>order.length+i));
   for(const i of seq){lefts[i]=x;x+=cols[i]}
   return {cols,lefts,total:x};
  },[order,widths,sheet.headers,extras,view.width,frozen]);

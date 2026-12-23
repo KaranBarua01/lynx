@@ -191,13 +191,13 @@
 .cx-c.tick{padding:0;display:grid;place-items:center}
 .cx-c.tick input,.cx-check input,.cx-dialog input[type=checkbox]{accent-color:var(--cx-accent);width:15px;height:15px;cursor:pointer}
 .cx-h{position:absolute;top:0;height:100%;display:flex;align-items:center;background:var(--cx-soft);border-right:1px solid var(--cx-line);border-bottom:1px solid var(--cx-line);color:var(--cx-muted);font-size:12px;font-weight:650;min-width:0}
-.cx-h.mark{background:color-mix(in srgb,var(--cx-accent) 14%,var(--cx-soft));color:var(--cx-ink);box-shadow:inset 0 -2px 0 var(--cx-accent)}
+.cx-h.mark{background:color-mix(in srgb,var(--cx-accent) 8%,var(--cx-soft));color:var(--cx-ink);box-shadow:inset 0 -2px 0 var(--cx-accent)}
 .cx-h.drop{box-shadow:inset 2px 0 0 var(--cx-accent)}
-.cx-h button.pick{border:0;background:transparent;padding:0 10px;height:100%;min-width:0;flex:1;display:flex;align-items:center;gap:9px;font-size:12px;font-weight:650;color:inherit;text-align:left}
+.cx-h button.pick{border:0;background:transparent;padding:0 2px 0 8px;height:100%;min-width:0;flex:1;display:flex;align-items:center;gap:6px;font-size:12px;font-weight:650;color:inherit;text-align:left}
 .cx-h button.pick i{font:500 10px ui-monospace,monospace;opacity:.75}
 .cx-h button.pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cx-h button.open{border:0;background:transparent;color:inherit;font-size:9px;padding:0 9px 0 3px;height:100%;opacity:.7}.cx-h button.open:hover{opacity:1;color:var(--cx-accent)}
-.cx-h .grip{position:absolute;right:0;top:0;height:100%;width:7px;cursor:col-resize;z-index:4;touch-action:none}.cx-h .grip:hover{background:color-mix(in srgb,var(--cx-accent) 45%,transparent)}
+.cx-h button.open{border:0;background:transparent;color:inherit;font-size:9px;padding:0 8px 0 3px;height:100%;opacity:.7}.cx-h button.open:hover{opacity:1;color:var(--cx-accent)}
+.cx-h .grip{position:absolute;right:0;top:0;height:100%;width:6px;cursor:col-resize;z-index:4;touch-action:none}.cx-h .grip:hover{background:color-mix(in srgb,var(--cx-accent) 45%,transparent)}
 .cx-h.plain{padding:0 10px}.cx-h.num{justify-content:center;padding:0;width:44px}.cx-h.tick{justify-content:center;padding:0}
 .cx-celledit{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--cx-paper);color:var(--cx-ink);font-size:12px;font-weight:inherit;padding:0 10px;outline:2px solid var(--cx-accent)!important;outline-offset:-2px!important;user-select:text;-webkit-user-select:text}
 .cx-badge{font-size:10px;font-weight:600;border-radius:5px;padding:4px 7px;background:var(--cx-accent-soft);color:var(--cx-accent);line-height:1;display:inline-block;vertical-align:middle}
@@ -287,6 +287,7 @@
  .cx-workgrid{grid-template-columns:218px minmax(0,1fr);gap:12px}.cx-brief{padding-right:12px}
 }
 @media(min-width:781px){.cx-tools{flex-wrap:wrap}}
+@media(min-width:1200px) and (max-width:1560px){.embedded .cx-tools{gap:0;padding-inline:7px}.embedded .cx-tools :is(select,button:first-child){display:none}.embedded .cx-tools button{padding-inline:6px}.embedded .cx-tools input[type=search]{width:92px}}
 @media(max-width:1099px){.cx-research-page{height:calc(100dvh - var(--og-workspace-header-height,60px) - 150px)}}
 @media(max-width:950px){
  .cx-pick{flex-wrap:wrap}.cx-pick .cx-client,.cx-pick .cx-campaign,.cx-pick .cx-list{flex:1 1 40%;max-width:none}

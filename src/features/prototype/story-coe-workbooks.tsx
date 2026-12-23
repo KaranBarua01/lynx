@@ -91,8 +91,8 @@ export function ContactWorkbook({open,common,start,onStarted}:{open:OpenList<Con
  const at=findColumn(draft.sheet.headers,EMAIL_COLUMNS),emails=useMemo(()=>at<0?[]:draft.sheet.rows.map(r=>text(r[at]).toLowerCase()).filter(Boolean),[draft.sheet,at]);
  const facts=useFacts(record.clientId,emails),count=filledRows(draft.sheet)-draft.excluded.size,readOnly=!record.canEdit||record.archived;
  const extras:ExtraColumn[]=[
-  {id:'qbo',header:'QBO',width:122,cell:i=>{const f=facts.of(text(draft.sheet.rows[i]?.[at]).toLowerCase());return f&&f!=='clear'?<span className={'cx-badge '+FACT[f][1]}>{FACT[f][0]}</span>:f==='clear'?'—':''}},
-  {id:'details',header:'History',width:104,cell:i=><button type="button" className="cx-link" tabIndex={-1} onPointerDown={e=>e.stopPropagation()} onClick={()=>{setRow(i);setDialog('row')}}>Details ↗</button>}];
+  {id:'qbo',header:'QBO',width:108,cell:i=>{const f=facts.of(text(draft.sheet.rows[i]?.[at]).toLowerCase());return f&&f!=='clear'?<span className={'cx-badge '+FACT[f][1]}>{FACT[f][0]}</span>:f==='clear'?'—':''}},
+  {id:'details',header:'History',width:86,cell:i=><button type="button" className="cx-link" tabIndex={-1} onPointerDown={e=>e.stopPropagation()} onClick={()=>{setRow(i);setDialog('row')}}>Details ↗</button>}];
  const linked=draft.links.map(id=>({key:'c'+id,id,sheet:library.sheets.find(s=>s.sheetId===id)}));
  const state=clean.phase==='working'?['progress','Cleaning…']:clean.stale?['warn','Clean again']:record.status==='SUBMITTED'?['submitted','Submitted']:record.status==='CLEANED'?['cleaned','Cleaned']:['draft',CONTACT_LIST_STATUS_LABEL.draft],hasResult=clean.phase==='ready'||clean.phase==='saved';
  const mark=(d:WorkbookDialog,tools:EditorTools)=>()=>{picked.current=tools.picked;setDialog(d)};
@@ -103,7 +103,7 @@ export function ContactWorkbook({open,common,start,onStarted}:{open:OpenList<Con
    <button type="button" className="cx-btn" onClick={mark('export',tools)}>↓ Export</button>
    <button type="button" className="cx-btn primary" data-add-contacts-open disabled={readOnly} onClick={()=>setDialog('add')}>＋ Add contacts</button>
    <button type="button" className="cx-btn" disabled={!hasResult&&(readOnly||!count)} onClick={()=>setDialog('clean')}>{hasResult?'Cleaned result':'Clean'}</button>
-   <button type="button" className="cx-btn" disabled={readOnly||!count} onClick={mark('draft',tools)}>Task draft ↗</button>
+   {!common.embedded&&<button type="button" className="cx-btn" disabled={readOnly||!count} onClick={mark('draft',tools)}>Task draft ↗</button>}
    <button type="button" className="cx-btn" disabled={!count} onClick={()=>setDialog('reuse')}>Reuse</button>
   </div><Notice text={common.notice} onClose={()=>common.setNotice('')}/>{clean.error&&dialog!=='clean'&&<p role="alert" className="cx-alert" style={{margin:'0 12px 6px'}}>{clean.error}</p>}</>;
  const close=()=>setDialog('');
