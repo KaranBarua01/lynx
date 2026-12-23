@@ -13,7 +13,7 @@ const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nos
 const reply=(v:unknown,status=200)=>Response.json(v,{status,headers})
 const ROUTES:Record<string,'GET'|'POST'>={options:'GET',start:'POST',status:'GET',file:'GET',save:'POST','contacts/availability':'GET','contacts/start':'POST','contacts/status':'GET','contacts/confirm':'POST','contacts/cancel':'POST',
  'sheets/list':'GET','sheets/get':'GET','sheets/create':'POST','sheets/save':'POST','sheets/archive':'POST','sheets/restore':'POST',
- 'contact-lists/list':'GET','contact-lists/get':'GET','contact-lists/create':'POST','contact-lists/save':'POST','contact-lists/archive':'POST','contact-lists/restore':'POST','contact-lists/eligibility':'POST',
+ 'contact-lists/list':'GET','contact-lists/get':'GET','contact-lists/create':'POST','contact-lists/save':'POST','contact-lists/archive':'POST','contact-lists/restore':'POST','contact-lists/eligibility':'POST','contact-lists/submit':'POST',
  'data/access':'GET','data/upload':'POST','data/bridge/preview':'POST','data/bridge/apply':'POST','data/outreach/preview':'POST','data/outreach/apply':'POST','data/reuse/prepare':'POST','data/reuse/apply':'POST','data/file':'GET','data/job':'GET'}
 
 function sameOrigin(r:Request){

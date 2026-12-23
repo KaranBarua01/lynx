@@ -111,7 +111,7 @@ test('file checks, weekly delivery choice and pending list',()=>{
  assert.match(acceptedCleanerFile('a.pdf',10),/Use an/)
  assert.match(acceptedCleanerFile('a.csv',11*1024*1024),/10 MB/)
  const cycles=[{recordVersion:3,cycle:{cycleNumber:1,state:'COMPLETED',deliveries:[]}},{recordVersion:7,cycle:{cycleNumber:2,state:'ACTIVE',deliveries:[{id:'w3',week:3,status:'PENDING'},{id:'w1',week:1,status:'COMPLETED'},{id:'w2',week:2,status:'IN_PROGRESS'}]}}]
- assert.deepEqual(pickDelivery(cycles),{cycleNumber:2,expectedVersion:7,deliveryId:'w2'})
+ assert.deepEqual(pickDelivery(cycles),{cycleNumber:2,expectedVersion:7,deliveryId:'w2',week:2})
  cycles[1].cycle.deliveries.forEach(d=>{d.status='COMPLETED'})
  assert.equal(pickDelivery(cycles).deliveryId,'w3','all done: extra sheet on the latest week')
  assert.equal(pickDelivery([{recordVersion:1,cycle:{cycleNumber:1,state:'CANCELLED',deliveries:[]}}]),null)
@@ -306,6 +306,8 @@ test('contact list routes: strict parameters, same-origin JSON writes, COE or Su
  assert.equal(coeCleanerUpstreamPath('contact-lists/get',new URLSearchParams({id:'7'})),'/v1/coe/lynx-contact-lists/get?id=7')
  assert.equal(coeCleanerUpstreamPath('contact-lists/get',new URLSearchParams({id:'0'})),null)
  assert.equal(coeCleanerUpstreamPath('contact-lists/delete',new URLSearchParams()),null)
+ assert.equal(coeCleanerUpstreamPath('contact-lists/submit',new URLSearchParams()),'/v1/coe/lynx-contact-lists/submit')
+ assert.equal((await handleCoeCleaner(new Request(url('contact-lists/submit'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
  for(const a of ['confirm','cancel']){assert.equal(coeCleanerUpstreamPath('contacts/'+a,new URLSearchParams()),'/v1/coe/lynx-contacts/'+a);assert.equal(coeCleanerUpstreamPath('contacts/'+a,new URLSearchParams({job:'x'})),null)}
  assert.equal((await handleCoeCleaner(new Request(url('contacts/confirm'),{method:'POST',body:'{}',headers:{Origin:'https://evil.example',Cookie:COOKIE,'Content-Type':'application/json'}}),env())).status,403)
  assert.equal(coeCleanerUpstreamPath('contact-lists/eligibility',new URLSearchParams()),'/v1/coe/lynx-contact-lists/eligibility')

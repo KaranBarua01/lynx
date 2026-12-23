@@ -123,13 +123,13 @@ export function setCell(sheet:Sheet,row:number,column:number,value:string):Sheet
 type ScheduleCycle={cycleNumber:number;state:string;deliveries:{id:string;week:number;status:string}[]}
 /** The weekly delivery a new workbook belongs to: the earliest open week of the
  * active cycle, otherwise the latest non-cancelled week as an extra sheet. */
-export function pickDelivery(cycles:{cycle:ScheduleCycle;recordVersion:number}[]):{cycleNumber:number;expectedVersion:number;deliveryId:string}|null{
+export function pickDelivery(cycles:{cycle:ScheduleCycle;recordVersion:number}[]):{cycleNumber:number;expectedVersion:number;deliveryId:string;week:number}|null{
  const entry=[...cycles].reverse().find(c=>c.cycle.state==='ACTIVE')
  if(!entry)return null
  const weeks=[...entry.cycle.deliveries].sort((a,b)=>a.week-b.week)
  const open=weeks.find(d=>d.status!=='COMPLETED'&&d.status!=='CANCELLED')
  const target=open||[...weeks].reverse().find(d=>d.status!=='CANCELLED')
- return target?{cycleNumber:entry.cycle.cycleNumber,expectedVersion:entry.recordVersion,deliveryId:target.id}:null
+ return target?{cycleNumber:entry.cycle.cycleNumber,expectedVersion:entry.recordVersion,deliveryId:target.id,week:target.week}:null
 }
 
 /** Pending task completions survive a closed tab: the import finishes in CHUCK later. */
@@ -276,7 +276,9 @@ export function contactsKey(headers:readonly string[],rows:readonly Cell[][],exc
 
 export type ContactListStatus='draft'|'cleaned'|'submitted'|'archived'
 export type ContactListSummary={listId:number;name:string;clientId:number;clientName:string;campaignId:string|null;deliveryId:string|null;status:ContactListStatus;contactCount:number;companyCount:number;sourceCompanyListIds:number[];prospectedBy:string;version:number;cleanedWorkbookId:number|null;createdAt:string;updatedAt:string}
-export type ContactList={listId:number;version:number;name:string;clientId:number;clientName:string;campaignId:string|null;deliveryId:string|null;status:'DRAFT'|'CLEANED'|'SUBMITTED';archived:boolean;headers:string[];rows:Cell[][];excluded:number[];sourceCompanyListIds:number[];companyIds:number[];companyCount:number;cleanedWorkbookId:number|null;creditsUsed?:number|null;splitFromSheetId?:number;createdBy:{name:string};updatedBy:{name:string};createdAt:string;updatedAt:string;history:{at:string;by:string;action:string;fields?:string[]}[];canEdit:boolean}
+export type ContactListClean={jobId:string;rowsKey:string;at:string;by:string;summary:{callRows:number;emailRows:number;workbookFileName:string;csvFileName:string;tag:string}}
+export type ContactListSubmission={state:'SUBMITTING'|'SUBMITTED';jobId:string;at:string;by:string;deliveryId:string|null;campaignId:string|null;workbookFileName:string;csvFileName:string;submittedAt?:string}
+export type ContactList={listId:number;version:number;name:string;clientId:number;clientName:string;campaignId:string|null;deliveryId:string|null;status:'DRAFT'|'CLEANED'|'SUBMITTED';cleaned?:ContactListClean|null;cleanedCurrent?:boolean;submission?:ContactListSubmission|null;archived:boolean;headers:string[];rows:Cell[][];excluded:number[];sourceCompanyListIds:number[];companyIds:number[];companyCount:number;cleanedWorkbookId:number|null;creditsUsed?:number|null;splitFromSheetId?:number;createdBy:{name:string};updatedBy:{name:string};createdAt:string;updatedAt:string;history:{at:string;by:string;action:string;fields?:string[]}[];canEdit:boolean}
 export const CONTACT_LIST_STATUS_LABEL:Record<ContactListStatus,string>={draft:'Draft',cleaned:'Cleaned',submitted:'Submitted',archived:'Archived'}
 /** Company list id → the contact lists made from it, from one contact-list listing. */
 export function linkedContactLists(lists:readonly ContactListSummary[]):Map<number,ContactListSummary[]>{
