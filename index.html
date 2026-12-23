@@ -3,6 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+      // While a release rolls out, the app's scripts can briefly be missing or arrive as HTML,
+      // which leaves a blank page. Reload once for that. App errors never have a script as target.
+      // The record is shared with src/features/lynx-og/page-file-reload.ts, so neither can loop.
+      addEventListener('error', function (event) {
+        var script = event.target
+        if (!script || script.tagName !== 'SCRIPT' || script.type !== 'module' || !script.src || !navigator.onLine) return
+        try {
+          var key = 'lynx-page-file-reload', now = Date.now(), saved = JSON.parse(sessionStorage.getItem(key))
+          if (saved && (saved.files.indexOf(script.src) !== -1 || now - saved.at < 60000)) return
+          var next = JSON.stringify({ at: now, files: (saved ? saved.files : []).concat(script.src).slice(-20) })
+          sessionStorage.setItem(key, next)
+          if (sessionStorage.getItem(key) === next) setTimeout(function () { location.reload() }, 2000)
+        } catch (_) {}
+      }, true)
+    </script>
     <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#151c33" />
     <meta name="robots" content="noindex, nofollow" />
