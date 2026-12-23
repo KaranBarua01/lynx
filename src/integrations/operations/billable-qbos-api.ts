@@ -1,4 +1,4 @@
-import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,type OtpEnv} from '../lynx-otp/gateway.ts'
+import {currentLynxOrgRole,currentLynxInsightsSession,currentLynxPreviewOwner,currentLynxCampaignSuperAdmin,type OtpEnv} from '../lynx-otp/gateway.ts'
 import type {ManagementRole} from '../../features/prototype/story-sdr-management-model.ts'
 import {actorSql} from './call-allocation-api.ts'
 import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts'
@@ -7,7 +7,7 @@ import {ctToday,qboSafe,qboOwnerSql,qboOwnerJoins} from './prototype.ts'
 import {meetingOutcomeSql,needsReschedulingSql} from './meeting-outcome-sql.ts'
 import {researchClientScope,allCoeClientsScope} from './campaign-research.ts'
 import {dayRange} from '../../features/prototype/call-insights-model.ts'
-import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toAwaiting,toRecord,validMonth,billingDate,type CandidateRow} from '../../features/prototype/billable-qbos-model.ts'
+import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toRecord,toWaiting,validMonth,billingDate,type CandidateRow,type Contact,type WaitingKind} from '../../features/prototype/billable-qbos-model.ts'
 
 export const BILLABLE_QBOS_PATH='/api/lynx-billable-qbos'
 type Row=Record<string,unknown>
@@ -18,17 +18,21 @@ const validId=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger
 const meetingDay="substr(coalesce(nullif(q.meeting_datetime_ct,''),q.actual_date),1,10)"
 const current="NOT EXISTS(SELECT 1 FROM qbo_admin_archives ar WHERE ar.record_id=q.id AND ar.restored_at IS NULL)"
 /** NDA/RFQ achieved in the month, and Meetings billing in the month whatever their outcome
- * (so past meetings still awaiting an outcome can be counted). Explicit columns only:
- * prospect names, emails, phone numbers, notes and recordings are never selected. */
+ * (so meetings still waiting for something can be listed). Explicit columns only: prospect
+ * email and phone come from `contactSql`, by role; notes and recordings are never read. */
 export const candidateSql=(basis:'meeting'|'achievement'=MEETING_SHOW_MONTH)=>"SELECT x.*,su.display_name sdr_name FROM (SELECT CAST(q.id AS TEXT) id,q.qbo type,q.client_id,"+
  "coalesce(nullif(trim(c.display_name),''),q.account,'Unresolved client') client_name,coalesce(q.company_name,'') company,q.achievement_date,"+
  "CASE WHEN q.qbo='Meeting' THEN "+meetingDay+" END meeting_date,CASE WHEN q.qbo='Meeting' THEN "+meetingOutcomeSql+" END outcome,"+
  "CASE WHEN q.qbo='Meeting' THEN "+needsReschedulingSql+" ELSE 0 END client_absent,"+
  // A Meeting edited into an NDA/RFQ keeps its Meeting journey row (qbo_activity takes Meetings only).
  "CASE WHEN q.qbo<>'Meeting' AND (a.response_id IS NOT NULL OR EXISTS(SELECT 1 FROM qbo_admin_field_overrides o WHERE o.record_id=q.id AND o.field_name='qbo' AND o.active=1)) THEN 1 ELSE 0 END converted,"+
- "q.is_approved,"+qboOwnerSql+" sdr_user_id FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id LEFT JOIN client_registry c ON c.client_id=q.client_id"+qboOwnerJoins+
+ "q.is_approved,lower(trim(coalesce(q.approved,''))) approved_raw,coalesce(q.prospect_name,'') prospect,coalesce(q.job_title,'') job_title,q.booked_date,"+
+ "CASE WHEN q.qbo='Meeting' THEN substr(q.meeting_datetime_ct,12,5) END meeting_time,q.source channel,coalesce(nullif(trim(q.atl),''),'') atl_name,"+qboOwnerSql+" sdr_user_id FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id LEFT JOIN client_registry c ON c.client_id=q.client_id"+qboOwnerJoins+
  " WHERE "+qboSafe+" AND "+current+" AND ((q.qbo IN ('NDA','RFQ') AND q.achievement_date BETWEEN ? AND ?) OR (q.qbo='Meeting' AND "+(basis==='meeting'?meetingDay:'q.achievement_date')+" BETWEEN ? AND ?))) x "+
  "LEFT JOIN user_registry su ON su.user_id=x.sdr_user_id ORDER BY x.id"
+/** Prospect email and phone for given QBO IDs; requested only for roles allowed to see them. */
+export const contactSql="SELECT CAST(q.id AS TEXT) id,q.prospect_email email,q.phone_number phone FROM qbo_records q WHERE q.id IN (SELECT value FROM json_each(?))"
+const viewerNameSql="SELECT i.display_name FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) WHERE s.token_hash=?"
 export const coeActorSql="SELECT u.user_id FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) JOIN user_registry u ON u.slack_member_id=i.slack_member_id JOIN org_people p ON p.member_id=i.slack_member_id "+
  "WHERE s.token_hash=? AND s.revoked_ms IS NULL AND i.active=1 AND i.verified_at_utc IS NOT NULL AND p.active=1 AND p.role=? AND p.team='COE' AND u.operational_active=1 AND u.primary_role_code=? AND u.operational_team='COE'"
 const clientAtlSql="SELECT client_id,user_id FROM v_client_team_assignment_rows WHERE responsibility='ATL' AND effective_to_utc IS NULL AND coalesce(evidence_status,'')<>'CONFLICT_REVIEW'"
@@ -58,11 +62,13 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
   const [role,hash]=await Promise.all([currentLynxOrgRole(request,env),currentLynxInsightsSession(request,env)])
   if(!hash||!role)return fail('Verified LYNX login required',401)
   const preview=params.get('preview'),managerParam=params.get('manager')
-  let viewer=viewers[role],owner:{id:string;name:string}|null=null
+  let viewer=viewers[role]
   if(preview!==null){
-   // ATL and TL previews name the manager to view as; the COE preview covers every COE-assigned client, so it takes none.
-   const shape=preview==='COE'?managerParam===null:(preview==='ATL'||preview==='TL')&&!!managerParam&&validId(Number(managerParam))
-   if(!shape||!(owner=await currentLynxPreviewOwner(request,env)))return fail('Verified owner preview required',403)
+   // ATL and TL previews name the manager to view as and are owner-only. The COE preview covers every
+   // COE-assigned client, takes no manager, and is open to either approved Super Admin (Karan, 23 Dec, decision 9).
+   if(preview==='COE'){
+    if(managerParam!==null||!await currentLynxCampaignSuperAdmin(request,env))return fail('Verified Super Admin preview required',403)
+   }else if(preview!=='ATL'&&preview!=='TL'||!managerParam||!validId(Number(managerParam))||!await currentLynxPreviewOwner(request,env))return fail('Verified owner preview required',403)
    viewer=preview==='COE'?viewers.coe_tl:viewers[preview.toLowerCase()]
   }else if(managerParam!==null||!viewer)return fail('Verified SDR, SDR ATL, SDR TL or COE role required for this view',403)
   if(!env.injcoedb)return fail('QBO data unavailable',503)
@@ -106,11 +112,20 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
    }
   }
   const scoped=rows.filter(inScope),billable=scoped.filter(r=>classify(r,today)==='billable')
-  const records=billable.map(r=>toRecord(r)).sort((a,b)=>b.billableDate.localeCompare(a.billableDate)||a.client.localeCompare(b.client)||a.id.localeCompare(b.id))
-  const awaiting=scoped.filter(r=>classify(r,today)==='awaiting').map(toAwaiting).sort((a,b)=>a.meetingDate.localeCompare(b.meetingDate)||a.id.localeCompare(b.id))
-  const name=coePreview?{display_name:owner?.name??null}:await db.prepare(nameSql).bind(root).first<Row>()
+  stage='details'
+  const waitingRows=scoped.map(r=>[r,classify(r,today)] as const).filter((x):x is readonly [CandidateRow,WaitingKind]=>x[1]!==null&&x[1]!=='billable')
+  // Email and phone: the SDR's own QBOs, and their ATL and TL; never COE.
+  const contacts=new Map<string,Contact>()
+  if(!coe&&billable.length+waitingRows.length){
+   const r=await db.prepare(contactSql).bind(JSON.stringify([...billable.map(x=>Number(x.id)),...waitingRows.map(([x])=>Number(x.id))])).all<Row>()
+   if(r.success)for(const c of r.results)contacts.set(String(c.id),{email:typeof c.email==='string'&&c.email.trim()?c.email.trim():null,phone:typeof c.phone==='string'&&c.phone.trim()?c.phone.trim():null})
+  }
+  const records=billable.map(r=>toRecord(r,undefined,contacts.get(r.id))).sort((a,b)=>b.billableDate.localeCompare(a.billableDate)||a.client.localeCompare(b.client)||a.id.localeCompare(b.id))
+  const waiting=waitingRows.map(([r,kind])=>toWaiting(r,kind,contacts.get(r.id))).sort((a,b)=>a.meetingDate.localeCompare(b.meetingDate)||a.id.localeCompare(b.id))
+  const waitingBy=Object.fromEntries((['held','upcoming','approval','rescheduled'] as const).map(k=>[k,waiting.filter(w=>w.kind===k).length]))
+  const name=await db.prepare(coePreview?viewerNameSql:nameSql).bind(coePreview?hash:root).first<Row>()
   return reply({ok:true,schema:BILLABLE_SCHEMA,role:coePreview?'COE':viewer.role,preview:preview!==null,root:{id:root,name:typeof name?.display_name==='string'?name.display_name:null},
    month,from,to,today,partialMonth:to>=today,basis:MEETING_SHOW_MONTH,scope:scopeLabel[viewer.kind],
-   awaiting:awaiting.length,awaitingMeetings:awaiting,records,...summarize(records)})
+   contactsShown:!coe,awaiting:waiting.length,waitingBy,waiting,records,...summarize(records)})
  }catch(e){logFailure(stage,e);return fail('QBO data unavailable. Nothing was inferred.',503)}
 }

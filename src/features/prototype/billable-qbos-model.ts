@@ -13,10 +13,17 @@ export const FIRST_BILLABLE_MONTH='2024-11'
 export type BillableType='Meeting'|'NDA'|'RFQ'
 /** One row from the candidate query: NDA/RFQ achieved in the month, or a Meeting whose
  * billing date (per `MEETING_SHOW_MONTH`) falls in the month, whatever its outcome. */
-export type CandidateRow={id:string;type:string;client_id:number|null;client_name:string;company:string;achievement_date:string|null;meeting_date:string|null;outcome:string|null;client_absent:number;converted:number;is_approved:number|null;sdr_user_id:number|null;sdr_name:string|null}
-export type BillableRecord={id:string;type:BillableType;clientId:number|null;client:string;company:string;sdrId:number|null;sdr:string|null;billableDate:string;meetingDate:string|null;achievementDate:string|null;converted:boolean;clientAbsent:boolean;reason:string}
-/** An approved meeting that has happened with no outcome recorded: listed, never billed. */
-export type AwaitingMeeting={id:string;clientId:number|null;client:string;company:string;sdrId:number|null;sdr:string|null;meetingDate:string}
+export type CandidateRow={id:string;type:string;client_id:number|null;client_name:string;company:string;achievement_date:string|null;meeting_date:string|null;outcome:string|null;client_absent:number;converted:number;is_approved:number|null;sdr_user_id:number|null;sdr_name:string|null;
+ prospect?:string|null;job_title?:string|null;booked_date?:string|null;meeting_time?:string|null;channel?:string|null;approved_raw?:string|null;atl_name?:string|null}
+/** Prospect email and phone: only for the SDR's own QBOs and their ATL and TL, read separately by ID. */
+export type Contact={email:string|null;phone:string|null}
+/** QBO and prospect details shown on both tables. */
+export type QboDetails={prospect:string;jobTitle:string;email:string|null;phone:string|null;bookedDate:string|null;meetingTime:string|null;channel:string;approval:'Approved'|'Rejected'|'Pending';atl:string}
+export type BillableRecord={id:string;type:BillableType;clientId:number|null;client:string;company:string;sdrId:number|null;sdr:string|null;billableDate:string;meetingDate:string|null;achievementDate:string|null;converted:boolean;clientAbsent:boolean;reason:string}&QboDetails
+/** What a Meeting this month is still waiting for before it can bill; never billed until then. */
+export type WaitingKind='held'|'upcoming'|'approval'|'rescheduled'
+export type WaitingQbo={id:string;clientId:number|null;client:string;company:string;sdrId:number|null;sdr:string|null;meetingDate:string;kind:WaitingKind;waitingFor:string}&QboDetails
+export const WAITING_LABELS:Record<WaitingKind,string>={held:'Meeting held, outcome not recorded',upcoming:'Meeting coming up',approval:'Awaiting ATL/TL approval',rescheduled:'Rescheduled'}
 export type Counts={meetings:number;ndas:number;rfqs:number;total:number}
 export type BillableSummary={totals:Counts;byClient:(Counts&{key:string;clientId:number|null;client:string})[];bySdr:(Counts&{key:string;sdrId:number|null;sdr:string})[]}
 
@@ -31,14 +38,18 @@ export const shiftMonth=(month:string,n:number)=>{const [y,m]=month.split('-').m
 export function billingDate(r:Pick<CandidateRow,'type'|'achievement_date'|'meeting_date'>,basis=MEETING_SHOW_MONTH){
  return r.type==='Meeting'&&basis==='meeting'?r.meeting_date:r.achievement_date
 }
-/** 'billable', 'awaiting' (an approved meeting that has happened with no recorded
- * outcome yet; never billed, never zero) or null. */
-export function classify(r:CandidateRow,today:string):'billable'|'awaiting'|null{
+/** 'billable', what a Meeting is still waiting for, or null when it cannot bill
+ * (No Show, cancelled, declined or rejected). */
+export function classify(r:CandidateRow,today:string):'billable'|WaitingKind|null{
  if(r.type==='NDA'||r.type==='RFQ')return 'billable'
  if(r.type!=='Meeting')return null
  if(r.outcome==='Show')return 'billable'
- return r.outcome==='Pending / other'&&r.is_approved===1&&!!r.meeting_date&&r.meeting_date<=today?'awaiting':null
+ if(r.outcome==='No Show'||r.outcome==='Cancelled'||r.outcome==='Declined'||approvalOf(r)==='Rejected')return null
+ if(r.outcome==='Rescheduled')return 'rescheduled'
+ if(r.is_approved!==1)return 'approval'
+ return r.meeting_date&&r.meeting_date<=today?'held':'upcoming'
 }
+export const approvalOf=(r:Pick<CandidateRow,'is_approved'|'approved_raw'>):QboDetails['approval']=>r.is_approved===1?'Approved':['no','rejected'].includes(String(r.approved_raw??'').trim().toLowerCase())?'Rejected':'Pending'
 const reasonDay=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'})
 const asDay=(d:string|null)=>d?reasonDay.format(new Date(d+'T12:00:00Z')):'an unrecorded date'
 /** Why a record is billable, in words, from the same fields that decide it. */
@@ -46,12 +57,20 @@ export function billableReason(r:Pick<CandidateRow,'type'|'achievement_date'|'me
  if(r.type==='Meeting')return 'Prospect showed at the meeting on '+asDay(r.meeting_date)+(r.client_absent===1?' (client absent)':'')+(basis==='achievement'?'; billed by achievement date '+asDay(r.achievement_date):'')
  return r.type+' achieved on '+asDay(r.achievement_date)+(r.converted===1?', changed from a Meeting':'')
 }
-export function toAwaiting(r:CandidateRow):AwaitingMeeting{
- return {id:r.id,clientId:r.client_id,client:r.client_name,company:r.company,sdrId:r.sdr_user_id,sdr:r.sdr_user_id===null?null:r.sdr_name,meetingDate:r.meeting_date??''}
+const channelOf=(c:string|null|undefined)=>{const v=String(c??'').trim().toLowerCase();return v==='call'?'Call':v==='email'?'Email':v?String(c).trim():'Not recorded'}
+export function details(r:CandidateRow,contact?:Contact):QboDetails{
+ return {prospect:r.prospect??'',jobTitle:r.job_title??'',email:contact?.email??null,phone:contact?.phone??null,bookedDate:r.booked_date??null,meetingTime:r.meeting_time??null,channel:channelOf(r.channel),approval:approvalOf(r),atl:r.atl_name??''}
 }
-export function toRecord(r:CandidateRow,basis=MEETING_SHOW_MONTH):BillableRecord{
+export function waitingFor(kind:WaitingKind,r:Pick<CandidateRow,'meeting_date'>){
+ const when=asDay(r.meeting_date)
+ return {held:'Meeting held on '+when+'; waiting for the PM to record Show or No Show',upcoming:'Meeting on '+when+'; waiting for it to happen',approval:'Waiting for ATL/TL approval; meeting on '+when,rescheduled:'Rescheduled; waiting for the new meeting (last date '+when+')'}[kind]
+}
+export function toWaiting(r:CandidateRow,kind:WaitingKind,contact?:Contact):WaitingQbo{
+ return {id:r.id,clientId:r.client_id,client:r.client_name,company:r.company,sdrId:r.sdr_user_id,sdr:r.sdr_user_id===null?null:r.sdr_name,meetingDate:r.meeting_date??'',kind,waitingFor:waitingFor(kind,r),...details(r,contact)}
+}
+export function toRecord(r:CandidateRow,basis=MEETING_SHOW_MONTH,contact?:Contact):BillableRecord{
  return {id:r.id,type:r.type as BillableType,clientId:r.client_id,client:r.client_name,company:r.company,sdrId:r.sdr_user_id,sdr:r.sdr_user_id===null?null:r.sdr_name,
-  billableDate:billingDate(r,basis)??'',meetingDate:r.meeting_date,achievementDate:r.achievement_date,converted:r.converted===1,clientAbsent:r.type==='Meeting'&&r.client_absent===1,reason:billableReason(r,basis)}
+  billableDate:billingDate(r,basis)??'',meetingDate:r.meeting_date,achievementDate:r.achievement_date,converted:r.converted===1,clientAbsent:r.type==='Meeting'&&r.client_absent===1,reason:billableReason(r,basis),...details(r,contact)}
 }
 
 const zero=():Counts=>({meetings:0,ndas:0,rfqs:0,total:0})
