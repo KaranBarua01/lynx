@@ -15,6 +15,7 @@ import {ResizableCanvas} from './resizable-canvas';
 import {campaignIdFromQuery,storyCampaignHref} from './story-client-workspace-model';
 import {canUseCoeWorkspace,isCoeWorkspaceRole} from './story-paths';
 import {briefOf,shortDate} from './story-coe-brief';
+import {BillableQbos} from './billable-qbos';
 import {StoryCoeCleaner} from './story-coe-cleaner';
 import {CampaignUpdates} from './story-coe-clean';
 import {StoryCoeData} from './story-coe-data';
@@ -219,13 +220,15 @@ function CampaignRegister({base,cards,revision,onOpen,onHome}:{base:ResearchRegi
  </section>;
 }
 
-type Mode='work'|'research'|'campaigns'|'team'|'cleaner'|'data';
+type Mode='work'|'research'|'campaigns'|'team'|'billable'|'cleaner'|'data';
 const LINKS=[['/story/work/coe-delivery','Delivery & Accounts'],['/story/work/coe-intelligence','COE Intelligence'],['/DomainEngine','Domain Engine']] as const;
 function CoeNav({mode,team,data,onMode,onManage,onLeave,right}:{mode:Mode;team:boolean;data:boolean;onMode:(m:Mode)=>void;onManage:()=>void;/** Resolves false when unsaved work should keep the person here. */onLeave:()=>Promise<boolean>;right:ReactNode}){
- const [more,setMore]=useState(false),box=useRef<HTMLDivElement>(null),navigate=useNavigate();
+ const [more,setMore]=useState(false),box=useRef<HTMLDivElement>(null),tabs=useRef<HTMLDivElement>(null),navigate=useNavigate();
+ // On a phone the tabs scroll sideways; keep the open one in view without moving the page.
+ useEffect(()=>{const bar=tabs.current,on=bar?.querySelector('[aria-current=page]');if(!bar||!on)return;const a=bar.getBoundingClientRect(),b=on.getBoundingClientRect();if(b.right>a.right)bar.scrollLeft+=b.right-a.right;else if(b.left<a.left)bar.scrollLeft-=a.left-b.left},[mode]);
  useEffect(()=>{if(!more)return;const away=(e:PointerEvent)=>{if(!box.current?.contains(e.target as Node))setMore(false)},esc=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMore(false);box.current?.querySelector('button')?.focus()}};document.addEventListener('pointerdown',away);document.addEventListener('keydown',esc);return()=>{document.removeEventListener('pointerdown',away);document.removeEventListener('keydown',esc)}},[more]);
  const tab=(m:Mode,label:string)=><button key={m} type="button" className="cx-tab" aria-current={mode===m?'page':undefined} onClick={()=>onMode(m)}>{label}</button>,item=(label:string,run:()=>void)=><button type="button" onClick={()=>{setMore(false);run()}}>{label}</button>;
- return <nav className="cx-nav" aria-label="COE workspace sections"><div className="cx-nav-main">{tab('work','My Work')}{tab('research','Research')}{tab('campaigns','Campaigns')}{team&&tab('team','Team')}</div>
+ return <nav className="cx-nav" aria-label="COE workspace sections"><div className="cx-nav-main" ref={tabs}>{tab('work','My Work')}{tab('research','Research')}{tab('campaigns','Campaigns')}{team&&tab('team','Team')}{tab('billable','Billable QBOs')}</div>
   <div className="cx-more" ref={box}><button type="button" aria-expanded={more} data-on={mode==='cleaner'||mode==='data'} onClick={()=>setMore(!more)}>More ▾</button>{more&&<div className="cx-pop">{LINKS.map(([to,label])=><Link key={to} to={to} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey)return;e.preventDefault();setMore(false);void onLeave().then(ok=>{if(ok)navigate(to)})}}>{label}</Link>)}<hr/>{item('Manage Lists',onManage)}{item('Clean a file',()=>onMode('cleaner'))}{data&&item('Bridge, Outreach & Reuse',()=>onMode('data'))}</div>}</div>
   <div className="cx-nav-right">{right}</div></nav>;
 }
@@ -233,7 +236,7 @@ export function StoryCoeWorkspace(){
  const shell=useOgShell(),identity=shell?.identity,allowed=canUseCoeWorkspace(identity),[params,setParams]=useSearchParams();
  const coeRole=isCoeWorkspaceRole(identity),teamLead=!!identity&&!identity.readOnly&&(['coe_atl','coe_tl'].includes(identity.role)||identity.superAdmin===true);
  const id=campaignIdFromQuery(params.get('campaign')),tab=params.get('tab');
- const mode:Mode=tab==='lists'||tab==='research'?'research':tab==='campaigns'?'campaigns':tab==='team'&&teamLead?'team':tab==='cleaner'?'cleaner':tab==='data'&&coeRole?'data':'work';
+ const mode:Mode=tab==='lists'||tab==='research'?'research':tab==='campaigns'?'campaigns':tab==='team'&&teamLead?'team':tab==='billable'?'billable':tab==='cleaner'?'cleaner':tab==='data'&&coeRole?'data':'work';
  const [data,setData]=useState<ResearchRegister|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[revision,setRevision]=useState(0);
  const [focus,setFocus]=useState<CoeTaskCard|null>(null),[chosenScope,setScope]=useState<'mine'|'team'|null>(null),[expanded,setExpanded]=useState(false),[cleanFor,setCleanFor]=useState<{client:number;campaign:string}|null>(null);
  const wanted=!!id||mode==='work'||mode==='campaigns'||mode==='team',asked=useRef(false);if(wanted)asked.current=true;const need=asked.current;
@@ -261,7 +264,7 @@ export function StoryCoeWorkspace(){
  const failed=error&&<p role="alert" className="cx-alert">{error} <button type="button" className="cx-link" onClick={refresh}>Retry</button></p>,waiting=loading&&!data&&<p role="status" className="cx-note">Loading research tasks…</p>;
  const showHero=!id&&(mode==='work'||mode==='campaigns'||mode==='team');
  return <main className={'coe-studio'+(mode==='research'&&!id?' cx-research':'')} data-story-section="coe-workspace"><h1 className="sr-only">COE Workspace</h1>
-  <CoeNav mode={mode} team={teamLead} data={coeRole&&!teamLead} onMode={goto} onManage={()=>visit('research',{open:'manage',client:params.get('client')||'',for:params.get('for')||'',list:params.get('list')||''})} onLeave={leave} right={<>{data?.canAdmin&&showHero&&<span title="All clients, including inactive-client history, archived campaigns and private simulations.">Super Admin · all clients</span>}{mode!=='research'&&<button type="button" className="cx-link" disabled={loading} onClick={()=>{refresh();library.library.refresh()}}><RefreshCw size={12} style={{display:'inline',verticalAlign:'-2px'}}/> Refresh</button>}</>}/>
+  <CoeNav mode={mode} team={teamLead} data={coeRole&&!teamLead} onMode={goto} onManage={()=>visit('research',{open:'manage',client:params.get('client')||'',for:params.get('for')||'',list:params.get('list')||''})} onLeave={leave} right={<>{data?.canAdmin&&showHero&&<span title="All clients, including inactive-client history, archived campaigns and private simulations.">Super Admin · all clients</span>}{mode!=='research'&&mode!=='billable'&&<button type="button" className="cx-link" disabled={loading} onClick={()=>{refresh();library.library.refresh()}}><RefreshCw size={12} style={{display:'inline',verticalAlign:'-2px'}}/> Refresh</button>}</>}/>
   <CampaignUpdates onDone={refresh}/>
   {params.has('campaign')&&!id?<p role="alert" className="cx-alert">Invalid campaign identifier. <button type="button" className="cx-link" onClick={()=>select(null)}>Return to the workspace</button></p>
   :id?data?<CampaignResearchDetail key={id} id={id} viewer={data} onBack={()=>select(null)} onChanged={refresh} onGuardChange={recordGuard}/>:failed||waiting
@@ -271,9 +274,11 @@ export function StoryCoeWorkspace(){
     {library.error&&<p role="alert" className="cx-alert">{library.error}</p>}
     {focus&&<CampaignResearchDetail key={focus.key} id={focus.campaignId} viewer={data} focus={focus} onBack={()=>setFocus(null)} onFull={()=>void leave().then(ok=>{if(ok)select(focus.campaignId)})} onGuardChange={recordGuard} onChanged={refresh}
      tools={{siblings:cards.filter(c=>c.campaignId===focus.campaignId).sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')),library:library.library,ready:library.ready,dataTools:coeRole,expanded,draftGuard:draft,onExpand:setExpanded,onSelect:c=>void openTask(c),onResearch:ref=>openList(ref,focus.clientId,focus.campaignId),onCleaner:()=>{setCleanFor({client:focus.clientId,campaign:focus.campaignId});visit('cleaner')}}}/>}</>:waiting)}
-   {mode!=='research'&&mode!=='cleaner'&&mode!=='data'&&failed}
+   {mode!=='research'&&mode!=='billable'&&mode!=='cleaner'&&mode!=='data'&&failed}
    {mode==='campaigns'&&<CampaignRegister base={data} cards={cards} revision={revision} onOpen={select} onHome={()=>goto('work')}/>}
    {mode==='team'&&(data?<StoryCoeTeam cards={cards} library={library.library} ready={library.ready} error={library.error} dataTools={coeRole} onOpenList={openList} onOpenTask={card=>{setScope('team');setFocus(card);goto('work')}} onOpenCampaign={select}/>:waiting)}
+   {/* Someone with a COE role sees their own scope, even as a Super Admin; the preview is for a Super Admin without one. */}
+   {mode==='billable'&&<BillableQbos role="COE" preview={coeRole?undefined:{role:'COE'}}/>}
    {mode==='research'&&<StoryCoeResearch guard={research}/>}
    {mode==='cleaner'&&<StoryCoeCleaner client={cleanFor?.client} campaign={cleanFor?.campaign} expanded={expanded} onExpand={setExpanded} onOpenList={(listId,clientId)=>openList({kind:'contacts',id:listId},clientId)}/>}
    {mode==='data'&&<section className="cx-panel space-y-4"><div className="cx-work-head"><div><span className="cx-eyebrow">COE / Data</span><h2>Bridge, Outreach & Reuse</h2></div></div><StoryCoeData/></section>}

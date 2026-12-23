@@ -1,5 +1,7 @@
 // A small in-memory COE backend for browser tests: LYNX register routes, CHUCK list routes and
 // a two-confirm Seamless mock. Nothing here reaches a real service.
+import { BILLABLE_SCHEMA, monthWindow, summarize, toRecord, toWaiting } from '../../src/features/prototype/billable-qbos-model.ts'
+
 export const H = ['First Name','Last Name','Title','Company Name','Website','Email 1','Email 1 Validation','Email 1 Total AI','Email 2','Email 2 Validation','Email 2 Total AI','Contact Phone 1','Contact Phone 1 Type','Contact Phone 1 Do Not Call','Contact Phone 2','Contact Phone 2 Type','Contact Phone 2 Do Not Call','Company Phone 1','Contact City','Contact State','Contact Country','LinkedIn URL','Source']
 export const raw = o => H.map(h => o[h] ?? '')
 export const col = h => H.indexOf(h)
@@ -15,9 +17,18 @@ const CAMPAIGNS = [
   { id: '2019-03-12-2026', client: [2019, 'Meridian Forge'], title: 'Agricultural implements', owner: [12, 'Bivash'], due: '2026-12-22', state: 'BLOCKED', rows: 40, week: 2, brief: brief('Reach implement makers.', ['Agriculture'], ['Forgings']) },
   { id: '2015-05-12-2026', client: [2015, 'Equimin'], title: 'Mining spares', owner: [12, 'Bivash'], due: '2026-12-30', state: 'PENDING', rows: 0, week: 1, brief: brief('Reach mine operators.', ['Mining'], ['Wear parts']) }
 ]
+/** One Show, one RFQ and one held meeting still waiting for its outcome, built with the page's own model. */
+function billableQbos(month, role, preview) {
+  const row = o => ({ company: 'Harbor Pump Co', achievement_date: month + '-02', meeting_date: null, outcome: null, client_absent: 0, converted: 0, is_approved: 1, prospect: 'Dana Cole', job_title: 'Sourcing Manager', booked_date: month + '-01', channel: 'call', atl_name: 'Meera', ...o })
+  const asha = { client_id: 1, client_name: 'Equimin', sdr_user_id: 9, sdr_name: 'Asha', type: 'Meeting', meeting_time: '10:30' }
+  const records = [row({ ...asha, id: '9001', meeting_date: month + '-04', outcome: 'Show' }), row({ id: '9002', type: 'RFQ', client_id: 2, client_name: 'Summit Tooling', sdr_user_id: 8, sdr_name: 'Ravi' })].map(r => toRecord(r))
+  const waiting = [toWaiting(row({ ...asha, id: '9003', company: 'Ridge Valve Systems', meeting_date: month + '-03' }), 'held')]
+  return { ok: true, schema: BILLABLE_SCHEMA, role: preview ? 'COE' : role.toUpperCase(), preview, root: { id: 1, name: 'Test' }, month, ...monthWindow(month), today: month + '-05', partialMonth: true, basis: 'meeting', scope: role === 'coe' ? 'Your assigned clients' : 'All COE-assigned clients',
+    contactsShown: false, awaiting: waiting.length, waitingBy: { held: 1, upcoming: 0, approval: 0, rescheduled: 0 }, waiting, records, ...summarize(records) }
+}
 /** role: coe | coe_atl; contacts and companies size the first lists for scale runs. */
 export function coeBackend({ role = 'coe', contacts = 0, companies = 0, superAdmin = false } = {}) {
-  const state = { calls: [], writes: [], posts: 0, seamlessStarts: 0, seamlessBuys: [], lists: {}, sheets: {}, job: null, next: 10, conflictOnce: false, failSaves: 0, notes: [], completed: new Set() }
+  const state = { calls: [], writes: [], billable: [], posts: 0, seamlessStarts: 0, seamlessBuys: [], lists: {}, sheets: {}, job: null, next: 10, conflictOnce: false, failSaves: 0, notes: [], completed: new Set() }
   const user = role === 'coe' ? { id: 'emp_coe', name: 'Ajay', role: 'coe' } : { id: 'emp_atl', name: 'Karan', role }
   const viewer = role === 'coe' ? 11 : 1, mine = CAMPAIGNS.filter(c => role !== 'coe' || c.owner[0] === viewer || c.client[0] === 2015)
   const clientName = id => CAMPAIGNS.find(c => c.client[0] === id)?.client[1] || 'Equimin'
@@ -48,6 +59,7 @@ export function coeBackend({ role = 'coe', contacts = 0, companies = 0, superAdm
     if (p === '/api/lynx-auth/status') return [200, { ok: true, enabled: true }]
     if (p === '/api/lynx-auth/session') return [200, { ok: true, user: { ...user, admin: false, superAdmin, readOnly: false } }]
     if (p === '/api/lynx-auth/activity') return [200, { ok: true }]
+    if (p === '/api/lynx-billable-qbos') { state.billable.push(Object.fromEntries(q)); const preview = q.get('preview'); if (preview !== null ? preview !== 'COE' || q.has('manager') || !superAdmin : !['coe', 'coe_atl', 'coe_tl'].includes(user.role)) return [403, { ok: false, error: 'Verified Super Admin preview required' }]; return [200, billableQbos(q.get('month'), user.role, preview !== null)] }
     if (p === '/api/coe-cleaner/options') return [200, { ok: true, clients: [...new Map(mine.map(c => c.client))].map(([clientId, name]) => ({ clientId, account: name, name })) }]
     if (p === '/api/coe-cleaner/sheets/list') return [200, { ok: true, sheets: Object.values(state.sheets).filter(s => q.get('archived') === '1' ? s.archived : !s.archived).map(sheetSummary) }]
     if (p === '/api/coe-cleaner/sheets/get') return [200, { ok: true, sheet: state.sheets[Number(q.get('id'))] }]

@@ -34,7 +34,7 @@ await flow('My Work: the selected task brings its brief and its draft; Research 
   const { state, page, context } = await open({ contacts: 12 }, '/story/work/coe'), t = tools(page)
   const nav = page.getByRole('navigation', { name: 'COE workspace sections' }), queue = page.getByRole('region', { name: 'COE task queue' })
   await queue.locator('[data-task-key]').first().waitFor()
-  assert.deepEqual((await nav.getByRole('button').allInnerTexts()).map(s => s.replace(/\s*▾/, '').trim()), ['My Work', 'Research', 'Campaigns', 'More', 'Refresh'], 'Team is for team leads only')
+  assert.deepEqual((await nav.getByRole('button').allInnerTexts()).map(s => s.replace(/\s*▾/, '').trim()), ['My Work', 'Research', 'Campaigns', 'Billable QBOs', 'More', 'Refresh'], 'Team is for team leads only')
   await nav.getByRole('button', { name: /More/ }).click()
   for (const name of ['Delivery & Accounts', 'COE Intelligence', 'Domain Engine', 'Manage Lists']) assert.equal(await nav.locator('.cx-pop').getByText(name, { exact: true }).count(), 1, name + ' is under More')
   await page.keyboard.press('Escape')
@@ -215,8 +215,25 @@ await flow('Team: leads see recorded work and open the list; COE researchers do 
   const own = await open({}, '/story/work/coe?tab=team'); await own.page.getByRole('region', { name: 'COE task queue' }).waitFor(); assert.equal(await own.page.locator('[data-person]').count(), 0); await own.context.close()
 })
 
+await flow('Billable QBOs: COE roles see their own scope; Super Admin sees every COE client through the owner preview', async () => {
+  for (const [role, scope, superAdmin] of [['coe', 'Your assigned clients'], ['coe_atl', 'All COE-assigned clients'], ['coe_atl', 'All COE-assigned clients', true]]) {
+    const { state, page, context } = await open({ role, superAdmin }, '/story/work/coe'), nav = page.getByRole('navigation', { name: 'COE workspace sections' }), tab = nav.getByRole('button', { name: 'Billable QBOs' })
+    await tab.click(); const view = page.getByRole('region', { name: 'Billable QBOs', exact: true }); await view.getByRole('heading', { name: 'Billable QBO register' }).waitFor()
+    assert.equal(await tab.getAttribute('aria-current'), 'page'); assert.match(page.url(), /tab=billable/); assert.ok((await view.innerText()).toLowerCase().includes(scope.toLowerCase()), scope)
+    assert.ok(await view.getByText('RFQ achieved').count(), 'the register lists each QBO'); assert.ok(await view.getByRole('region', { name: 'Not yet billable', exact: true }).getByText('waiting for the PM to record').count(), 'a held meeting says what it waits for')
+    assert.equal(await view.getByText(/^Prospect (email|phone)$/).count(), 0, 'COE gets no prospect email or phone')
+    assert.equal(state.billable.length, 1); assert.deepEqual(Object.keys(state.billable[0]), ['month'], 'the server decides the scope')
+    await nav.getByRole('button', { name: 'My Work' }).click(); await page.getByRole('region', { name: 'COE task queue' }).waitFor(); assert.equal(await view.count(), 0); await context.close()
+  }
+  const phone = await open({ role: 'coe_atl' }, '/story/work/coe?tab=billable', { width: 390, height: 844 }); await phone.page.getByRole('region', { name: 'Billable QBOs', exact: true }).waitFor()
+  assert.ok(await phone.page.locator('.cx-nav-main').evaluate(bar => { const on = bar.querySelector('[aria-current=page]').getBoundingClientRect(), box = bar.getBoundingClientRect(); return on.left >= box.left - 1 && on.right <= box.right + 1 }), 'the open tab is in view on a phone'); await phone.context.close()
+  const owner = await open({ role: 'tl', superAdmin: true }, '/story/work/coe'); await owner.page.getByRole('navigation', { name: 'COE workspace sections' }).getByRole('button', { name: 'Billable QBOs' }).click()
+  const all = owner.page.getByRole('region', { name: 'Billable QBOs', exact: true }); await all.getByRole('heading', { name: 'Billable QBO register' }).waitFor(); assert.ok((await all.innerText()).toLowerCase().includes('all coe-assigned clients'))
+  assert.equal(owner.state.billable.length, 1); assert.equal(owner.state.billable[0].preview, 'COE'); assert.ok(!('manager' in owner.state.billable[0]), 'the COE preview names no manager'); await owner.context.close()
+})
+
 await flow('No sideways page scroll on a phone, a laptop and a large screen', async () => {
-  for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }]) for (const path of ['', '?tab=lists&list=contacts-4', '?tab=campaigns', '?tab=team', '?tab=cleaner']) {
+  for (const size of [{ width: 390, height: 844 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }]) for (const path of ['', '?tab=lists&list=contacts-4', '?tab=campaigns', '?tab=team', '?tab=billable', '?tab=cleaner']) {
     const { page, context } = await open({ role: 'coe_atl', contacts: 20 }, '/story/work/coe' + path, size); await page.waitForTimeout(900)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), size.width + 'px ' + (path || 'My Work')); await context.close()
   }
