@@ -20,12 +20,6 @@ const coeAssigned=`SELECT a.client_id,MIN(a.user_id) owner FROM v_client_team_as
  WHERE a.responsibility='COE' AND a.effective_to_utc IS NULL
  GROUP BY a.client_id HAVING COUNT(DISTINCT a.user_id)=1
  AND SUM(CASE WHEN coalesce(a.evidence_status,'CONFLICT_REVIEW')='CONFLICT_REVIEW' OR coalesce(u.operational_active,0)<>1 OR coalesce(u.primary_role_code,'') NOT IN ('COE','COE_ATL','COE_TL') THEN 1 ELSE 0 END)=0`;
-/** Every COE-assigned active client, for a verified COE ATL or TL, or the verified owner's preview (`super_admin`). */
-export function allCoeClientsScope(actor:ResearchActor){
- if(actor.role==='super_admin')return {sql:'SELECT c.client_id FROM client_registry c JOIN ('+coeAssigned+') a ON a.client_id=c.client_id WHERE c.operational_active=1',params:[] as (string|number)[]};
- if(actor.role!=='coe_atl'&&actor.role!=='coe_tl')return {sql:'SELECT client_id FROM client_registry WHERE 1=0',params:[] as (string|number)[]};
- return {sql:'SELECT c.client_id FROM client_registry c JOIN ('+coeAssigned+') a ON a.client_id=c.client_id WHERE c.operational_active=1 AND EXISTS(SELECT 1 FROM user_registry viewer WHERE viewer.user_id=? AND viewer.operational_active=1 AND viewer.primary_role_code=?)',params:[actor.user_id,actor.role.toUpperCase()] as (string|number)[]};
-}
 export function researchClientScope(actor:ResearchActor,ownOnly=false){
  if(actor.role==='super_admin')return {sql:'SELECT client_id FROM client_registry',params:[]};
  if(!isResearchRole(actor.role))return {sql:'SELECT client_id FROM client_registry WHERE 1=0',params:[]};

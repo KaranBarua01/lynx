@@ -5,9 +5,8 @@ import {datedRolesSql,datedLinesSql,periodBinds} from './dated-membership-sql.ts
 import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototype/dated-membership.ts'
 import {ctToday,qboSafe,qboOwnerSql,qboOwnerJoins} from './prototype.ts'
 import {meetingOutcomeSql,needsReschedulingSql} from './meeting-outcome-sql.ts'
-import {researchClientScope,allCoeClientsScope} from './campaign-research.ts'
 import {dayRange} from '../../features/prototype/call-insights-model.ts'
-import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toRecord,toWaiting,validMonth,billingDate,type CandidateRow,type Contact,type WaitingKind} from '../../features/prototype/billable-qbos-model.ts'
+import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toRecord,toWaiting,validMonth,billingDate,datedCoeOwner,type CandidateRow,type CoeAssignment,type Contact,type WaitingKind} from '../../features/prototype/billable-qbos-model.ts'
 
 export const BILLABLE_QBOS_PATH='/api/lynx-billable-qbos'
 type Row=Record<string,unknown>
@@ -35,6 +34,9 @@ export const contactSql="SELECT CAST(q.id AS TEXT) id,q.prospect_email email,q.p
 const viewerNameSql="SELECT i.display_name FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) WHERE s.token_hash=?"
 export const coeActorSql="SELECT u.user_id FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) JOIN user_registry u ON u.slack_member_id=i.slack_member_id JOIN org_people p ON p.member_id=i.slack_member_id "+
  "WHERE s.token_hash=? AND s.revoked_ms IS NULL AND i.active=1 AND i.verified_at_utc IS NOT NULL AND p.active=1 AND p.role=? AND p.team='COE' AND u.operational_active=1 AND u.primary_role_code=? AND u.operational_team='COE'"
+/** Every COE assignment ever recorded, current or ended. Scoping uses the one in effect on each
+ * record's billing day; today's client or COE status never removes history. */
+export const coeAssignmentHistorySql="SELECT client_id,user_id,effective_from_utc,effective_to_utc,evidence_status FROM v_client_team_assignment_rows WHERE responsibility='COE'"
 const clientAtlSql="SELECT client_id,user_id FROM v_client_team_assignment_rows WHERE responsibility='ATL' AND effective_to_utc IS NULL AND coalesce(evidence_status,'')<>'CONFLICT_REVIEW'"
 const nameSql="SELECT display_name FROM user_registry WHERE user_id=?"
 
@@ -89,11 +91,19 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
   let inScope:(r:CandidateRow)=>boolean
   if(viewer.kind==='sdr')inScope=r=>r.sdr_user_id===root
   else if(coe){
-   const scope=viewer.kind==='coe'?researchClientScope({role:'coe',user_id:root},true):allCoeClientsScope({role:coePreview?'super_admin':viewer.role.toLowerCase(),user_id:root})
-   const clients=await db.prepare(scope.sql).bind(...scope.params).all<Row>()
-   if(!clients.success)return fail('COE client scope unavailable',503)
-   const ids=new Set(clients.results.map(c=>Number(c.client_id)))
-   inScope=r=>r.client_id!==null&&ids.has(r.client_id)
+   // The viewer was verified as an active COE employee (or approved Super Admin) above.
+   // Records follow the COE assignment in effect on their billing day; records without
+   // a client ID stay outside COE scope (no backfill, Karan 26 Dec 2026).
+   const history=await db.prepare(coeAssignmentHistorySql).all<Row>()
+   if(!history.success)return fail('COE client scope unavailable',503)
+   const assignments:CoeAssignment[]=history.results.map(a=>({clientId:Number(a.client_id),userId:Number(a.user_id),
+    from:typeof a.effective_from_utc==='string'?a.effective_from_utc:null,to:typeof a.effective_to_utc==='string'?a.effective_to_utc:null,
+    evidence:typeof a.evidence_status==='string'?a.evidence_status:null}))
+   inScope=r=>{
+    if(r.client_id===null)return false
+    const owner=datedCoeOwner(assignments,r.client_id,billingDate(r)??from)
+    return owner!==null&&(viewer.kind==='coe'?owner===root:true)
+   }
   }else{
    const days=dayRange(from,to<today?to:today),binds=periodBinds(from,days.at(-1)!)
    const [people,lines,clientAtls]=await db.batch([db.prepare(datedRolesSql).bind(...binds),db.prepare(datedLinesSql).bind(...binds),db.prepare(clientAtlSql)])

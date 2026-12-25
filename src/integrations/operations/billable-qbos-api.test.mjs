@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {BILLABLE_QBOS_PATH,candidateSql,coeActorSql,contactSql,handleBillableQbos} from './billable-qbos-api.ts'
-import {approvalOf,billingDate,classify,dedupe,monthWindow,shiftMonth,summarize,toRecord,toWaiting,validMonth} from '../../features/prototype/billable-qbos-model.ts'
+import {approvalOf,billingDate,classify,datedCoeOwner,dedupe,monthWindow,shiftMonth,summarize,toRecord,toWaiting,validMonth} from '../../features/prototype/billable-qbos-model.ts'
 import {SDR_PAGES,sdrPage} from '../../features/prototype/sdr-pages.ts'
 
 const row=(o)=>({id:'1',type:'Meeting',client_id:31,client_name:'Alpha',company:'Acme',achievement_date:'2026-12-01',meeting_date:'2026-12-05',outcome:'Show',client_absent:0,converted:0,is_approved:1,sdr_user_id:31,sdr_name:'Stayer SDR',...o})
@@ -189,4 +189,47 @@ test('either approved Super Admin can preview COE; ATL and TL previews stay owne
  const revoked=await signedIn('U0BGWJ4LFBM','super_admin',grant('U0BGWJ4LFBM').replace("VALUES('me','lynx.admin',NULL)","VALUES('me','lynx.admin','2026-12-01')"));try{
   assert.equal((await revoked.open('?month=2026-12&preview=COE')).status,403,'a revoked grant cannot preview')
  }finally{revoked.db.close()}
+})
+
+test('the COE owner of a client is the single non-conflicting assignment in effect on the day',()=>{
+ const a=(clientId,userId,from,to,evidence='VERIFIED')=>({clientId,userId,from,to,evidence})
+ const rows=[a(1,40,null,'2026-12-08T09:00:00Z'),a(1,41,'2026-12-08T09:00:00Z',null),a(2,40,null,null),a(2,41,null,null),a(3,40,null,null,'CONFLICT_REVIEW'),a(4,40,'2026-12-10',null)]
+ assert.equal(datedCoeOwner(rows,1,'2026-12-07'),40);assert.equal(datedCoeOwner(rows,1,'2026-12-08'),41,'handover day belongs to the new owner')
+ assert.equal(datedCoeOwner(rows,2,'2026-12-01'),null,'two owners at once is ambiguous');assert.equal(datedCoeOwner(rows,3,'2026-12-01'),null,'conflict evidence never scopes')
+ assert.equal(datedCoeOwner(rows,4,'2026-12-09'),null,'before the first assignment');assert.equal(datedCoeOwner(rows,4,'2026-12-10'),40);assert.equal(datedCoeOwner(rows,9,'2026-12-01'),null)
+})
+// The invariant: with the same billable events, changing only today's status (client deactivated,
+// its COE assignment closed, the COE person gone) never changes earlier months' COE totals.
+test('deactivating a client and closing its COE assignment later keeps every earlier billable QBO',async()=>{
+ const before={},after={}
+ for(const [slack,role] of [['U40','coe'],['U42','coe_atl']]){
+  const t=await signedIn(slack,role);try{before[slack]=(await t.open()).body}finally{t.db.close()}
+  const d=await signedIn(slack,role,"UPDATE client_registry SET operational_active=0 WHERE client_id=31;"+
+   "UPDATE v_client_team_assignment_rows SET effective_to_utc='2026-12-20T00:00:00Z' WHERE client_id=31 AND responsibility='COE';"+
+   "UPDATE user_registry SET operational_active=0 WHERE user_id=41")
+  try{const r=await d.open();assert.equal(r.status,200,JSON.stringify(r.body));after[slack]=r.body}finally{d.db.close()}
+  assert.deepEqual(ids(after[slack]),ids(before[slack]),slack);assert.deepEqual(after[slack].totals,before[slack].totals,slack)
+ }
+ assert.deepEqual(ids(after.U40),['1','4','10']);assert.deepEqual(after.U42.totals,{meetings:3,ndas:1,rfqs:2,total:6})
+ // After the assignment closed, newer records of that client are no longer the COE's.
+ const later=await signedIn('U40','coe',"UPDATE v_client_team_assignment_rows SET effective_to_utc='2026-12-04T00:00:00Z' WHERE client_id=31 AND responsibility='COE'")
+ try{assert.deepEqual(ids((await later.open()).body),[],'records billing on or after 4 Dec belong to no COE')}finally{later.db.close()}
+})
+test('a COE handover mid-month credits each record to the COE who owned the client on its billing day',async()=>{
+ const handover="UPDATE v_client_team_assignment_rows SET effective_to_utc='2026-12-08T00:00:00Z' WHERE client_id=32 AND responsibility='COE';"+
+  "INSERT INTO v_client_team_assignment_rows VALUES(9,32,40,'COE','2026-12-08T00:00:00Z',NULL,'VERIFIED')"
+ const cora=await signedIn('U40','coe',handover),dev=await signedIn('U41','coe',handover),lead=await signedIn('U42','coe_atl',handover)
+ try{
+  assert.deepEqual(ids((await cora.open()).body),['1','4','5','10','11'],'Cora owns Beta from 8 Dec')
+  assert.deepEqual(ids((await dev.open()).body),['3'],'Dev keeps the 7 Dec NDA he earned')
+  assert.deepEqual(ids((await lead.open()).body),['1','3','4','5','10','11'],'the department total is unchanged and counts each record once')
+ }finally{cora.db.close();dev.db.close();lead.db.close()}
+})
+test('records without a client ID stay outside COE scope; SDR scopes are unchanged',async()=>{
+ const setup="INSERT INTO qbo_records(id,record_type,qbo,client_id,account,company_name,achievement_date,is_approved,workflow_sdr_member_id) VALUES(20,'NonMeeting','NDA',NULL,'Legacy','Old Co','2026-12-09',1,'U31')"
+ const lead=await signedIn('U42','coe_atl',setup),sdr=await signedIn('U31','sdr',setup)
+ try{
+  assert.ok(!ids((await lead.open()).body).includes('20'),'no client ID, no COE scope (no backfill)')
+  assert.ok(ids((await sdr.open()).body).includes('20'),'the SDR still sees their own record')
+ }finally{lead.db.close();sdr.db.close()}
 })

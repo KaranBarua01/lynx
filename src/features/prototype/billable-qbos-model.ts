@@ -85,6 +85,22 @@ export function summarize(records:BillableRecord[]):BillableSummary{
  const order=<T extends Counts&{key:string}>(m:Map<string,T>,name:(x:T)=>string)=>[...m.values()].sort((a,b)=>b.total-a.total||name(a).localeCompare(name(b)))
  return {totals,byClient:order(clients,c=>c.client),bySdr:order(sdrs,s=>s.sdr)}
 }
+/** One COE client assignment row, with its recorded effective dates (UTC timestamps or null). */
+export type CoeAssignment={clientId:number;userId:number;from:string|null;to:string|null;evidence:string|null}
+/** The COE who owned a client on a CT business day: the single non-conflicting
+ * COE assignment in effect that day, or null. History follows the assignment
+ * that applied on the record's own date (Karan, 26 Dec 2026), so a later
+ * deactivation or handover never moves or hides earlier billable QBOs. A row
+ * with no start date has applied since before any recorded history. */
+export function datedCoeOwner(rows:readonly CoeAssignment[],clientId:number,day:string):number|null{
+ const owners=new Set<number>()
+ for(const a of rows){
+  if(a.clientId!==clientId||(a.evidence??'CONFLICT_REVIEW')==='CONFLICT_REVIEW')continue
+  if(a.from&&a.from.slice(0,10)>day||a.to&&a.to.slice(0,10)<=day)continue
+  owners.add(a.userId)
+ }
+ return owners.size===1?[...owners][0]:null
+}
 /** Candidate rows can repeat when ownership evidence joins twice; a record with
  * conflicting owners is kept once, unattributed, never credited by guesswork. */
 export function dedupe(rows:CandidateRow[]):CandidateRow[]{
