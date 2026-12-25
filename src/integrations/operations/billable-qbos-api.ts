@@ -6,7 +6,7 @@ import {datedMembership,toDatedRoles,toDatedLines} from '../../features/prototyp
 import {ctToday,qboSafe,qboOwnerSql,qboOwnerJoins} from './prototype.ts'
 import {meetingOutcomeSql,needsReschedulingSql} from './meeting-outcome-sql.ts'
 import {dayRange} from '../../features/prototype/call-insights-model.ts'
-import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toRecord,toWaiting,validMonth,billingDate,datedCoeOwner,type CandidateRow,type CoeAssignment,type Contact,type WaitingKind} from '../../features/prototype/billable-qbos-model.ts'
+import {BILLABLE_SCHEMA,FIRST_BILLABLE_MONTH,MEETING_SHOW_MONTH,classify,dedupe,monthWindow,summarize,toRecord,toWaiting,validMonth,billingDate,datedClientOwner,type CandidateRow,type ClientAssignment,type Contact,type WaitingKind} from '../../features/prototype/billable-qbos-model.ts'
 
 export const BILLABLE_QBOS_PATH='/api/lynx-billable-qbos'
 type Row=Record<string,unknown>
@@ -34,10 +34,16 @@ export const contactSql="SELECT CAST(q.id AS TEXT) id,q.prospect_email email,q.p
 const viewerNameSql="SELECT i.display_name FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) WHERE s.token_hash=?"
 export const coeActorSql="SELECT u.user_id FROM lynx_otp_sessions s JOIN lynx_otp_identities i USING(public_id) JOIN user_registry u ON u.slack_member_id=i.slack_member_id JOIN org_people p ON p.member_id=i.slack_member_id "+
  "WHERE s.token_hash=? AND s.revoked_ms IS NULL AND i.active=1 AND i.verified_at_utc IS NOT NULL AND p.active=1 AND p.role=? AND p.team='COE' AND u.operational_active=1 AND u.primary_role_code=? AND u.operational_team='COE'"
-/** Every COE assignment ever recorded, current or ended. Scoping uses the one in effect on each
- * record's billing day; today's client or COE status never removes history. */
-export const coeAssignmentHistorySql="SELECT client_id,user_id,effective_from_utc,effective_to_utc,evidence_status FROM v_client_team_assignment_rows WHERE responsibility='COE'"
-const clientAtlSql="SELECT client_id,user_id FROM v_client_team_assignment_rows WHERE responsibility='ATL' AND effective_to_utc IS NULL AND coalesce(evidence_status,'')<>'CONFLICT_REVIEW'"
+/** Every COE or ATL client assignment ever recorded, current or ended. Scoping uses the one in
+ * effect on each record's billing day; today's client or employee status never removes history. */
+const assignmentHistorySql=(responsibility:'COE'|'ATL')=>"SELECT client_id,user_id,effective_from_utc,effective_to_utc,evidence_status FROM v_client_team_assignment_rows WHERE responsibility='"+responsibility+"'"
+export const coeAssignmentHistorySql=assignmentHistorySql('COE')
+export const atlAssignmentHistorySql=assignmentHistorySql('ATL')
+// A missing COE evidence status never scopes (unchanged COE rule); for ATL rows only CONFLICT_REVIEW
+// is excluded, as before.
+const toAssignments=(rows:Row[],missingEvidence:string|null):ClientAssignment[]=>rows.map(a=>({clientId:Number(a.client_id),userId:Number(a.user_id),
+ from:typeof a.effective_from_utc==='string'?a.effective_from_utc:null,to:typeof a.effective_to_utc==='string'?a.effective_to_utc:null,
+ evidence:typeof a.evidence_status==='string'&&a.evidence_status?a.evidence_status:missingEvidence}))
 const nameSql="SELECT display_name FROM user_registry WHERE user_id=?"
 
 type Viewer={kind:'sdr'|'atl'|'tl'|'coe'|'coe_lead';role:string}
@@ -96,29 +102,27 @@ export async function handleBillableQbos(request:Request,env:OtpEnv):Promise<Res
    // a client ID stay outside COE scope (no backfill, Karan 26 Dec 2026).
    const history=await db.prepare(coeAssignmentHistorySql).all<Row>()
    if(!history.success)return fail('COE client scope unavailable',503)
-   const assignments:CoeAssignment[]=history.results.map(a=>({clientId:Number(a.client_id),userId:Number(a.user_id),
-    from:typeof a.effective_from_utc==='string'?a.effective_from_utc:null,to:typeof a.effective_to_utc==='string'?a.effective_to_utc:null,
-    evidence:typeof a.evidence_status==='string'?a.evidence_status:null}))
+   const assignments=toAssignments(history.results,null)
    inScope=r=>{
     if(r.client_id===null)return false
-    const owner=datedCoeOwner(assignments,r.client_id,billingDate(r)??from)
+    const owner=datedClientOwner(assignments,r.client_id,billingDate(r)??from)
     return owner!==null&&(viewer.kind==='coe'?owner===root:true)
    }
   }else{
    const days=dayRange(from,to<today?to:today),binds=periodBinds(from,days.at(-1)!)
-   const [people,lines,clientAtls]=await db.batch([db.prepare(datedRolesSql).bind(...binds),db.prepare(datedLinesSql).bind(...binds),db.prepare(clientAtlSql)])
+   const [people,lines,clientAtls]=await db.batch([db.prepare(datedRolesSql).bind(...binds),db.prepare(datedLinesSql).bind(...binds),db.prepare(atlAssignmentHistorySql)])
    if(![people,lines,clientAtls].every(r=>r.success))return fail('Management scope unavailable',503)
    const membership=datedMembership(toDatedRoles(people.results as Row[]),toDatedLines(lines.results as Row[]),['SDR']),role=viewer.role as ManagementRole
    if(!days.some(d=>membership.scopeOn(d,role,root)))return fail('Verified SDR management scope unavailable',403)
-   const atlOf=new Map<number,number[]>()
-   for(const a of clientAtls.results as Row[])atlOf.set(Number(a.client_id),[...atlOf.get(Number(a.client_id))??[],Number(a.user_id)])
-   // Each record is scoped by the team on its own billing day; unattributed records follow the client's single current ATL.
+   const atlRows=toAssignments(clientAtls.results as Row[],'UNRECORDED')
+   // Each record is scoped by the team on its own billing day; an unattributed record follows the
+   // client's single ATL on that same day, so a later deactivation or handover never hides it.
    inScope=r=>{
     const day=billingDate(r)??from,s=membership.scopeOn(day>days.at(-1)!?days.at(-1)!:day<from?from:day,role,root)
     if(!s)return false
     if(r.sdr_user_id!==null)return s.sdrs.includes(r.sdr_user_id)
-    const atls=r.client_id===null?[]:atlOf.get(r.client_id)??[]
-    return atls.length===1&&s.atls.includes(atls[0])
+    const atl=r.client_id===null?null:datedClientOwner(atlRows,r.client_id,day)
+    return atl!==null&&s.atls.includes(atl)
    }
   }
   const scoped=rows.filter(inScope),billable=scoped.filter(r=>classify(r,today)==='billable')

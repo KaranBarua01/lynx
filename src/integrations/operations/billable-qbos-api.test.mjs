@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {BILLABLE_QBOS_PATH,candidateSql,coeActorSql,contactSql,handleBillableQbos} from './billable-qbos-api.ts'
-import {approvalOf,billingDate,classify,datedCoeOwner,dedupe,monthWindow,shiftMonth,summarize,toRecord,toWaiting,validMonth} from '../../features/prototype/billable-qbos-model.ts'
+import {approvalOf,billingDate,classify,datedClientOwner,dedupe,monthWindow,shiftMonth,summarize,toRecord,toWaiting,validMonth} from '../../features/prototype/billable-qbos-model.ts'
 import {SDR_PAGES,sdrPage} from '../../features/prototype/sdr-pages.ts'
 
 const row=(o)=>({id:'1',type:'Meeting',client_id:31,client_name:'Alpha',company:'Acme',achievement_date:'2026-12-01',meeting_date:'2026-12-05',outcome:'Show',client_absent:0,converted:0,is_approved:1,sdr_user_id:31,sdr_name:'Stayer SDR',...o})
@@ -194,9 +194,9 @@ test('either approved Super Admin can preview COE; ATL and TL previews stay owne
 test('the COE owner of a client is the single non-conflicting assignment in effect on the day',()=>{
  const a=(clientId,userId,from,to,evidence='VERIFIED')=>({clientId,userId,from,to,evidence})
  const rows=[a(1,40,null,'2026-12-08T09:00:00Z'),a(1,41,'2026-12-08T09:00:00Z',null),a(2,40,null,null),a(2,41,null,null),a(3,40,null,null,'CONFLICT_REVIEW'),a(4,40,'2026-12-10',null)]
- assert.equal(datedCoeOwner(rows,1,'2026-12-07'),40);assert.equal(datedCoeOwner(rows,1,'2026-12-08'),41,'handover day belongs to the new owner')
- assert.equal(datedCoeOwner(rows,2,'2026-12-01'),null,'two owners at once is ambiguous');assert.equal(datedCoeOwner(rows,3,'2026-12-01'),null,'conflict evidence never scopes')
- assert.equal(datedCoeOwner(rows,4,'2026-12-09'),null,'before the first assignment');assert.equal(datedCoeOwner(rows,4,'2026-12-10'),40);assert.equal(datedCoeOwner(rows,9,'2026-12-01'),null)
+ assert.equal(datedClientOwner(rows,1,'2026-12-07'),40);assert.equal(datedClientOwner(rows,1,'2026-12-08'),41,'handover day belongs to the new owner')
+ assert.equal(datedClientOwner(rows,2,'2026-12-01'),null,'two owners at once is ambiguous');assert.equal(datedClientOwner(rows,3,'2026-12-01'),null,'conflict evidence never scopes')
+ assert.equal(datedClientOwner(rows,4,'2026-12-09'),null,'before the first assignment');assert.equal(datedClientOwner(rows,4,'2026-12-10'),40);assert.equal(datedClientOwner(rows,9,'2026-12-01'),null)
 })
 // The invariant: with the same billable events, changing only today's status (client deactivated,
 // its COE assignment closed, the COE person gone) never changes earlier months' COE totals.
@@ -232,4 +232,19 @@ test('records without a client ID stay outside COE scope; SDR scopes are unchang
   assert.ok(!ids((await lead.open()).body).includes('20'),'no client ID, no COE scope (no backfill)')
   assert.ok(ids((await sdr.open()).body).includes('20'),'the SDR still sees their own record')
  }finally{lead.db.close();sdr.db.close()}
+})
+test('an unattributed record follows the client ATL on its billing day, after deactivation or handover',async()=>{
+ // RFQ 10 (11 Dec) has no SDR on record; it reaches ATL and TL views through client 31's ATL.
+ const closed="UPDATE client_registry SET operational_active=0 WHERE client_id=31;UPDATE v_client_team_assignment_rows SET effective_to_utc='2026-12-20T00:00:00Z' WHERE client_id=31 AND responsibility='ATL'"
+ for(const [slack,role] of [['U20','atl'],['U10','tl']]){
+  const t=await signedIn(slack,role,closed);try{assert.ok(ids((await t.open()).body).includes('10'),slack+' keeps the record after the client is deactivated')}finally{t.db.close()}
+ }
+ const handover="UPDATE v_client_team_assignment_rows SET effective_to_utc='2026-12-10T00:00:00Z' WHERE client_id=31 AND responsibility='ATL';"+
+  "INSERT INTO v_client_team_assignment_rows VALUES(8,31,21,'ATL','2026-12-10T00:00:00Z',NULL,'VERIFIED')"
+ const bea=await signedIn('U20','atl',handover),ravi=await signedIn('U21','atl',handover),tara=await signedIn('U10','tl',handover)
+ try{
+  assert.ok(!ids((await bea.open()).body).includes('10'),'Bea no longer held the client on 11 Dec')
+  assert.ok(ids((await ravi.open()).body).includes('10'),'Ravi held it on 11 Dec')
+  assert.deepEqual((await tara.open()).body.totals,{meetings:3,ndas:1,rfqs:2,total:6},'the department total is unchanged')
+ }finally{bea.db.close();ravi.db.close();tara.db.close()}
 })

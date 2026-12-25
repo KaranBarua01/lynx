@@ -85,14 +85,14 @@ export function summarize(records:BillableRecord[]):BillableSummary{
  const order=<T extends Counts&{key:string}>(m:Map<string,T>,name:(x:T)=>string)=>[...m.values()].sort((a,b)=>b.total-a.total||name(a).localeCompare(name(b)))
  return {totals,byClient:order(clients,c=>c.client),bySdr:order(sdrs,s=>s.sdr)}
 }
-/** One COE client assignment row, with its recorded effective dates (UTC timestamps or null). */
-export type CoeAssignment={clientId:number;userId:number;from:string|null;to:string|null;evidence:string|null}
-/** The COE who owned a client on a CT business day: the single non-conflicting
- * COE assignment in effect that day, or null. History follows the assignment
+/** One client assignment row (COE or ATL), with its recorded effective dates (UTC timestamps or null). */
+export type ClientAssignment={clientId:number;userId:number;from:string|null;to:string|null;evidence:string|null}
+/** Who held a client responsibility (COE or ATL) on a CT business day: the single
+ * non-conflicting assignment in effect that day, or null. History follows the assignment
  * that applied on the record's own date (Karan, 26 Dec 2026), so a later
  * deactivation or handover never moves or hides earlier billable QBOs. A row
  * with no start date has applied since before any recorded history. */
-export function datedCoeOwner(rows:readonly CoeAssignment[],clientId:number,day:string):number|null{
+export function datedClientOwner(rows:readonly ClientAssignment[],clientId:number,day:string):number|null{
  const owners=new Set<number>()
  for(const a of rows){
   if(a.clientId!==clientId||(a.evidence??'CONFLICT_REVIEW')==='CONFLICT_REVIEW')continue
