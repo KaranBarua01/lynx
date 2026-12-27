@@ -1,6 +1,7 @@
 import {atlQboScopeSql} from './atl-qbo-scope.ts'
 import {SUPER_ADMIN_OWNER_SLACK_ID} from './superadmin-policy.ts'
 import {projectViktorMeetingIntelligence,isViktorTimelineEvent,viktorTimelineNotes} from './viktor-meeting-intelligence.ts'
+import {OUTCOME_FALLBACK_MEMBER,clientAmSql,eligibleAmSql,lastAssignment,meetingResponsibility} from '../operations/meeting-responsibility.ts'
 import {NEEDS_RESCHEDULING_LABEL} from '../../features/prototype/meeting-outcome-label.ts'
 /**
  * PM workspace: live Meeting-only projection of qbo_records + qbo_activity.
@@ -88,7 +89,7 @@ const fields=[
 ].join(',')
 // Full scheduled-task JSON is only read for one selected meeting, never for a
 // paginated grid of 200 rows. This keeps Worker memory and D1 reads bounded.
-const detailFields=fields+',a.scheduled_actions_json'
+const detailFields=fields+',a.scheduled_actions_json,q.client_id,q.workflow_delivery_json'
 const from=' FROM qbo_records q LEFT JOIN qbo_activity a ON a.response_id=q.id AND a.qbo_type=\'Meeting\' '+
  "LEFT JOIN org_people pm ON pm.member_id=a.assigned_pm_member_id "+
  "LEFT JOIN qbo_admin_field_overrides ia ON ia.record_id=q.id AND ia.field_name='invite_accepted' AND ia.active=1 "
@@ -336,6 +337,20 @@ export async function listPmAtlOptions(db:D1Database,env:PmWorkspaceEnv={}){
   meetings:Number(row.meetings||0)
  }))})
 }
+/** Responsible AM and reminder state for one meeting. A failed read hides the block, never the meeting. */
+async function readResponsibility(db:D1Database,row:any,pending:boolean){
+ const assigned=clean(row.assigned_pm_member_id)
+ try{
+  const found=results(await db.prepare("SELECT u.slack_member_id member_id,u.display_name name,CASE WHEN "+eligibleAmSql('u')+" THEN 1 ELSE 0 END eligible,0 client "+
+   "FROM user_registry u WHERE u.slack_member_id IN (?,?) UNION ALL "+clientAmSql('u.slack_member_id,u.display_name,1,1','?'))
+   .bind(assigned,OUTCOME_FALLBACK_MEMBER,row.client_id??null).all<{member_id:string;name:string;eligible:number;client:number}>())
+  const person=(id:string)=>found.find(p=>p.client===0&&p.member_id===id)
+  const own=person(assigned),fallback=person(OUTCOME_FALLBACK_MEMBER)
+  return meetingResponsibility({assignedId:assigned,assignedName:own?.name||row.assigned_pm_name,assignedEligible:own?.eligible===1,
+   clientAm:found.find(p=>p.client===1)?.name,fallbackAm:fallback?.eligible===1?fallback.name:'',
+   pending,delivery:row.workflow_delivery_json,journey:row.journey_events_json})
+ }catch{return null}
+}
 export async function getPmMeeting(db:D1Database,id:string,env:PmWorkspaceEnv={}){
  if(!/^[A-Za-z0-9][A-Za-z0-9-]{0,24}$/.test(clean(id)))return response(400,'Invalid Response ID.')
  const row=await readRow(db,clean(id),env)
@@ -369,7 +384,8 @@ export async function getPmMeeting(db:D1Database,id:string,env:PmWorkspaceEnv={}
  // Resolve member IDs strictly from the live CHUCK directory. One bounded D1
  // lookup serves the full detail view, avoiding per-event queries and clients
  // receiving opaque Slack identifiers as visible actor names.
- const actorIds=[...new Set([...timeline.map(x=>x.actor),
+ const assignment=lastAssignment(row.journey_events_json,row.assigned_pm_member_id)
+ const actorIds=[...new Set([assignment?.actorId||'',...timeline.map(x=>x.actor),
   ...followups.map(x=>x.actor),clean(row.pm_actor_member_id),clean(row.invite_update_actor)])]
   .filter(memberId).slice(0,70)
  const names=new Map<string,string>()
@@ -390,7 +406,9 @@ export async function getPmMeeting(db:D1Database,id:string,env:PmWorkspaceEnv={}
  }
  const pmOutcome=meeting.pmOutcome?{...meeting.pmOutcome,
   actor:displayActor(row.pm_actor_member_id)}:null
- return success({meeting:{...meeting,pmOutcome,
+ const facts=await readResponsibility(db,row,meeting.approved&&meeting.pmUpdateRequired)
+ const responsibility=facts?{...facts,assignedBy:displayActor(assignment?.actorId),assignedAt:assignment?.at||'',assignedVia:assignment?.via||''}:null
+ return success({meeting:{...meeting,pmOutcome,responsibility,
   inviteAcceptedUpdatedBy:displayActor(row.invite_update_actor)},
   timeline:timeline.map(x=>({...x,actor:displayActor(x.actor)})),
   followups:followups.map(x=>({...x,actor:displayActor(x.actor)}))})

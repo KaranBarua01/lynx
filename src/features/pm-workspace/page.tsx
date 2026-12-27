@@ -1,4 +1,4 @@
-import {formatMeetingClock} from '../../lib/meeting-time-display.ts'
+import {formatMeetingClock,formatMeetingInstant} from '../../lib/meeting-time-display.ts'
 import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState,type FormEvent,type ReactNode} from 'react'
 import {Link} from 'react-router-dom'
 import {createPortal} from 'react-dom'
@@ -14,7 +14,9 @@ type FollowupResult={attempt:number;status:string;at:string}
 type Proposal={requestedDate:string;requestedTimeCt:string;reason:string;requestedAt:string;awaitingSourceConfirmation:boolean}
 type Outcome={prospectShowed:boolean;clientShowed:boolean;rating:number|null;notes:string;at:string;actor:string}
 type ViktorIntelligence={invitation:string;meeting:string;communication:string;verification:string;observedAt:string;discrepancy:boolean}
+type Responsibility={responsibleAm:string;source:string;awaitingAssignment:boolean;reminder:string;reminderFailed:boolean;lastNotifiedAt:string;assignedBy:string;assignedAt:string;assignedVia:string}
 type Meeting={
+ responsibility?:Responsibility|null;
  viktorIntelligence?:ViktorIntelligence|null;
  id:string;account:string;company:string;prospect:string;prospectEmail:string;prospectPhone?:string;sdrEmail:string;atl:string
  assignedPmMemberId:string;assignedPmName:string
@@ -96,6 +98,16 @@ const tone=(value:string)=>{
  return 'border-slate-200 bg-slate-100 text-slate-600'
 }
 const badge='inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold'
+const ctInstant=(value:string)=>{const at=formatMeetingInstant(value,'America/Chicago');return at?at+' CT':''}
+/** Label, value and whether it needs attention. Dates are Central Time, like the reminders. */
+const responsibilityRows=(m:Meeting,r:Responsibility):[string,string,boolean][]=>[
+ ['Responsible AM',r.responsibleAm,r.awaitingAssignment],
+ ['Assignment source',r.source,r.awaitingAssignment],
+ ...(r.assignedBy?[['Assigned by',[r.assignedBy,ctInstant(r.assignedAt),r.assignedVia==='Slack'?'from Slack':''].filter(Boolean).join(' · '),false] as [string,string,boolean]]:[]),
+ ['Outcome',m.approved&&m.pmUpdateRequired?'Pending':m.status,m.approved&&m.pmUpdateRequired===true],
+ ['Reminder',r.reminder,r.reminderFailed],
+ ...(r.lastNotifiedAt?[['Last notified',ctInstant(r.lastNotifiedAt),false] as [string,string,boolean]]:[])
+]
 const inviteLabel=(value:boolean|null)=>value===true?'Yes':value===false?'No':'Not recorded'
 const followupLabel=(value:string)=>{
  const labels:Record<string,string>={
@@ -673,6 +685,8 @@ export function PmWorkspacePage({embeddedMeeting}:{embeddedMeeting?:EmbeddedMeet
         {selected.meeting.inviteAcceptedSource==='LYNX_VERIFIED_UPDATE'&&<p className="mt-1 text-[11px] text-slate-500">
          Updated by {selected.meeting.inviteAcceptedUpdatedBy||'ATL/TL'}{selected.meeting.inviteAcceptedUpdatedAt?' · '+new Date(selected.meeting.inviteAcceptedUpdatedAt).toLocaleString(undefined,{hour12:true}):''}</p>}</div>
       </div>
+      {selected.meeting.responsibility&&<dl aria-label="Outcome responsibility" className="mt-3 grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+       {responsibilityRows(selected.meeting,selected.meeting.responsibility).map(([label,value,warn])=><div key={label} className="contents"><dt className="text-slate-500">{label}</dt><dd className={'font-semibold '+(warn?'text-amber-700':'')}>{value}</dd></div>)}</dl>}
       {selected.meeting.proposal&&<p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
        Prior request for {short(selected.meeting.proposal.requestedDate)} is pending QFR source confirmation. The original schedule remains authoritative.</p>}
       <div className="mt-4 flex flex-wrap gap-2">

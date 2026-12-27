@@ -1,4 +1,5 @@
 import {storyFollowupIndicator} from './story-sdr-workbench.ts'
+import {projectRegisterResponsibility} from './meeting-responsibility.ts'
 /** Read-only PM register projection. Only current-attempt, identity-matched evidence
  * drives call confirmation and RSVP. Raw journey/participant data never leaves this module. */
 type Row=Record<string,unknown>
@@ -68,14 +69,14 @@ export function projectPmMeetingRegister(row:Row){
 /** Shared manager/AM projection: canonical current-attempt evidence and actionable
  * SDR task state, derived together. Never return raw task payloads or owner IDs. */
 export function projectUniversalMeetingRegister(row:Row,now=Date.now()):Row{
- const {_scheduled_actions_json,_owner_member_id,...source}=row
+ const {_scheduled_actions_json,_owner_member_id,_am_id,_am_name,_am_ok,_client_am,_fallback_am,_delivery,...source}=row
  const meeting:Row=projectPmMeetingRegister(source)
  const owner=clean(_owner_member_id)
  const task=storyFollowupIndicator({approval:meeting.approval,outcome:meeting.outcome,followups:meeting.followup_count,_schedule_ist:source._schedule_ist,_scheduled_actions_json:owner?_scheduled_actions_json:null},owner||'__unresolved__',now)
  const confirmed=meeting.call_confirmation==='Confirmed'
  const adverse=['Declined','Cancelled','Reschedule requested','Cannot attend','Cancellation requested'].includes(clean(meeting.call_confirmation))
  const open=meeting.approval==='Approved'&&['Pending / other','Rescheduled'].includes(clean(meeting.outcome))
- return {...meeting,
+ return {...meeting,...projectRegisterResponsibility({_am_id,_am_name,_am_ok,_client_am,_fallback_am,_delivery},source._journey,open),
   followup_state:confirmed&&open&&task.followup_state!=='Meeting date passed'?'Call confirmed':task.followup_state,
   next_followup:confirmed||adverse||!owner?null:task.next_followup,
   due_today:confirmed||adverse||!owner?0:task.due_today,
