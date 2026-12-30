@@ -3,7 +3,7 @@ import {lazy,Suspense,useEffect,useMemo,useRef,useState,type ReactNode} from 're
 import {useSearchParams} from 'react-router-dom'
 import {Navigate,useLocation} from 'react-router-dom'
 import {StoryLink as Link,StorySpaces,StoryTools} from './story-navigation'
-import {isStoryPath,isStoryRolePath,prototypePathForStory,storyChapter,canUseStoryCampaigns,canUseCoeWorkspace,canUseClientManagement} from './story-paths'
+import {isStoryPath,isStoryRolePath,prototypePathForStory,storyChapter,canUseStoryCampaigns,canUseCoeWorkspace,canUseClientManagement,STORY_MARKET_INTELLIGENCE} from './story-paths'
 import {useOgShell} from '@/features/lynx-og/shell'
 import {ArrowRight,ArrowUpRight,CalendarDays,ChartNoAxesCombined,ClipboardList,Database,Layers3,Search,Users} from 'lucide-react'
 import {stageProgress,nextStep,percentage,monthSeries,dayLabel,clockLabel,dateOffset,weekAgenda} from './presentation.ts'
@@ -21,7 +21,9 @@ import {StoryCampaignPage,StoryClientCampaignPage,campaignIdFromQuery,storyCampa
 import {clientWorkspaceView} from './story-client-workspace-model'
 import {StoryCoeWorkspace} from './story-coe-workspace'
 import {OgSurface} from '@/features/lynx-og/appearance'
+import {OgRouteLoading} from '@/features/lynx-og/route-status'
 import {canViewCoeIntelligence} from '@/features/lynx-og/navigation'
+const MarketSignalsPage=lazy(()=>import('@/features/market-signals/page').then(m=>({default:m.MarketSignalsPage})))
 const CoeDashboardPage=lazy(()=>import('@/features/coe-dashboard/page').then(m=>({default:m.CoeDashboardPage})))
 import {SdrManagementStory,SdrManagementPreviewGate} from './story-sdr-management'
 import {periodRange} from './story-simple-model.ts'
@@ -169,6 +171,11 @@ function Home(){
 export function PrototypePage(){
  const {pathname}=useLocation(),shell=useOgShell(),story=isStoryPath(pathname),role=roleRoute(pathname),[params]=useSearchParams(),canonical=pathname.replace(/\/+$/,'').toLowerCase()
  if(story&&(canonical==='/story'||canonical==='/story/today'))return <OrganizationStory/>
+ // Daily Manufacturing Signals. The API checks the audience again on every read.
+ if(story&&canonical===STORY_MARKET_INTELLIGENCE.href){
+  if(shell?.marketIntelligence==='denied')return <Navigate replace to="/story/workspace"/>;
+  return shell?.marketIntelligence==='checking'?<OgRouteLoading/>:<Suspense fallback={<OgRouteLoading/>}><MarketSignalsPage/></Suspense>;
+ }
  if(story&&canonical==='/story/work/coe'){
   if(!canUseCoeWorkspace(shell?.identity))return <Navigate replace to="/story/workspace"/>;
   const workspace=<StoryCoeWorkspace key={shell?.identity?.id}/>;

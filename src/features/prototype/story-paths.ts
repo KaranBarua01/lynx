@@ -24,6 +24,13 @@ export function pmWorkspaceHref(register:PmWorkspaceRegister,search=''){
 export function storyPrimary(identity:Identity|undefined){return identity?.role==='pm'?[...STORY_PRIMARY,STORY_ACCOUNT]:[...STORY_PRIMARY]}
 /** Native Story only. G2 keeps its existing destinations. */
 export function storyDockPrimary(identity:Identity|undefined){return identity&&['pm','sdr','atl','tl'].includes(identity.role)?[...STORY_PRIMARY,STORY_ACCOUNT,...(identity.role==='tl'&&canUseClientManagement(identity)?[STORY_CLIENT_MANAGEMENT]:[])]:[...STORY_PRIMARY]}
+export const STORY_MARKET_INTELLIGENCE={title:'Market Intelligence',href:'/story/market-intelligence'} as const
+/** Adds the tab after Clients, or last when the role has no Clients tab. The server decides who has it. */
+export function withMarketIntelligence<T extends {title:string;href:string}>(items:readonly T[],allowed:boolean):(T|typeof STORY_MARKET_INTELLIGENCE)[]{
+ if(!allowed)return [...items]
+ const at=items.findIndex(i=>i.href===STORY_ACCOUNT.href)+1||items.length
+ return [...items.slice(0,at),STORY_MARKET_INTELLIGENCE,...items.slice(at)]
+}
 export function workspaceRegisterLinks(identity:Identity|undefined,search=''){
  const pm=identity?.role==='pm'&&canUseStoryCampaigns(identity),coe=isCoeWorkspaceRole(identity);
  if(!pm&&!coe)return [];
@@ -87,7 +94,7 @@ export function storyChapter(path:string):Chapter{
  if(p.startsWith('/story/work'))return 'Work'
  if(p.startsWith('/story/clients'))return 'Clients'
  if(p.startsWith('/story/performance'))return 'Performance'
- if(p.startsWith('/story/intelligence'))return 'Intelligence'
+ if(p.startsWith('/story/intelligence')||p===STORY_MARKET_INTELLIGENCE.href)return 'Intelligence'
  return 'Today'
 }
 export const STORY_SPACES:Space[]=[

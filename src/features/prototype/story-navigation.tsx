@@ -1,9 +1,9 @@
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react'
 import type {LinkProps} from 'react-router-dom'
 import {Link as RouterLink,useLocation} from 'react-router-dom'
-import {ArrowRight,ArrowUpRight,BookOpen,ClipboardList,Users,Search,ChevronDown,CalendarDays,FolderKanban,Check} from 'lucide-react'
+import {ArrowRight,ArrowUpRight,BookOpen,ClipboardList,Users,Search,ChevronDown,CalendarDays,FolderKanban,Check,Newspaper} from 'lucide-react'
 import type {Destination,Identity} from '../lynx-og/navigation'
-import {storyDockPrimary,canUseStoryCampaigns,isCoeWorkspaceRole,workspaceRegisterLinks,pmWorkspaceRegister,STORY_CHAPTERS,storySpaces,searchStory,isStoryPath,isStoryRolePath,toStoryHref,toRoleStoryHref,type Chapter,type Space} from './story-paths.ts'
+import {storyDockPrimary,withMarketIntelligence,STORY_MARKET_INTELLIGENCE,canUseStoryCampaigns,isCoeWorkspaceRole,workspaceRegisterLinks,pmWorkspaceRegister,STORY_CHAPTERS,storySpaces,searchStory,isStoryPath,isStoryRolePath,toStoryHref,toRoleStoryHref,type Chapter,type Space} from './story-paths.ts'
 import './story-navigation.css'
 export function StoryLink(props:LinkProps){
  const {pathname}=useLocation()
@@ -44,13 +44,13 @@ function WorkspaceMenu({active,identity,placement}:{active:boolean;identity:Iden
   {open&&<div className="story-workspace-popover" id={menuId} role="group" aria-label="Workspace registers">{links.map(r=>{const Icon=r.id==='meetings'?CalendarDays:r.id==='overview'?ClipboardList:FolderKanban;return <RouterLink key={r.id} to={r.href} state={pm&&r.id!=='coe'?{pmRegisterNavigation:true}:undefined} onClick={()=>close()} aria-current={selected===r.id?'page':undefined}><Icon size={16} aria-hidden="true"/><span>{r.title}</span>{selected===r.id&&<Check size={14} aria-hidden="true"/>}</RouterLink>})}</div>}
  </div>
 }
-export function StoryNavigator({identity,placement='mobile'}:Props&{placement?:'header'|'mobile'}){
+export function StoryNavigator({identity,placement='mobile',marketIntelligence=false}:Props&{placement?:'header'|'mobile';marketIntelligence?:boolean}){
  const {pathname,search}=useLocation(),path=pathname.replace(/\/+$/,'').toLowerCase()
  const clients=path==='/story/account-intelligence'||path==='/story/clients'||path.startsWith('/story/clients/')||path.startsWith('/story/client/')||path==='/story/targets';
  const management=identity?.role==='tl'&&clients&&(new URLSearchParams(search).get('workspace')==='management'||/^\/story\/clients?\/[1-9]\d*$/.test(path));
- const active=path==='/story'||path==='/story/today'?'/story/':management?'/story/clients?workspace=management':clients?'/story/clients':'/story/workspace'
+ const active=path==='/story'||path==='/story/today'?'/story/':path===STORY_MARKET_INTELLIGENCE.href?STORY_MARKET_INTELLIGENCE.href:management?'/story/clients?workspace=management':clients?'/story/clients':'/story/workspace'
  const split=(placement==='header'&&identity?.role==='pm'&&canUseStoryCampaigns(identity))||isCoeWorkspaceRole(identity)
- return <div className={placement==='header'?'story-header-navigation':'story-floating-launcher story-mobile-navigation'}><nav className="story-direct-dock" aria-label="Story navigation">{storyDockPrimary(identity).map((item,i)=>{if(split&&item.href==='/story/workspace')return <WorkspaceMenu key={item.href} active={active===item.href} identity={identity} placement={placement}/>;const Icon=i===0?BookOpen:i===1?ClipboardList:Users;return <RouterLink key={item.href} to={item.href} title={item.title} aria-label={item.title} aria-current={active===item.href?'page':undefined}><Icon size={21} strokeWidth={1.8} aria-hidden="true"/><span className={placement==='header'?'story-header-label':'story-dock-tooltip'} aria-hidden="true">{item.title}</span></RouterLink>})}</nav></div>
+ return <div className={placement==='header'?'story-header-navigation':'story-floating-launcher story-mobile-navigation'}><nav className="story-direct-dock" aria-label="Story navigation">{withMarketIntelligence(storyDockPrimary(identity),marketIntelligence).map((item,i)=>{if(split&&item.href==='/story/workspace')return <WorkspaceMenu key={item.href} active={active===item.href} identity={identity} placement={placement}/>;const Icon=item.href===STORY_MARKET_INTELLIGENCE.href?Newspaper:i===0?BookOpen:i===1?ClipboardList:Users;return <RouterLink key={item.href} to={item.href} title={item.title} aria-label={item.title} aria-current={active===item.href?'page':undefined}><Icon size={21} strokeWidth={1.8} aria-hidden="true"/><span className={placement==='header'?'story-header-label':'story-dock-tooltip'} aria-hidden="true">{item.title}</span></RouterLink>})}</nav></div>
 }
 function Group({title,children}:{title:string;children:ReactNode}){return <section className="story-space-group"><h2>{title}</h2>{children}</section>}
 function SpaceRow({s,search}:{s:Space;search:string}){return <RouterLink className="story-space-row" to={withPeriod(s.href,search)}><div><strong>{s.title}</strong><small>{s.description}</small></div><span>{s.legacy?'Open LYNX':['/story/work/campaigns','/story/work/coe'].includes(s.href)?'Open Story workspace':'Read-only Story'} <ArrowUpRight size={13}/></span></RouterLink>}

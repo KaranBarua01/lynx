@@ -16,6 +16,7 @@ import {handlePrototype} from './integrations/operations/prototype.ts'
 import {handleCallAllocation} from './integrations/operations/call-allocation-api.ts'
 import {CALL_INSIGHTS_PATH,handleCallInsights} from './integrations/operations/call-insights-api.ts'
 import {BILLABLE_QBOS_PATH,handleBillableQbos} from './integrations/operations/billable-qbos-api.ts'
+import {MARKET_SIGNALS_PATH,handleMarketSignals,type MarketSignalsEnv} from './integrations/market-signals/gateway.ts'
 import { handleSdrCqiRequest, type CqiSdrBridgeEnv } from './integrations/cqi/server-bridge.ts'
 import { handlePublicCqiRequest } from './integrations/cqi/public-read.ts'
 import { handleMarketIntelligenceRequest } from './integrations/market-intelligence/private-gateway.ts'
@@ -33,7 +34,7 @@ import {handleQboExport} from './integrations/exports/qbo-export.ts'
 import type {QboExportEnv} from './integrations/exports/qbo-export-access.ts'
 import {QBO_EXPORT_PATH} from './features/exports/qbo-export-policy.ts'
 
-interface Env extends SlackCampaignEnv, QboExportEnv, CqiSdrBridgeEnv, MarketIntelligenceEnv, SharedEnv, AssessmentEnv, ConnectedRefreshEnv, OperationsPilotEnv, InsightsEnv, AdminGatewayEnv, OtpEnv {
+interface Env extends SlackCampaignEnv, QboExportEnv, CqiSdrBridgeEnv, MarketIntelligenceEnv, SharedEnv, AssessmentEnv, ConnectedRefreshEnv, OperationsPilotEnv, InsightsEnv, AdminGatewayEnv, OtpEnv, MarketSignalsEnv {
   CHUCK_PUBLIC_QBO_RATE_LIMITER?:{limit(input:{key:string}):Promise<{success:boolean}>}
   ASSETS: Fetcher
   DOMAIN_ENGINE: Fetcher
@@ -82,6 +83,7 @@ async function dispatch(request: Request, env: Env, ctx?:ExecutionContext): Prom
     if(pathname===CALL_INSIGHTS_PATH)return handleCallInsights(request,env)
     if(pathname===BILLABLE_QBOS_PATH)return handleBillableQbos(request,env)
     if(pathname.startsWith('/api/prototype/'))return handlePrototype(request,env)
+    if(pathname===MARKET_SIGNALS_PATH||pathname===MARKET_SIGNALS_PATH+'/access')return handleMarketSignals(request,env)
 
     // Separately authenticated, default-off CHUCK bridge. Never uses a browser actor.
     if(pathname.startsWith(SLACK_CAMPAIGN_PATH))return handleCampaignSlackBridge(request,env)

@@ -118,6 +118,7 @@ node operations/tests/browser-smoke.mjs
 node operations/tests/prototype-roles-browser.mjs
 node operations/tests/atl-followup-drawer-browser.mjs
 node operations/tests/coe-v2-acceptance-browser.mjs
+node --experimental-strip-types tests/market-signals-browser.mjs
 npm run verify:release-assets
 npx --yes wrangler@latest deploy --config wrangler.jsonc --dry-run
 npx --yes wrangler@latest deploy --config operations/wrangler.jsonc --dry-run

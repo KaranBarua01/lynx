@@ -326,6 +326,16 @@ export async function currentLynxCampaignSession(request:Request,env:OtpEnv,now=
  const adminGrant=found.row.role!=='management'&&await grantedFullAdmin(env.injcoedb,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true')
  return {role:found.row.role,hash:found.hash,adminGrant}
 }
+/** One session read for shared reading pages: the verified role, and whether the person holds the
+ * existing full-admin or owner grant. No new grant or role. Database failures propagate, so an
+ * outage is never reported as a signed-out visitor. */
+export async function currentLynxReader(request:Request,env:OtpEnv,now=Date.now()):Promise<{role:Identity['role'];hash:string;superAdmin:boolean;owner:boolean}|null>{
+ if(env.LYNX_SLACK_OTP_ENABLED!=='true'||!configReady(env)||!env.injcoedb)return null
+ const found=await session(request,env,now)
+ if(!found)return null
+ const superAdmin=found.row.role!=='management'&&await grantedFullAdmin(env.injcoedb,found.row.public_id,env.CHUCK_CANONICAL_OPS_READS_ENABLED==='true')
+ return {role:found.row.role,hash:found.hash,superAdmin,owner:superAdmin&&found.row.slack_member_id===SUPER_ADMIN_OWNER_SLACK_ID}
+}
 /** Private preview-only directory. Reuse the exact existing OTP eligibility conditions;
  * caller must already pass currentLynxPreviewOwner. Never returns Slack IDs, email or roles.
  */

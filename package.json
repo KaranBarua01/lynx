@@ -6,8 +6,9 @@
   "packageManager": "pnpm@12.3.4",
   "scripts": {
     "dev": "vite",
-    "build": "npm run test:release-contract && npm run test:qbo-export && npm run test:og && npm run test:sdrtl && npm run test:sdrtl-v2 && npm run test:stage3-admin && npm run test:operations && tsc --noEmit && node scripts/build-lynx-dual.mjs",
+    "build": "npm run test:release-contract && npm run test:qbo-export && npm run test:og && npm run test:sdrtl && npm run test:sdrtl-v2 && npm run test:stage3-admin && npm run test:operations && npm run test:market-signals && tsc --noEmit && node scripts/build-lynx-dual.mjs",
     "preview": "vite preview",
+    "test:market-signals": "node --experimental-strip-types --test tests/market-signals-*.test.mjs",
     "test:qbo-export": "node --experimental-strip-types --test src/integrations/exports/*.test.mjs",
     "test:release-contract": "node scripts/lynx-release-integrity.mjs --contract && node --test scripts/lynx-release-integrity.test.mjs",
     "verify:release-assets": "node scripts/lynx-release-integrity.mjs --verify",

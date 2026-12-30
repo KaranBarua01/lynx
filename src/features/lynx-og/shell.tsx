@@ -16,7 +16,9 @@ const emptySaved=():Saved=>({favorites:[],recent:[]})
 function loadSaved(key:string):Saved{
  try{const p=JSON.parse(localStorage.getItem(key)||'null');return {favorites:Array.isArray(p?.favorites)?p.favorites.filter((x:unknown)=>typeof x==='string').slice(0,20):[],recent:Array.isArray(p?.recent)?p.recent.filter((x:unknown)=>typeof x==='string').slice(0,20):[]}}catch{return emptySaved()}
 }
-type ShellContext={destinations:Destination[];identity?:Identity}
+/** 'unknown' means the check itself failed. The tab stays hidden, and the page asks the API again. */
+type MarketAccess='checking'|'allowed'|'denied'|'unknown'
+type ShellContext={destinations:Destination[];identity?:Identity;marketIntelligence?:MarketAccess}
 const Shell=createContext<ShellContext|null>(null)
 export const useOgShell=()=>useContext(Shell)
 type Group=Category|'Favorites'|'Recently Opened'
@@ -93,7 +95,7 @@ function MotionHub({destinations,storageScope,showLauncher=true}:{destinations:D
  </div>
 }
 
-function OgShell({children,destinations,storageScope,identity,onLogout,onSwitch}:{children:ReactNode;destinations:Destination[];storageScope:string;identity?:Identity;onLogout?:()=>void;onSwitch?:()=>void}){
+function OgShell({children,destinations,storageScope,identity,onLogout,onSwitch,marketIntelligence='denied'}:{marketIntelligence?:MarketAccess;children:ReactNode;destinations:Destination[];storageScope:string;identity?:Identity;onLogout?:()=>void;onSwitch?:()=>void}){
  const {pathname}=useLocation()
  const {prefs,update}=useOgAppearance()
  const storyPath=pathname,kind=workspaceKind(storyPath),story=isStoryPath(storyPath)
@@ -111,18 +113,18 @@ function OgShell({children,destinations,storageScope,identity,onLogout,onSwitch}
   document.addEventListener('pointerdown',close);document.addEventListener('keydown',key)
   return ()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',key)}
  },[profile])
- return <Shell.Provider value={{destinations,identity}}><OgSurface className="og-shell">
+ return <Shell.Provider value={{destinations,identity,marketIntelligence}}><OgSurface className="og-shell">
   <header className={'og-shell-header og-ref-mono'+(globalNav?' og-story-header':'')} data-motion={prefs.motion} style={referenceVariables(prefs,'mono') as CSSProperties}><div className="top-inner">
    <Link to={identity?workspaceHome:'/Workspaces'} className="brand"><LynxLogo full className="og-header-logo"/></Link>
    <span className="crumb"><span>{story?'Story':'Workspace'}</span><i>/</i><strong>{story?storyChapter(storyPath):current?.title||pathname.split('/').filter(Boolean)[0]||'Home'}</strong></span>
-   {globalNav&&<StoryNavigator identity={identity} destinations={destinations} placement="header"/>}
+   {globalNav&&<StoryNavigator identity={identity} destinations={destinations} placement="header" marketIntelligence={marketIntelligence==='allowed'}/>}
    <div className="top-right"><button className="search-btn" type="button" aria-label="Search workspaces" onClick={()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true}))}><Search size={16}/><span>Search anything...</span><span className="key">Ctrl K</span></button><button className="icon-btn" type="button" aria-label="Toggle light and deep darkness" onClick={()=>update({darkness:prefs.darkness>=50?0:100})}>{prefs.darkness>=50?<Sun size={17}/>:<Moon size={17}/>}</button><OgAppearanceStudio/>
     <div className="og-profile-wrap" ref={profileRef}><button type="button" ref={profileButton} className="og-profile" aria-expanded={profile} aria-label="Workspace profile" onClick={()=>setProfile(v=>!v)}><span className="og-profile-initial">{identity?identity.name.split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase():'LX'}</span><span><strong>{identity?identity.name:'Legacy workspace'}</strong><small>{identity?(identity.readOnly?'Management viewer':identity.role.toUpperCase()):'Existing access rules'}</small></span></button>
     {profile&&<div className="og-profile-menu"><strong>{identity?.name||'Existing workspace'}</strong><p>{identity?'Verified employee session':'Legacy workspace selection is not authentication.'}</p><Link to={workspaceHome}>My Workspace<ArrowRight size={14}/></Link>{identity&&!isOgPreview&&identity.superAdmin===true&&<Link to="/MyWorkspace">Existing tools<ArrowRight size={14}/></Link>}{story&&destinations.some(d=>d.href==='/AdminControl')&&<Link to="/AdminControl">Administration<ArrowRight size={14}/></Link>}{onSwitch?<button type="button" onClick={()=>{setProfile(false);onSwitch()}}>Switch workspace<ArrowRight size={14}/></button>:(identity&&['pm','apm'].includes(identity.role)&&!identity.admin&&!identity.readOnly)?null:<Link to="/Workspaces">Existing workspace selector<ArrowRight size={14}/></Link>}{onLogout&&<button type="button" onClick={onLogout}>Log out<LogOut size={14}/></button>}</div>}</div>
    </div>
   </div></header>
   <div className="og-shell-content og-workspace" data-og-workspace={kind} data-og-layout={fluid?'fluid':'focused'}>{isOgPreview&&<div className="og-preview-banner" role="status">LYNX OG PREVIEW · Owner only · Business writes disabled</div>}<div className="og-stage2-body">{children}</div></div>
-  {story&&<StoryNavigator identity={identity} destinations={destinations} placement="mobile"/>}
+  {story&&<StoryNavigator identity={identity} destinations={destinations} placement="mobile" marketIntelligence={marketIntelligence==='allowed'}/>}
   <MotionHub key={storageScope} destinations={hubDestinations} storageScope={storageScope} showLauncher={!story}/>
  </OgSurface></Shell.Provider>
 }
@@ -143,11 +145,20 @@ export function OgAuthenticatedShell({person,children,onLogout}:{person:Identity
    .then(r=>{if(alive)setInsights({id:person.id,allowed:r.ok})}).catch(()=>{if(alive)setInsights({id:person.id,allowed:false})})
   return ()=>{alive=false}
  },[person.id,pathname])
+ const [market,setMarket]=useState<{id:string;access:MarketAccess}|null>(null)
+ useEffect(()=>{
+  if(isOgPreview)return
+  let alive=true
+  const set=(access:MarketAccess)=>{if(alive)setMarket({id:person.id,access})}
+  void fetch('/api/lynx-market-signals/access',{credentials:'same-origin',cache:'no-store'})
+   .then(async r=>{const body=await r.json() as {ok?:unknown;allowed?:unknown}|null;set(!r.ok||body?.ok!==true?'unknown':body.allowed===true?'allowed':'denied')}).catch(()=>set('unknown'))
+  return ()=>{alive=false}
+ },[person.id])
  const allowed=access!==null&&access.id===person.id&&access.allowed
  const insightsAllowed=insights?.id===person.id&&insights.allowed
  // Story-only workspace: non-Super-Admins see Story plus the older pages that stay open.
  const destinations=useMemo(()=>employeeDestinations(person,allowed,insightsAllowed).filter(d=>isOgPreview||!storyRedirectFor(d.href,'',person.superAdmin===true)),[person,allowed,insightsAllowed])
- return <OgShell key={person.id} identity={person} destinations={destinations} storageScope={'employee:'+person.id} onLogout={onLogout}>{children}</OgShell>
+ return <OgShell key={person.id} identity={person} marketIntelligence={isOgPreview?'denied':market?.id===person.id?market.access:'checking'} destinations={destinations} storageScope={'employee:'+person.id} onLogout={onLogout}>{children}</OgShell>
 }
 export function OgLegacyShell({mode,children,onSwitch}:{mode:'sir'|'sdr'|null;children:ReactNode;onSwitch:()=>void}){
  const outer=useOgShell()
