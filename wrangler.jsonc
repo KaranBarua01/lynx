@@ -46,7 +46,7 @@
     "LYNX_CHAMPIONSHIP_RACE_CONTROL_ENABLED": "false",
     "LYNX_CHAMPIONSHIP_CHALLENGE_WRITES_ENABLED": "false",
     // Market Intelligence reader. Anything but "true" removes the tab, page and API.
-    "LYNX_MARKET_SIGNALS_ENABLED": "false",
+    "LYNX_MARKET_SIGNALS_ENABLED": "true",
     // Who can read it, comma separated: owner, super_admins, or role codes
     // (sdr, atl, tl, coe, coe_atl, coe_tl, apm, pm, management). Empty means nobody.
     // Test editions stay owner-only whatever is listed here.
